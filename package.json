@@ -1,0 +1,54 @@
+{
+  "name": "pi-security",
+  "version": "0.1.0",
+  "description": "Pi extension for authorized security reviews: planner/worker orchestration, review record graph, monitoring UI, sandboxed browser",
+  "type": "module",
+  "private": true,
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "security-review"
+  ],
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  },
+  "files": [
+    "src",
+    "web",
+    "dist",
+    "scripts",
+    "docs",
+    "README.md",
+    "README-ko.md"
+  ],
+  "scripts": {
+    "build": "esbuild src/mcp/server.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/mcp-server.mjs --banner:js=\"import { createRequire as __cr } from 'node:module'; const require = __cr(import.meta.url);\" && node scripts/build-web.mjs",
+    "typecheck": "node scripts/pi-packages.mjs && tsc --noEmit && tsc --noEmit -p web",
+    "test": "node --no-warnings --import ./test/support/register.mjs --test test/*.test.ts",
+    "check": "npm run typecheck && npm test",
+    "prepack": "npm run build",
+    "e2e": "node --no-warnings e2e/run.mjs",
+    "pretest": "npm run build",
+    "postinstall": "node scripts/patch-srt.mjs",
+    "patch-srt": "node scripts/patch-srt.mjs",
+    "setup-browser": "node scripts/setup-browser.mjs"
+  },
+  "dependencies": {
+    "@anthropic-ai/sandbox-runtime": "0.0.83",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@playwright/cli": "0.1.25",
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "esbuild": "0.25.12",
+    "preact": "10.29.8",
+    "typescript": "5.9.3"
+  }
+}

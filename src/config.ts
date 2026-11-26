@@ -1,0 +1,156 @@
+// pi-security settings: ~/.pi/agent/pi-security.json, then <project>/.pi/pi-security.json for trusted projects.
+import { ACTIVITY_LEVELS, type ActivityLevel } from "./core/activity.ts";
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { languageName } from "./core/language.ts";
+import { DEFAULT_REPORT_THINKING, REPORT_THINKING_LEVELS, type ReportThinking } from "./report/thinking.ts";
+
+export interface PiSecurityConfig {
+	/** Concurrent workers, 1-4. */
+	maxWorkers: number;
+	workerTimeoutMinutes: number;
+	/** Worker model, e.g. "anthropic/claude-sonnet-4-5". Omit to use pi-subagents defaults. */
+	workerModel?: string;
+	workerThinking?: string;
+	/** Model for /security-review report, e.g. "anthropic/claude-sonnet-5-5". Omit to use the session's model. */
+	reportModel?: string;
+	/** Thinking level of the report's model calls: off, minimal, low, medium, high, xhigh, max. Clamped to the model. */
+	reportThinking: ReportThinking;
+	/** Extra extension paths loaded into workers (for example an extension that registers the model provider). */
+	workerExtensions: string[];
+	panelShortcut: string;
+	/** "auto": the language of the request (docs/DESIGN.md §25); otherwise the English name of a language. */
+	outputLanguage: string;
+	/** Hide pi-subagents completion notices for security workers from the planner's model input. */
+	hideWorkerNotifications: boolean;
+	wakeDebounceMs: number;
+	/** Upper bound for a single worker bash call, in seconds. Long waits go back to the planner instead. */
+	workerBashTimeoutSeconds: number;
+	/**
+	 * Organization proxy that sandboxed commands must go through for outbound access. When omitted,
+	 * HTTP_PROXY / HTTPS_PROXY / ALL_PROXY / NO_PROXY of the pi process are used.
+	 */
+	upstreamProxy?: { http?: string; https?: string; noProxy?: string };
+	/**
+	 * Linux: bubblewrap binary for the sandbox. Defaults to /usr/local/lib/pi-security/bwrap when
+	 * scripts/setup-ubuntu-bwrap.sh installed it, else the system bwrap.
+	 */
+	sandboxBwrapPath?: string;
+	/**
+	 * PEM files with certificate authorities the sandbox proxy should trust when it inspects HTTPS:
+	 * the CA of a review target with a private certificate, or of a TLS-inspecting organization proxy.
+	 */
+	targetCaCerts: string[];
+	/** Upper bound for one browser command of a worker, in seconds (docs/DESIGN.md §26.9). */
+	browserCommandTimeoutSeconds: number;
+	/** A worker's browser stops (state saved) after this many seconds without a command. */
+	browserIdleTimeoutSeconds: number;
+	/** Browser for the user's own login (request_user_login): "chromium" (downloaded) or "chrome" (installed Google Chrome). */
+	browserLoginChannel: "chromium" | "chrome";
+	/** How long request_user_login waits for the user, in minutes. */
+	browserLoginTimeoutMinutes: number;
+	/**
+	 * ida-mcp source directory to run (docs/DESIGN.md §34.2), for example a clone. Omit to use the
+	 * ida-mcp pi package, the IDA plugin hcli installed, or PyPI, in that order.
+	 */
+	idaMcpPath?: string;
+	/** Upper bound for one ida_execute_python call of a worker, in seconds (docs/DESIGN.md §34.5). */
+	idaExecuteTimeoutSeconds: number;
+	/** Port of the web UI (docs/web-ui/ARCHITECTURE.md §2.2); omit to use the directory's own port. */
+	webPort?: number;
+	/**
+	 * What the run's activity record keeps (docs/DESIGN.md §30): "full" tool calls and messages,
+	 * "commands" tool calls only, "off" nothing.
+	 */
+	activityLog: ActivityLevel;
+}
+
+export const DEFAULT_CONFIG: PiSecurityConfig = {
+	maxWorkers: 8,
+	workerTimeoutMinutes: 30,
+	workerExtensions: [],
+	panelShortcut: "ctrl+]",
+	reportThinking: DEFAULT_REPORT_THINKING,
+	targetCaCerts: [],
+	outputLanguage: "auto",
+	hideWorkerNotifications: true,
+	activityLog: "full",
+	wakeDebounceMs: 2000,
+	workerBashTimeoutSeconds: 300,
+	browserCommandTimeoutSeconds: 60,
+	browserIdleTimeoutSeconds: 600,
+	browserLoginChannel: "chromium",
+	browserLoginTimeoutMinutes: 15,
+	idaExecuteTimeoutSeconds: 120,
+};
+
+function readJson(path: string): Record<string, unknown> {
+	if (!existsSync(path)) return {};
+	try {
+		const value = JSON.parse(readFileSync(path, "utf8"));
+		return value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+	} catch {
+		return {};
+	}
+}
+
+export function loadConfig(agentDir: string, projectConfigDir: string | undefined): { config: PiSecurityConfig; warnings: string[] } {
+	const merged = {
+		...readJson(join(agentDir, "pi-security.json")),
+		...(projectConfigDir ? readJson(join(projectConfigDir, "pi-security.json")) : {}),
+		// Explicit override file (CI, end-to-end tests); never written by pi-security.
+		...(process.env.PI_SECURITY_CONFIG ? readJson(process.env.PI_SECURITY_CONFIG) : {}),
+	};
+	const warnings: string[] = [];
+	const config: PiSecurityConfig = { ...DEFAULT_CONFIG };
+	const num = (key: keyof PiSecurityConfig, min: number, max: number) => {
+		const v = merged[key];
+		if (v === undefined) return;
+		if (typeof v === "number" && Number.isInteger(v) && v >= min && v <= max) (config as unknown as Record<string, unknown>)[key] = v;
+		else warnings.push(`pi-security: ${key} must be an integer between ${min} and ${max}; using ${config[key]}`);
+	};
+	num("maxWorkers", 1, 8);
+	num("workerTimeoutMinutes", 5, 240);
+	num("wakeDebounceMs", 0, 60000);
+	num("workerBashTimeoutSeconds", 30, 3600);
+	num("browserCommandTimeoutSeconds", 10, 600);
+	num("browserIdleTimeoutSeconds", 60, 7200);
+	num("browserLoginTimeoutMinutes", 1, 120);
+	num("idaExecuteTimeoutSeconds", 10, 1800);
+	if (typeof merged.idaMcpPath === "string" && merged.idaMcpPath.trim()) config.idaMcpPath = merged.idaMcpPath.trim();
+	else if (merged.idaMcpPath !== undefined) warnings.push("pi-security: idaMcpPath must be a directory path; ignoring it");
+	if (merged.webPort !== undefined) {
+		if (typeof merged.webPort === "number" && Number.isInteger(merged.webPort) && merged.webPort >= 1024 && merged.webPort <= 65535) config.webPort = merged.webPort;
+		else warnings.push("pi-security: webPort must be an integer between 1024 and 65535; using the directory's own port");
+	}
+	if (merged.browserLoginChannel === "chromium" || merged.browserLoginChannel === "chrome") config.browserLoginChannel = merged.browserLoginChannel;
+	else if (merged.browserLoginChannel !== undefined) warnings.push('pi-security: browserLoginChannel must be "chromium" or "chrome"; using "chromium"');
+	if (typeof merged.workerModel === "string" && merged.workerModel.trim()) config.workerModel = merged.workerModel.trim();
+	if (typeof merged.workerThinking === "string" && merged.workerThinking.trim()) config.workerThinking = merged.workerThinking.trim();
+	if (typeof merged.reportModel === "string" && /^[^/\s]+\/\S+$/.test(merged.reportModel.trim())) config.reportModel = merged.reportModel.trim();
+	else if (merged.reportModel !== undefined) warnings.push('pi-security: reportModel must look like "provider/model-id"; using the session model');
+	if ((REPORT_THINKING_LEVELS as readonly unknown[]).includes(merged.reportThinking)) config.reportThinking = merged.reportThinking as ReportThinking;
+	else if (merged.reportThinking !== undefined) warnings.push(`pi-security: reportThinking must be one of ${REPORT_THINKING_LEVELS.join(", ")}; using ${DEFAULT_REPORT_THINKING}`);
+	if (Array.isArray(merged.workerExtensions)) config.workerExtensions = merged.workerExtensions.filter((p): p is string => typeof p === "string");
+	if (typeof merged.panelShortcut === "string" && merged.panelShortcut.trim()) config.panelShortcut = merged.panelShortcut.trim();
+	if (Array.isArray(merged.targetCaCerts) && merged.targetCaCerts.every((p) => typeof p === "string" && p.trim()))
+		config.targetCaCerts = (merged.targetCaCerts as string[]).map((p) => (p.startsWith("~/") ? join(homedir(), p.slice(2)) : p));
+	else if (merged.targetCaCerts !== undefined) warnings.push("pi-security: targetCaCerts must be a list of PEM file paths; ignoring it");
+	if (merged.outputLanguage === "auto") config.outputLanguage = "auto";
+	else if (languageName(merged.outputLanguage)) config.outputLanguage = languageName(merged.outputLanguage)!;
+	else if (merged.outputLanguage !== undefined) warnings.push('pi-security: outputLanguage must be "auto" or a language such as "ko", "en", or "Japanese"; using "auto"');
+	if (merged.upstreamProxy !== undefined) {
+		const u = merged.upstreamProxy as Record<string, unknown> | null;
+		const fields = ["http", "https", "noProxy"] as const;
+		if (u && typeof u === "object" && fields.some((f) => typeof u[f] === "string") && Object.keys(u).every((k) => (fields as readonly string[]).includes(k) && typeof u[k] === "string"))
+			config.upstreamProxy = Object.fromEntries(fields.filter((f) => typeof u[f] === "string" && (u[f] as string).trim()).map((f) => [f, (u[f] as string).trim()]));
+		else warnings.push('pi-security: upstreamProxy must be an object with string fields "http", "https", "noProxy"; ignoring it');
+	}
+	if (typeof merged.sandboxBwrapPath === "string" && merged.sandboxBwrapPath.trim()) config.sandboxBwrapPath = merged.sandboxBwrapPath.trim();
+	else if (merged.sandboxBwrapPath !== undefined) warnings.push("pi-security: sandboxBwrapPath must be a path string; ignoring it");
+	if (typeof merged.hideWorkerNotifications === "boolean") config.hideWorkerNotifications = merged.hideWorkerNotifications;
+	if (ACTIVITY_LEVELS.includes(merged.activityLog as ActivityLevel)) config.activityLog = merged.activityLog as ActivityLevel;
+	else if (merged.activityLog !== undefined) warnings.push('pi-security: activityLog must be "full", "commands", or "off"; using "full"');
+	return { config, warnings };
+}

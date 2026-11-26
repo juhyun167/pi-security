@@ -1,0 +1,23 @@
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true,
+    "types": ["node"],
+    "baseUrl": ".",
+    "paths": {
+      "@earendil-works/pi-coding-agent": ["./node_modules/.pi/@earendil-works/pi-coding-agent/dist/index.d.ts"],
+      "@earendil-works/pi-tui": ["./node_modules/.pi/@earendil-works/pi-tui/dist/index.d.ts"],
+      "@earendil-works/pi-ai": ["./node_modules/.pi/@earendil-works/pi-ai/dist/index.d.ts"],
+      "@earendil-works/pi-agent-core": ["./node_modules/.pi/@earendil-works/pi-agent-core/dist/index.d.ts"],
+      "typebox": ["./node_modules/.pi/typebox/build/index.d.mts"]
+    }
+  },
+  "include": ["src", "test"]
+}

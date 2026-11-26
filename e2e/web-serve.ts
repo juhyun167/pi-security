@@ -1,0 +1,34 @@
+// Serve the web UI of a directory outside pi, for looking at it (docs/web-ui/ARCHITECTURE.md §8).
+//   node --no-warnings --import ./test/support/register.mjs e2e/web-serve.ts <dir> [--fixture] [--ticking]
+// Prints one JSON line with the origin and a one-time access link, then serves until stopped.
+// Every further line on stdin prints a new link; the line "finding" instead records a new finding, and
+// "pause" and "resume" pause and resume the live run (--paused starts it paused). --continued and
+// --continuing reopen run #1 with /security-review continue.
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
+import { WebServer } from "../src/web/server.ts";
+import { addArrival, addHostile, addWaiting, buildFixture, continueFixture, pauseFixture, resumeFixture, tickUsage } from "./web-fixture.ts";
+
+const dir = resolve(process.argv[2] ?? mkdtempSync(join(tmpdir(), "pisec-web-")));
+if (process.argv.includes("--fixture")) buildFixture(dir);
+if (process.argv.includes("--waiting")) addWaiting(join(dir, ".pi-security", "security.db"));
+if (process.argv.includes("--paused")) pauseFixture(join(dir, ".pi-security", "security.db"));
+// --continued: run #1 reopened with /security-review continue; --continuing: still waiting for the user's confirmation.
+if (process.argv.includes("--continued") || process.argv.includes("--continuing")) continueFixture(join(dir, ".pi-security", "security.db"), process.argv.includes("--continuing"));
+const hostile = process.argv.includes("--hostile") ? addHostile(join(dir, ".pi-security", "security.db")) : undefined;
+const server = new WebServer({ cwd: dir, dbPath: join(dir, ".pi-security", "security.db"), assetsDir: resolve(import.meta.dirname, "..", "dist", "web"), version: "dev" });
+await server.start();
+// The server does not keep the process alive inside pi; here it should.
+setInterval(() => {}, 1 << 30);
+// --ticking: the running workers reply every few seconds, for watching the usage count live.
+if (process.argv.includes("--ticking")) setInterval(() => tickUsage(join(dir, ".pi-security", "security.db")), 4000);
+console.log(JSON.stringify({ dir, origin: server.origin(), link: server.accessLink(), ...(hostile ? { hostile } : {}) }));
+const db = join(dir, ".pi-security", "security.db");
+createInterface({ input: process.stdin }).on("line", (line) => {
+	const cmd = line.trim();
+	const out = cmd === "finding" ? { finding: addArrival(db) } : cmd === "pause" ? { paused: pauseFixture(db) } : cmd === "resume" ? { resumed: resumeFixture(db) } : { link: server.accessLink() };
+	console.log(JSON.stringify(out));
+});
+for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => void server.stop("the preview server ended").then(() => process.exit(0)));

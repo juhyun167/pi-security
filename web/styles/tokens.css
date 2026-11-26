@@ -1,0 +1,98 @@
+/* DESIGN.md §2 (color), §3 (type), §4 (space, radius, line, shadow, motion). */
+:root {
+	/* Darker than pi's export colors, with their hue kept (DESIGN.md §2.2). */
+	--bg-sunken: #0a0b0e;
+	--bg-page: #151619;
+	--bg-surface: #1c1e21;
+	--bg-raised: #25272b;
+	--bg-hover: #2c2f33;
+	--bg-selected: #2f3135;
+
+	--text: #dee0e1;
+	--muted: #9da5a9;
+	--dim: #7e888e;
+
+	/* "In progress". A light neutral, not a hue: color stays for severity and outcome, and the shape
+	   (a dot in a ring) tells progress apart from the gray of what is done. */
+	--accent: #f2f3f4;
+	--blue: #69add0;
+	--green: #68b78d;
+	--red: #ea7f81;
+	--yellow: #cd9a22;
+	--teal: #5db3ba;
+	--orange: #de8d5a;
+
+	--tint-accent: #34373c;
+	--tint-blue: #213b49;
+	--tint-green: #254131;
+	--tint-red: #5b282a;
+	--tint-amber: #4e2f1b;
+
+	--line: #2e3134;
+	--line-strong: #414347;
+	--line-control: #768186;
+	--focus: #5fa8cc;
+
+	/* Titles: Schibsted Grotesk; the weight follows the title's size, not one value for all (DESIGN.md §3.2). */
+	--font-display: "Schibsted Grotesk", "Pretendard", system-ui, sans-serif;
+	--fw-figure: 800;
+	--fw-statement: 760;
+	--fw-title: 700;
+	--fw-section: 650;
+	--font-sans: "Instrument Sans", "Pretendard", system-ui, sans-serif;
+	/* Every monospace text is Departure Mono: code, paths, commands, tool names (DESIGN.md §3.1). */
+	/* Code and commands: Commit Mono, which reads well in long lines. */
+	--font-mono: "Commit Mono", "Pretendard", ui-monospace, monospace;
+	/* Labels that are names rather than code (the work directory, tool names, CWE numbers). */
+	--font-pixel: "Departure Mono", "Pretendard", ui-monospace, monospace;
+
+	--space-1: 4px;
+	--space-2: 8px;
+	--space-3: 12px;
+	--space-4: 16px;
+	--space-5: 24px;
+	--space-6: 32px;
+	--space-7: 40px;
+	--space-8: 56px;
+
+	--radius-1: 4px;
+	--radius-2: 6px;
+	--radius-3: 8px;
+	--radius-4: 12px;
+	--radius-5: 16px;
+
+	--shadow-float: 0 8px 24px rgba(10, 12, 16, 0.45);
+	--ease: cubic-bezier(0.2, 0.7, 0.3, 1);
+	--fast: 0.12s;
+	--pane: 0.2s;
+
+	--nav-width: 248px;
+	--topbar: 60px;
+
+	/* Type scale (DESIGN.md §3.2). */
+	/* Text grows by about one step from the first scale; what carries the point of a part (statements,
+	   titles, figures) grows by more, so it stands out at a glance. */
+	--fs-statement: 34px;
+	--lh-statement: 43px;
+	--fs-title: 27px;
+	--lh-title: 35px;
+	--fs-section: 20px;
+	--lh-section: 28px;
+	--fs-card-title: 17px;
+	--lh-card-title: 24px;
+	--fs-body: 17px;
+	--lh-body: 27px;
+	--fs-ui: 16px;
+	--lh-ui: 24px;
+	--fs-small: 14px;
+	--lh-small: 21px;
+	--fs-label: 13px;
+	--fs-code: 14.5px;
+	--lh-code: 23px;
+	--edge: var(--space-6);
+}
+@media (max-width: 759px) {
+	:root {
+		--edge: var(--space-4);
+	}
+}

@@ -1,0 +1,45 @@
+# Dependencies
+node_modules/
+
+# Build output: `npm run build` makes dist/mcp-server.mjs and dist/web/
+dist/
+*.tsbuildinfo
+
+# Design documents
+docs/
+
+# Review records of this directory: findings, evidence, worker artifacts, IDA databases
+.pi-security/
+security-review.md
+*.db
+*.db-*
+
+# End-to-end runs: transcripts, session events, and review records of each run
+e2e/work/
+e2e/work-*/
+
+# Feasibility spikes: experiments and their results, not needed to develop or run
+spikes/
+
+# Local pi and pi-security settings of this checkout
+.pi/
+
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Logs and temporary files
+*.log
+*.tmp
+npm-debug.log*
+
+# Operating system and editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+*~
