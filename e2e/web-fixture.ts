@@ -50,6 +50,10 @@ class ClockDate extends RealDate {
 	}
 }
 
+/** The models of the fixture's replies, as pi records them ("provider/model id"). */
+const PLANNER_MODEL = "anthropic/claude-opus-4-5";
+const WORKER_MODEL = "anthropic/claude-sonnet-4-5";
+
 export function buildFixture(dir: string): string {
 	const now = RealDate.now();
 	globalThis.Date = ClockDate as DateConstructor;
@@ -536,7 +540,7 @@ function build(dir: string, now: number): string {
 	// Tokens and cost: the planner per reply, ended workers from their session, running workers live.
 	const tok = (input: number, output: number, cacheRead: number, cost: number, turns: number) => ({ input, output, cacheRead, cacheWrite: Math.round(cacheRead / 12), cost, turns });
 	at(42.0);
-	for (let k = 0; k < 31; k++) addPlannerUsage(db, r2.id, tok(2900, 1700, 33000, 0.0445, 1));
+	for (let k = 0; k < 31; k++) addPlannerUsage(db, r2.id, tok(2900, 1700, 33000, 0.0445, 1), PLANNER_MODEL);
 	const ended: Array<[number, ReturnType<typeof tok>]> = [
 		[map, tok(31000, 14000, 380000, 0.52, 22)],
 		[inj, tok(36000, 17000, 470000, 0.66, 26)],
@@ -545,10 +549,10 @@ function build(dir: string, now: number): string {
 		[recheck, tok(15000, 7000, 190000, 0.31, 12)],
 		[auth, tok(28000, 12000, 330000, 0.47, 20)],
 	];
-	for (const [id, u] of ended) setWorkerUsage(db, r2.id, id, join(dir, "sessions", `intent-${id}.jsonl`), u);
+	for (const [id, u] of ended) setWorkerUsage(db, r2.id, id, join(dir, "sessions", `intent-${id}.jsonl`), u, WORKER_MODEL);
 	at(42.2);
-	setLiveWorkerUsage(db, r2.id, upload, join(dir, "sessions", `intent-${upload}.jsonl`), tok(9000, 4200, 96000, 0.18, 7));
-	setLiveWorkerUsage(db, r2.id, rate, join(dir, "sessions", `intent-${rate}.jsonl`), tok(3100, 1500, 30000, 0.06, 3));
+	setLiveWorkerUsage(db, r2.id, upload, join(dir, "sessions", `intent-${upload}.jsonl`), tok(9000, 4200, 96000, 0.18, 7), WORKER_MODEL);
+	setLiveWorkerUsage(db, r2.id, rate, join(dir, "sessions", `intent-${rate}.jsonl`), tok(3100, 1500, 30000, 0.06, 3), WORKER_MODEL);
 	void role;
 	void sqli;
 	db.prepare("UPDATE runs SET scope_confirmed_at = ? WHERE id = ?").run(new RealDate(start + 1.5 * 60_000).toISOString(), r2.id);

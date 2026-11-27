@@ -73,8 +73,35 @@
 .nav-item[aria-current="page"] .nav-item__count {
 	background: var(--bg-surface);
 }
-.nav__foot {
+/* The foot of the navigation: the run's models, then the enforcement state. */
+.nav__bottom {
 	margin-top: auto;
+	display: flex;
+	flex-direction: column;
+}
+.nav__models {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-3);
+	margin: 0;
+	padding: var(--space-3);
+	font-size: var(--fs-small);
+	line-height: var(--lh-small);
+}
+/* The name on one line and the model under it: a model id may be as long as the navigation is wide. */
+.nav__model {
+	display: flex;
+	flex-direction: column;
+}
+.nav__model dt {
+	color: var(--muted);
+}
+.nav__model dd {
+	margin: 0;
+	color: var(--text);
+	overflow-wrap: anywhere;
+}
+.nav__foot {
 	display: flex;
 	flex-direction: column;
 	gap: var(--space-1);
@@ -87,6 +114,11 @@
 .nav__foot strong {
 	color: var(--text);
 	font-weight: 500;
+}
+/* Under the models the foot continues the same block, without a line above or between. */
+.nav__models + .nav__foot:not(.nav__foot--off) {
+	padding-top: 0;
+	border-top: 0;
 }
 .nav__foot--off {
 	border-top: 0;

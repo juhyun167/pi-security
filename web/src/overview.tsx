@@ -7,7 +7,9 @@ import { ActivityPane, type Channel } from "./activity.tsx";
 import { useResource } from "./client.ts";
 import { Callout, SeverityBadge, Spinner, Statement, type StatementPart, StatusTag, useArrivals, useRises, useTick } from "./components.tsx";
 import { categoryName, clock, duration, localTime, plural, RUN_STATUS, runTime, SEVERITY_NAME } from "./format.ts";
+import { FINDING_FAMILIES, type FindingFamily } from "../../src/report/types.ts";
 import { href, onLink } from "./router.ts";
+import { Sankey, type SankeyNode, type SankeyPath } from "./sankey.tsx";
 import { ComponentTree } from "./tree.tsx";
 import { type IntentBrief, type Overview, SEVERITIES, type Severity } from "./types.ts";
 
@@ -577,87 +579,127 @@ function useRowsHeight(rows: number, count: number, key: string) {
 	return { list, height };
 }
 
-function AttentionCard({ o, onWorker }: { o: Overview; onWorker: (id: number) => void }) {
-	const count = o.attention.length;
-	const { list, height } = useRowsHeight(ATTENTION_ROWS, count, o.attention.map((a) => a.text).join("|"));
-	if (!count) return null;
-	const scroll = count > ATTENTION_ROWS;
-	return (
-		<Card title="Needs your attention" note={scroll ? `${ATTENTION_ROWS} of ${count} · newest first` : String(count)} span={12} class="card--attention">
-			<ul
-				ref={list}
-				class={`card__body attn${scroll ? " attn--scroll" : ""}`}
-				style={height ? { maxHeight: `${height}px` } : undefined}
-				tabIndex={scroll ? 0 : undefined}
-				aria-label={scroll ? `${count} items, newest first; scroll for the rest` : undefined}
-			>
-				{o.attention.map((a, i) => {
-					const body = (
-						<>
-							<span class={`attn__mark attn__mark--${a.tone}`} aria-hidden="true" />
-							<span class="attn__text">{a.text}</span>
-							<span class="attn__kind">{a.kind}</span>
-						</>
-					);
-					return (
-						<li key={i}>
-							{a.finding ? (
-								<a class="attn__row" href={href({ view: "findings", id: a.finding })} onClick={onLink}>
-									{body}
-								</a>
-							) : a.intent ? (
-								<button type="button" class="attn__row" onClick={() => onWorker(a.intent!)}>
-									{body}
-								</button>
-							) : a.kind === "Rules" ? (
-								<a class="attn__row" href={href({ view: "constraints" })} onClick={onLink}>
-									{body}
-								</a>
-							) : (
-								<div class="attn__row">{body}</div>
-							)}
-						</li>
-					);
-				})}
-			</ul>
-		</Card>
+type Attention = Overview["attention"][number];
+
+function AttentionRow({ a, onWorker }: { a: Attention; onWorker: (id: number) => void }) {
+	const body = (
+		<>
+			<span class={`attn__mark attn__mark--${a.tone}`} aria-hidden="true" />
+			<span class="attn__text">{a.text}</span>
+			<span class="attn__kind">{a.kind}</span>
+		</>
+	);
+	return a.finding ? (
+		<a class="attn__row" href={href({ view: "findings", id: a.finding })} onClick={onLink}>
+			{body}
+		</a>
+	) : a.intent ? (
+		<button type="button" class="attn__row" onClick={() => onWorker(a.intent!)}>
+			{body}
+		</button>
+	) : a.kind === "Rules" ? (
+		<a class="attn__row" href={href({ view: "constraints" })} onClick={onLink}>
+			{body}
+		</a>
+	) : (
+		<div class="attn__row">{body}</div>
 	);
 }
 
-// ── weakness types: categories, and CWEs within them ─────────────────────
-
-function WeaknessCard({ o }: { o: Overview }) {
-	const cwes = new Set(o.weakness.flatMap((g) => g.cwes.map((c) => c.cwe).filter(Boolean)));
-	const widest = Math.max(1, ...o.weakness.flatMap((g) => g.cwes.map((c) => c.severities.length)));
-	if (!o.weakness.length)
-		return (
-			<Card title="Weakness types" span={12}>
-				<p class="card__body card__empty--plain">No findings yet.</p>
-			</Card>
-		);
+/**
+ * What needs the reviewer, as one line above the cards (DESIGN.md §5.5): the most serious item (an
+ * unconfirmed critical or high finding before the rest, then the newest), and how many more there are.
+ * The rest open below it. Nothing is shown when nothing needs a look.
+ */
+function AttentionBanner({ o, onWorker }: { o: Overview; onWorker: (id: number) => void }) {
+	const [open, setOpen] = useState(false);
+	const lead = o.attention.find((a) => a.tone === "red") ?? o.attention[0];
+	if (!lead) return null;
+	const rest = o.attention.filter((a) => a !== lead);
 	return (
-		<Card title="Weakness types" note={`${plural(o.weakness.length, "category", "categories")} · ${plural(cwes.size, "CWE")}`} span={12}>
-			<div class="card__body weak">
-				{o.weakness.map((g) => (
-					<section key={g.category} class="weak__group">
-						<h4 class="weak__cat">
-							{categoryName(g.category)}
-							<span class="num">{g.count}</span>
-						</h4>
-						{g.cwes.map((c, i) => (
-							<a key={c.cwe ?? `n${i}`} class="weak__row" href={findingsHref({ q: c.cwe ?? c.name ?? g.category })} onClick={onLink}>
-								<span class={`weak__id num${c.cwe ? "" : " weak__id--none"}`}>{c.cwe ?? "no CWE"}</span>
-								<span class="weak__name">{c.name ?? ""}</span>
-								<span class="weak__bar" style={{ "--w": String(widest) }} aria-hidden="true">
-									{c.severities.map((s, k) => (
-										<i key={k} class={`sevfill--${s}`} style={{ "--k": String(k) }} />
-									))}
-								</span>
-								<strong class="num">{c.severities.length}</strong>
-							</a>
-						))}
-					</section>
-				))}
+		<section class="card card--12 attnb" aria-label="Needs your attention">
+			<div class="attnb__lead">
+				<AttentionRow a={lead} onWorker={onWorker} />
+				{rest.length > 0 && (
+					<button type="button" class="req__btn attnb__more" aria-expanded={open} aria-controls="attention-rest" onClick={() => setOpen(!open)}>
+						<span class="num">{rest.length}</span> more
+						<svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+							<path d="M4.5 6.5 8 10l3.5-3.5" />
+						</svg>
+					</button>
+				)}
+			</div>
+			{open && rest.length > 0 && (
+				<ul class="attn attnb__rest" id="attention-rest" tabIndex={0} aria-label={`${rest.length} more, newest first`}>
+					{rest.map((a, i) => (
+						<li key={i}>
+							<AttentionRow a={a} onWorker={onWorker} />
+						</li>
+					))}
+				</ul>
+			)}
+		</section>
+	);
+}
+
+// ── weakness types: where the findings of each severity fall, by family and type ──
+
+const SEVERITY_NODES: SankeyNode[] = SEVERITIES.map((s) => ({ key: s, name: SEVERITY_NAME[s], ink: `sevink--${s}`, href: findingsHref({ sev: s }) }));
+
+/** Below this width the diagram leaves out the types: three columns would leave no room for ribbons. */
+const TYPES_FROM = 540;
+
+/**
+ * Severity, then family of weakness, then type (DESIGN.md §5.5): which kinds the serious findings fall
+ * under. A type opens the Findings view searched for it; its CWEs are in its title.
+ */
+function WeaknessCard({ o }: { o: Overview }) {
+	const box = useRef<HTMLDivElement>(null);
+	const [wide, setWide] = useState(true);
+	useLayoutEffect(() => {
+		const el = box.current;
+		if (!el) return;
+		const measure = () => setWide(el.clientWidth >= TYPES_FROM);
+		measure();
+		const ro = new ResizeObserver(measure);
+		ro.observe(el);
+		return () => ro.disconnect();
+	}, []);
+	const family = (g: Overview["weakness"][number]): FindingFamily => ((FINDING_FAMILIES as readonly string[]).includes(g.family) ? (g.family as FindingFamily) : "other");
+	const families: SankeyNode[] = FINDING_FAMILIES.map((f) => ({
+		key: f,
+		name: categoryName(f),
+		title: o.weakness
+			.filter((g) => family(g) === f)
+			.map((g) => `${categoryName(g.category)} ${g.count}`)
+			.join(", "),
+	}));
+	const types: SankeyNode[] = o.weakness.map((g) => ({
+		key: g.category,
+		name: categoryName(g.category),
+		href: findingsHref({ q: g.category }),
+		title: g.cwes.map((c) => `${c.cwe ?? "no CWE"}${c.name && c.cwe ? ` ${c.name}` : ""}: ${c.severities.length}`).join("\n"),
+	}));
+	const paths: SankeyPath[] = o.weakness.flatMap((g) =>
+		SEVERITIES.map((s) => ({ keys: [s, family(g), g.category], n: g.cwes.reduce((n, c) => n + c.severities.filter((x) => x === s).length, 0) })),
+	);
+	const used = new Set(o.weakness.map(family)).size;
+	return (
+		<Card
+			title="Weakness types"
+			note={o.weakness.length ? `${plural(used, "family", "families")} · ${plural(o.weakness.length, "type")}` : undefined}
+			span={12}
+		>
+			<div class="card__body">
+				<div ref={box}>
+					<Sankey
+						scope={o.run.id}
+						columns={wide ? [SEVERITY_NODES, families, types] : [SEVERITY_NODES, families]}
+						paths={wide ? paths : paths.map((p) => ({ keys: p.keys.slice(0, 2), n: p.n }))}
+						label={`Findings by severity, by family of weakness${wide ? ", and by type" : ""}`}
+					/>
+				</div>
+				{!o.weakness.length && <p class="card__empty--plain">No findings yet.</p>}
 			</div>
 		</Card>
 	);
@@ -846,9 +888,9 @@ export function OverviewView({ runId }: { runId: number }) {
 							))}
 						</div>
 						<div class="dash">
+							<AttentionBanner o={o} onWorker={pick} />
 							<FindingsCard o={o} />
 							<UsageCard o={o} now={now} />
-							<AttentionCard o={o} onWorker={pick} />
 							<WeaknessCard o={o} />
 							<GoalsCard o={o} />
 							<ComponentTree o={o} ping={ping} onFocusIntents={setLinked} onWorker={pick} />

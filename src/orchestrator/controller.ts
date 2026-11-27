@@ -34,7 +34,7 @@ import { attributionPatched, chooseBwrapPath, type CommandSandbox, createSandbox
 import { renderCheckpoint, renderOverviewText, renderWakeChanges } from "../core/overview.ts";
 import { renderReport } from "../core/report.ts";
 import { intentDirName, labelOf, nodeLabel, numberedSince, resolveRefs, seqOf, seqsOf } from "../core/refs.ts";
-import { addPlannerUsage, deleteRun, deletionPreview, messageUsage, removePaths, sessionUsage, setWorkerUsage, workerPaths } from "../core/runs.ts";
+import { addPlannerUsage, deleteRun, deletionPreview, messageModel, messageUsage, removePaths, sessionModel, sessionUsage, setWorkerUsage, workerPaths } from "../core/runs.ts";
 import {
 	addEvent,
 	claimNextQueued,
@@ -652,7 +652,7 @@ export class SecurityReviewController {
 			const usage = messageUsage((event as { message?: unknown }).message);
 			if (usage && this.db && this.runId && this.plannerMode()) {
 				try {
-					addPlannerUsage(this.db, this.runId, usage);
+					addPlannerUsage(this.db, this.runId, usage, messageModel((event as { message?: unknown }).message));
 				} catch {
 					// usage is informational; never disturb the planner
 				}
@@ -2348,7 +2348,7 @@ First record anything you already learned with record_facts, then continue until
 		if (!this.db || !node || !sessionFile) return;
 		try {
 			const usage = sessionUsage(sessionFile);
-			if (usage) setWorkerUsage(this.db, node.run_id, node.id, sessionFile, usage);
+			if (usage) setWorkerUsage(this.db, node.run_id, node.id, sessionFile, usage, sessionModel(sessionFile));
 		} catch {
 			// informational only
 		}

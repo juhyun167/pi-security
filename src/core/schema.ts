@@ -1,5 +1,5 @@
 // Review record schema. See docs/DESIGN.md §4.4.
-export const SCHEMA_VERSION = 8;
+export const SCHEMA_VERSION = 9;
 
 /** Relations between nodes. v4 added contradicts and confirms (a fact about another record, docs/DESIGN.md §27). */
 export const EDGE_RELS = ["serves", "derived_from", "yields", "proves", "duplicates", "contradicts", "confirms"] as const;
@@ -201,6 +201,7 @@ CREATE INDEX IF NOT EXISTS idx_policy_blocks_run ON policy_blocks(run_id, id);
 -- ── model usage (schema v3) ────────────────────────────────────
 -- Tokens and cost per run. source is 'planner' (summed per reply) or 'worker:<session file>'
 -- (replaced with the session's total each time the worker ends, so resumes are not counted twice).
+-- model (schema v9) is "provider/model id" of the source's latest reply; NULL in earlier records.
 CREATE TABLE IF NOT EXISTS run_usage (
   run_id      INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
   source      TEXT NOT NULL,
@@ -212,6 +213,7 @@ CREATE TABLE IF NOT EXISTS run_usage (
   cost        REAL NOT NULL DEFAULT 0,
   turns       INTEGER NOT NULL DEFAULT 0,
   updated_at  TEXT NOT NULL,
+  model       TEXT,
   PRIMARY KEY (run_id, source)
 );
 

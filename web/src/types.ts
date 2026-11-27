@@ -32,6 +32,8 @@ export interface RunStatus {
 	run: RunSummary;
 	enforcement: { sandbox: "enforced" | "disabled" | null; sandbox_reason: string | null; policy_version: number | null; http_inspection: boolean; refused: number };
 	counts: { running: number; queued: number; attention: number; critical_high: number };
+	/** "provider/model id" of the planner's latest reply and of the workers running now (or the last to run); empty before the first reply. */
+	models: { planner: string | null; workers: string[] };
 	/** Calls waiting for the user's answer in pi (ask a question, approve rules, log in). */
 	waiting: Array<{ id: number; tool: string; actor: string; intent_id: number | null; summary: string; at: string }>;
 }
@@ -150,7 +152,7 @@ export interface Overview {
 	components: { nodes: MapNode[]; edges: Array<{ src: number; dst: number; rel: string }> };
 	activity: { recorded: boolean; commands: number; running: number; errors: number };
 	confidence: Record<Severity, { confirmed: number; likely: number; disputed: number }>;
-	weakness: Array<{ category: string; count: number; cwes: Array<{ cwe: string | null; name: string | null; severities: Severity[] }> }>;
+	weakness: Array<{ category: string; /** The family the category is counted under (src/report/types.ts). */ family: string; count: number; cwes: Array<{ cwe: string | null; name: string | null; severities: Severity[] }> }>;
 	top: Array<{ id: number; title: string; severity: Severity; cwe: string | null; verification_status: "confirmed" | "likely"; disputed: boolean }>;
 	attention: Array<{ kind: string; tone: "red" | "yellow"; text: string; at: string; finding?: number; intent?: number }>;
 	coverage: { mapped: number; examined: number; with_findings: number };

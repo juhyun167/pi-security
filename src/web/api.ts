@@ -4,11 +4,12 @@
 import { USER_WAIT_TOOLS } from "../core/activity.ts";
 import type { Db } from "../core/db.ts";
 import { blockCursor, getEnforcement, getPolicy, listBlocks, listPolicies, type PolicyBlock } from "../core/policy-store.ts";
-import { allRuns, type RunUsage, runUsage, usageShares, ZERO_USAGE } from "../core/runs.ts";
+import { allRuns, runModels, type RunUsage, runUsage, usageShares, ZERO_USAGE } from "../core/runs.ts";
 import { getLiveRun, getNodeRow, getRun, getScope, intentCounts, listContinuations, listFindings, listGoals, listIntents, type RunRow, SEVERITIES, severityCounts, shownStatus, uncountedSpans } from "../core/store.ts";
 import { idOf, seqOf, seqsOf } from "../core/refs.ts";
 import { canonicalHost, describeRule, hostMatches, INSPECTION_NOTES, needsInspection, type Policy, type PolicyRule, portMatches } from "../policy/policy.ts";
 import { lookupCwe } from "../report/cwe.ts";
+import { familiesFromCategory, familyFromCwe, type FindingFamily, TYPE_FAMILY, typeFromCategory } from "../report/types.ts";
 
 export class ApiError extends Error {
 	readonly status: number;
@@ -84,6 +85,8 @@ export function runStatus(db: Db, runId: number) {
 			refused: blockCursor(db, runId).total,
 		},
 		counts: { running: ic.running, queued: ic.queued, attention, critical_high: sev.critical + sev.high },
+		// The models the run's replies come from, for the navigation's foot (docs/web-ui/DESIGN.md §5.1).
+		models: runModels(db, runId),
 		waiting: waitingForUser(db, runId),
 	};
 }
@@ -292,7 +295,17 @@ function confidenceMatrix(reported: Reported[]) {
 	return out;
 }
 
-/** Findings by category, and within it by CWE with the catalog's name; most findings first. */
+/**
+ * The family a category is counted under: its type's family, the family an earlier record named, or
+ * for a free-form category the family of its first CWE that maps.
+ */
+function familyOf(category: string, cwes: string[]): FindingFamily {
+	const type = typeFromCategory(category);
+	if (type) return TYPE_FAMILY[type];
+	return familiesFromCategory(category)[0] ?? cwes.map((c) => familyFromCwe(c)).find((f) => f) ?? "other";
+}
+
+/** Findings by category (with its family), and within it by CWE with the catalog's name; most findings first. */
 function weaknessTypes(reported: Reported[]) {
 	const groups = new Map<string, Map<string, Reported[]>>();
 	for (const f of reported) {
@@ -304,6 +317,7 @@ function weaknessTypes(reported: Reported[]) {
 	return [...groups]
 		.map(([category, cwes]) => ({
 			category,
+			family: familyOf(category, [...cwes.keys()]),
 			count: [...cwes.values()].reduce((n, l) => n + l.length, 0),
 			cwes: [...cwes]
 				.map(([cwe, list]) => {

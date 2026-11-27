@@ -30,6 +30,37 @@ function Enforcement({ status }: { status: RunStatus | undefined }) {
 	);
 }
 
+/** A model as the navigation shows it: its id; the provider is in the title. */
+function modelName(model: string): string {
+	return model.slice(model.indexOf("/") + 1);
+}
+
+/**
+ * The models the run's replies come from (DESIGN.md §5.1): the planner's, and the workers' (those
+ * running now, or the last to run). A row is left out until its first reply is recorded.
+ */
+function Models({ status }: { status: RunStatus | undefined }) {
+	const m = status?.models;
+	if (!m || (!m.planner && !m.workers.length)) return null;
+	const rows: Array<[string, string[]]> = [];
+	if (m.planner) rows.push(["Planner", [m.planner]]);
+	if (m.workers.length) rows.push([m.workers.length > 1 ? "Workers" : "Worker", m.workers]);
+	return (
+		<dl class="nav__models" aria-label="Models">
+			{rows.map(([who, models]) => (
+				<div key={who} class="nav__model">
+					<dt>{who}</dt>
+					{models.map((model) => (
+						<dd key={model} title={model}>
+							{modelName(model)}
+						</dd>
+					))}
+				</div>
+			))}
+		</dl>
+	);
+}
+
 function ConnectionIndicator() {
 	const state = useStore(connection);
 	const label = { connecting: "Connecting", live: "Live", reconnecting: "Reconnecting", disconnected: "Disconnected", ended: "pi has quit" }[state];
@@ -87,9 +118,10 @@ const WAIT_WORDS: Record<string, string> = {
 	request_user_login: "needs you to log in",
 };
 
+/** Who waits and for what kind of answer. What is asked (the question, the rules, the login) is read in pi, where it is answered. */
 function waitText(w: Waiting): string {
 	const who = w.actor === "worker" && w.intent_id ? `Worker #${w.intent_id}` : "The planner";
-	return `${who} ${WAIT_WORDS[w.tool] ?? "is waiting for you"}${w.summary ? `: ${w.summary}` : ""}`;
+	return `${who} ${WAIT_WORDS[w.tool] ?? "is waiting for you"}.`;
 }
 
 const canNotify = () => typeof Notification === "function";
@@ -106,7 +138,7 @@ function useWaitingAlerts(waiting: Waiting[]): void {
 		if (seen.current && canNotify() && Notification.permission === "granted")
 			for (const w of waiting)
 				if (!seen.current.has(w.id)) {
-					const n = new Notification("pi-security is waiting for you", { body: `${waitText(w)}${/[.?!:]$/.test(waitText(w)) ? "" : "."} Answer in pi to continue the run.`, tag: `pisec-wait-${w.id}` });
+					const n = new Notification("pi-security is waiting for you", { body: `${waitText(w)} Answer in pi to continue the run.`, tag: `pisec-wait-${w.id}` });
 					n.onclick = () => {
 						window.focus();
 						n.close();
@@ -129,7 +161,7 @@ function WaitingNotice({ waiting, now }: { waiting: Waiting[]; now: number }) {
 		) : undefined;
 	return (
 		<Callout tone="warning" action={ask}>
-			<strong>{/[.?!:]$/.test(waitText(w)) ? waitText(w) : `${waitText(w)}.`}</strong> The run continues after you answer in pi
+			<strong class="callout__lead">{waitText(w)}</strong>The run continues after you answer in pi
 			{waiting.length > 1 ? `; ${waiting.length - 1} more ${waiting.length === 2 ? "call is" : "calls are"} waiting` : ""}. Waiting for {duration(w.at, null, now)}.
 		</Callout>
 	);
@@ -197,7 +229,10 @@ export function Shell(props: { route: Route; meta: Meta | undefined; runs: RunSu
 						</li>
 					))}
 				</ul>
-				<Enforcement status={status} />
+				<div class="nav__bottom">
+					<Models status={status} />
+					<Enforcement status={status} />
+				</div>
 			</nav>
 			<div class="main">
 				<header class="topbar">

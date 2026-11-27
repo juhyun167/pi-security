@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ActivityRecorder } from "../src/core/activity.ts";
 import { addIntents, claimNextQueued, queueIntents, recordFacts, reportFinding, upsertComponents } from "../src/core/store.ts";
-import { addPlannerUsage, setLiveWorkerUsage, setWorkerUsage } from "../src/core/runs.ts";
+import { addPlannerUsage, messageModel, setLiveWorkerUsage, setWorkerUsage } from "../src/core/runs.ts";
 import { activity, ApiError, overview, runStatus } from "../src/web/api.ts";
 import { seqOf } from "../src/core/refs.ts";
 import { activeRun, tempDb } from "./helpers.ts";
@@ -68,6 +68,38 @@ test("the overview carries the run's goals, intents, findings over time, and a c
 		assert.deepEqual(o.components.edges, [{ src: ids.order, dst: ids.handler, rel: "implemented_by" }]);
 		assert.equal(byId.get(ids.handler!)!.active, true);
 		assert.equal(o.activity.recorded, false);
+	} finally {
+		t.cleanup();
+	}
+});
+
+test("the run's status names the models of the planner's latest reply and of the workers running now", () => {
+	const { t, run, intentId, second } = setup();
+	const u = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0.1, turns: 1 };
+	try {
+		assert.deepEqual(runStatus(t.db, run.id).models, { planner: null, workers: [] }, "nothing before the first reply");
+		assert.equal(messageModel({ role: "assistant", provider: "anthropic", model: "claude-opus-4-5" }), "anthropic/claude-opus-4-5");
+		assert.equal(messageModel({ role: "assistant", model: "local-model" }), "local-model");
+		assert.equal(messageModel({ role: "user", provider: "anthropic", model: "x" }), undefined);
+		addPlannerUsage(t.db, run.id, u, "anthropic/claude-opus-4-5");
+		// A reply that does not say its model keeps the one recorded.
+		addPlannerUsage(t.db, run.id, u);
+		setLiveWorkerUsage(t.db, run.id, intentId, "/s/a.jsonl", u, "anthropic/claude-sonnet-4-5");
+		setLiveWorkerUsage(t.db, run.id, second, "/s/b.jsonl", u, "openai/gpt-5");
+		let m = runStatus(t.db, run.id).models;
+		assert.equal(m.planner, "anthropic/claude-opus-4-5");
+		assert.deepEqual([...m.workers].sort(), ["anthropic/claude-sonnet-4-5", "openai/gpt-5"]);
+		// The planner changes its model: the latest reply counts.
+		addPlannerUsage(t.db, run.id, u, "anthropic/claude-sonnet-4-5");
+		// One worker ends without a model in its session file: the one it reported while running is kept.
+		setWorkerUsage(t.db, run.id, intentId, "/s/a.jsonl", u);
+		m = runStatus(t.db, run.id).models;
+		assert.equal(m.planner, "anthropic/claude-sonnet-4-5");
+		assert.deepEqual(m.workers, ["openai/gpt-5"], "only the worker still running");
+		// No worker runs: the last one to reply is shown.
+		setWorkerUsage(t.db, run.id, second, "/s/b.jsonl", u, "openai/gpt-5");
+		assert.equal(runStatus(t.db, run.id).models.workers.length, 1);
+		assert.equal((t.db.prepare("SELECT model FROM run_usage WHERE source = 'worker:/s/a.jsonl'").get() as { model: string }).model, "anthropic/claude-sonnet-4-5");
 	} finally {
 		t.cleanup();
 	}
@@ -203,6 +235,7 @@ test("the overview sums findings for the reviewer: confidence, weakness types, t
 		const o = overview(t.db, run.id);
 		assert.deepEqual(o.confidence.high, { confirmed: 1, likely: 1, disputed: 0 });
 		assert.equal(o.weakness[0]!.category, "idor");
+		assert.equal(o.weakness[0]!.family, "access-control");
 		const cwe = o.weakness[0]!.cwes.find((c) => c.cwe === "CWE-639")!;
 		assert.equal(cwe.name, "Authorization Bypass Through User-Controlled Key", "the name comes from the CWE catalog");
 		assert.deepEqual(cwe.severities, ["high"]);

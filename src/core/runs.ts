@@ -38,6 +38,31 @@ export function messageUsage(message: unknown): Usage | undefined {
 	return { input: n(u.input), output: n(u.output), cacheRead: n(u.cacheRead), cacheWrite: n(u.cacheWrite), cost: n(u.cost?.total), turns: 1 };
 }
 
+/** The model that wrote one assistant message, as "provider/model id"; undefined when the message does not say. */
+export function messageModel(message: unknown): string | undefined {
+	const m = message as { role?: string; provider?: unknown; model?: unknown } | undefined;
+	if (m?.role !== "assistant" || typeof m.model !== "string" || !m.model.trim()) return undefined;
+	return typeof m.provider === "string" && m.provider.trim() ? `${m.provider.trim()}/${m.model.trim()}` : m.model.trim();
+}
+
+/** The model of the last assistant message in a pi session file; undefined when there is none. */
+export function sessionModel(file: string): string | undefined {
+	let text: string;
+	try {
+		text = readFileSync(file, "utf8");
+	} catch {
+		return undefined;
+	}
+	const lines = text.split("\n");
+	for (let i = lines.length - 1; i >= 0; i--) {
+		if (!lines[i]!.includes('"assistant"')) continue;
+		const entry = parseJson<{ type?: string; message?: unknown }>(lines[i]!, {});
+		const model = entry.type === "message" ? messageModel(entry.message) : undefined;
+		if (model) return model;
+	}
+	return undefined;
+}
+
 /** Sum of the assistant messages in a pi session file (JSONL); undefined when the file cannot be read. */
 export function sessionUsage(file: string): Usage | undefined {
 	let text: string;
@@ -56,21 +81,23 @@ export function sessionUsage(file: string): Usage | undefined {
 	return total;
 }
 
-function write(db: Db, runId: number, source: string, intentId: number | null, u: Usage, add: boolean): void {
+function write(db: Db, runId: number, source: string, intentId: number | null, u: Usage, add: boolean, model?: string): void {
 	if (!getRun(db, runId)) return; // deleted meanwhile
+	// The model is that of the latest reply; a write that does not know it keeps what is recorded.
 	db.prepare(
-		`INSERT INTO run_usage(run_id, source, intent_id, input, output, cache_read, cache_write, cost, turns, updated_at)
-     VALUES (?,?,?,?,?,?,?,?,?,?)
+		`INSERT INTO run_usage(run_id, source, intent_id, input, output, cache_read, cache_write, cost, turns, updated_at, model)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?)
      ON CONFLICT(run_id, source) DO UPDATE SET
        input = ${add ? "input + " : ""}excluded.input, output = ${add ? "output + " : ""}excluded.output,
        cache_read = ${add ? "cache_read + " : ""}excluded.cache_read, cache_write = ${add ? "cache_write + " : ""}excluded.cache_write,
-       cost = ${add ? "cost + " : ""}excluded.cost, turns = ${add ? "turns + " : ""}excluded.turns, updated_at = excluded.updated_at`,
-	).run(runId, source, intentId, u.input, u.output, u.cacheRead, u.cacheWrite, u.cost, u.turns, nowIso());
+       cost = ${add ? "cost + " : ""}excluded.cost, turns = ${add ? "turns + " : ""}excluded.turns, updated_at = excluded.updated_at,
+       model = COALESCE(excluded.model, model)`,
+	).run(runId, source, intentId, u.input, u.output, u.cacheRead, u.cacheWrite, u.cost, u.turns, nowIso(), model ?? null);
 }
 
 /** Add one planner reply to the run's planner usage. */
-export function addPlannerUsage(db: Db, runId: number, u: Usage): void {
-	write(db, runId, "planner", null, u, true);
+export function addPlannerUsage(db: Db, runId: number, u: Usage, model?: string): void {
+	write(db, runId, "planner", null, u, true, model);
 }
 
 /**
@@ -78,10 +105,14 @@ export function addPlannerUsage(db: Db, runId: number, u: Usage): void {
  * the final record, read from the session file when the worker ends; it replaces the live count the
  * worker kept while it ran.
  */
-export function setWorkerUsage(db: Db, runId: number, intentId: number, sessionFile: string, u: Usage): void {
+export function setWorkerUsage(db: Db, runId: number, intentId: number, sessionFile: string, u: Usage, model?: string): void {
 	transaction(db, () => {
+		// Without a model from the session file, the one the worker reported while it ran is kept.
+		const live = db.prepare("SELECT model FROM run_usage WHERE run_id = ? AND intent_id = ? AND source LIKE 'live:%' AND model IS NOT NULL ORDER BY updated_at DESC LIMIT 1").get(runId, intentId) as
+			| { model: string }
+			| undefined;
 		db.prepare("DELETE FROM run_usage WHERE run_id = ? AND intent_id = ? AND source LIKE 'live:%'").run(runId, intentId);
-		write(db, runId, `worker:${sessionFile}`, intentId, u, false);
+		write(db, runId, `worker:${sessionFile}`, intentId, u, false, model ?? live?.model);
 	});
 }
 
@@ -90,8 +121,8 @@ export function setWorkerUsage(db: Db, runId: number, intentId: number, sessionF
  * Kept apart from the final record (source live:<session file>) so a different spelling of the same
  * path can never count one session twice; the final record removes it.
  */
-export function setLiveWorkerUsage(db: Db, runId: number, intentId: number, sessionFile: string, u: Usage): void {
-	write(db, runId, `live:${sessionFile}`, intentId, u, false);
+export function setLiveWorkerUsage(db: Db, runId: number, intentId: number, sessionFile: string, u: Usage, model?: string): void {
+	write(db, runId, `live:${sessionFile}`, intentId, u, false, model);
 }
 
 /**
@@ -124,7 +155,7 @@ export class LiveWorkerUsage {
 		this.file ??= sessionFile;
 		if (!u || !db || !this.file) return;
 		this.total = sum(this.total, u);
-		setLiveWorkerUsage(db, this.runId, this.intentId, this.file, this.total);
+		setLiveWorkerUsage(db, this.runId, this.intentId, this.file, this.total, messageModel(message));
 	}
 }
 
@@ -156,6 +187,23 @@ export function usageShares(db: Db, runId: number): UsageShare[] {
 		});
 	}
 	return [...by.values()].sort((a, b) => b.usage.cost - a.usage.cost || b.usage.input + b.usage.output - (a.usage.input + a.usage.output));
+}
+
+/** The models a run's replies came from (schema v9); empty for runs recorded before that. */
+export interface RunModels {
+	/** The model of the planner's latest reply. */
+	planner: string | null;
+	/** The models of the workers running now, or of the workers that ran last when none does; latest reply first. */
+	workers: string[];
+}
+
+export function runModels(db: Db, runId: number): RunModels {
+	const rows = (db.prepare("SELECT * FROM run_usage WHERE run_id = ? ORDER BY updated_at DESC").all(runId) as Array<Record<string, any>>).filter((r) => typeof r.model === "string" && r.model);
+	const workers = rows.filter((r) => r.source !== "planner");
+	const live = workers.filter((r) => String(r.source).startsWith("live:"));
+	// Without a running worker, the latest worker's model is the one a new worker would most likely use.
+	const shown = live.length ? live : workers.slice(0, 1);
+	return { planner: (rows.find((r) => r.source === "planner")?.model as string | undefined) ?? null, workers: [...new Set(shown.map((r) => r.model as string))] };
 }
 
 export interface RunUsage {

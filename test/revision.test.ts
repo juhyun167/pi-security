@@ -325,7 +325,7 @@ test("a database from before these relations is upgraded in place", () => {
 		db.exec("INSERT INTO edges VALUES (1,1,2,'contradicts')");
 		assert.deepEqual((db.prepare("SELECT rel FROM edges ORDER BY rel").all() as Array<{ rel: string }>).map((r) => r.rel), ["contradicts", "derived_from"]);
 		assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'idx_edges_dst'").get());
-		assert.equal((db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string }).value, "8");
+		assert.equal((db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string }).value, "9");
 		db.close();
 	} finally {
 		t.cleanup();

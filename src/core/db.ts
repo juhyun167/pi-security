@@ -66,6 +66,9 @@ function migrate(db: Db): void {
 		if (!runCols.has("paused_at")) db.exec("ALTER TABLE runs ADD COLUMN paused_at TEXT");
 		if (!runCols.has("paused_ms")) db.exec("ALTER TABLE runs ADD COLUMN paused_ms INTEGER NOT NULL DEFAULT 0");
 		numberNodes(db);
+		// v9: the model of each usage record's latest reply. A new column only; earlier records have none.
+		const usageCols = new Set((db.prepare("PRAGMA table_info(run_usage)").all() as Array<{ name: string }>).map((c) => c.name));
+		if (!usageCols.has("model")) db.exec("ALTER TABLE run_usage ADD COLUMN model TEXT");
 		db.prepare("INSERT INTO meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(
 			String(SCHEMA_VERSION),
 		);

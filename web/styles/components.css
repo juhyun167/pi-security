@@ -301,6 +301,10 @@
 	flex: 1;
 	max-width: 68ch;
 }
+/* What the notice says, on a line of its own; what to do about it follows under it. */
+.callout__lead {
+	display: block;
+}
 .callout--warning {
 	border-left-color: var(--yellow);
 	background: var(--tint-amber);
@@ -493,6 +497,11 @@
 	padding: 1px 6px;
 	border-radius: var(--radius-1);
 	background: var(--bg-raised);
+}
+/* A notice has a tint of its own: code in it keeps the font, without a second background. */
+.callout code {
+	padding: 0;
+	background: none;
 }
 
 /* Key hint. */
