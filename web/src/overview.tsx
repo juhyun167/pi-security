@@ -195,7 +195,14 @@ function FindingsCard({ o }: { o: Overview }) {
 	const R = 46;
 	const C = 2 * Math.PI * R;
 	const gap = total > 1 ? 3 : 0;
-	let at = 0;
+	// Each severity's arc: where it starts on the ring and how long it is.
+	let turn = 0;
+	const arcs = SEVERITIES.filter((s) => o.findings.severity[s]).map((s) => {
+		const len = (o.findings.severity[s] / total) * C;
+		const arc = { s, at: turn, len: Math.max(0.5, len - gap) };
+		turn += len;
+		return arc;
+	});
 	const confirmed = SEVERITIES.reduce((n, s) => n + o.confidence[s].confirmed, 0);
 	const open = SEVERITIES.filter((s) => o.confidence[s].likely + o.confidence[s].disputed);
 	const toCheck = total - confirmed;
@@ -206,28 +213,30 @@ function FindingsCard({ o }: { o: Overview }) {
 		o.top.map((f) => f.id),
 		o.run.id,
 	);
-	const risen = useRises({ ...o.findings.severity, total }, o.run.id);
+	// Lit until the ring that leaves a grown arc has faded.
+	const risen = useRises({ ...o.findings.severity, total }, o.run.id, 1800);
 	const scroll = count > ATTENTION_ROWS;
 	return (
 		<Card title="Findings" note="By severity" span={12} class="sumf">
 			<div class="sumf__body">
 				<svg viewBox="0 0 120 120" class="donut__chart" role="img" aria-label={`${total} findings by severity`}>
 					<circle cx="60" cy="60" r={R} class="donut__track" />
-					{SEVERITIES.filter((s) => o.findings.severity[s]).map((s, i) => {
-						const len = (o.findings.severity[s] / total) * C;
-						const seg = (
+					{arcs.map((arc, i) => (
+						<circle key={arc.s} cx="60" cy="60" r={R} class={`donut__seg sevstroke--${arc.s}`} style={{ "--len": `${arc.len}`, "--rest": `${C}`, "--at": `${-arc.at}`, "--i": String(i) }} />
+					))}
+					{/* A finding recorded while the page is open: a ring leaves the arc of its severity and fades. */}
+					{arcs
+						.filter((arc) => risen.has(arc.s))
+						.map((arc) => (
 							<circle
-								key={s}
+								key={`${arc.s}:${o.findings.severity[arc.s]}`}
 								cx="60"
 								cy="60"
 								r={R}
-								class={`donut__seg sevstroke--${s}`}
-								style={{ "--len": `${Math.max(0.5, len - gap)}`, "--rest": `${C}`, "--at": `${-at}`, "--i": String(i) }}
+								class={`donut__pulse sevstroke--${arc.s}`}
+								style={{ "--len": `${arc.len}`, "--rest": `${C}`, "--at": `${-arc.at}` }}
 							/>
-						);
-						at += len;
-						return seg;
-					})}
+						))}
 					<text x="60" y="64" class={`donut__n${total >= 100 ? " donut__n--long" : ""}${risen.has("total") ? " donut__n--up" : ""}`}>
 						{useCount(total)}
 					</text>

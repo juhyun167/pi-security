@@ -34,6 +34,8 @@ export interface RunStatus {
 	counts: { running: number; queued: number; attention: number; critical_high: number };
 	/** "provider/model id" of the planner's latest reply and of the workers running now (or the last to run); empty before the first reply. */
 	models: { planner: string | null; workers: string[] };
+	/** Why the run is paused (null when it is not): `failure` when the model API failed and pi-security paused it. */
+	pause: { reason: string; failure: boolean; at: string } | null;
 	/** Calls waiting for the user's answer in pi (ask a question, approve rules, log in). */
 	waiting: Array<{ id: number; tool: string; actor: string; intent_id: number | null; summary: string; at: string }>;
 }

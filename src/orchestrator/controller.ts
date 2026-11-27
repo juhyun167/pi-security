@@ -55,6 +55,7 @@ import {
 	holdIntent,
 	isLive,
 	isPaused,
+	MODEL_API_PAUSE,
 	listGoals,
 	listIntents,
 	markIntentResumed,
@@ -124,7 +125,7 @@ import { SecurityPanel, type PanelTab, type WebEntry } from "../ui/panel.ts";
 import { CONTROL_NOTICE_TYPE, controlEventOf, guardContext, isWorkerNotice, WAKE_TYPE, WORKER_AGENT, WORKER_AGENT_PREFIX, WORKER_BROWSER_AGENT, workerAgentName } from "./context-guard.ts";
 import { detectWebTools, matchesWorkerRun, plannerToolsReady, selectTools, subagentControlTarget, type ToolInfoLike, WakeQueue } from "./policy.ts";
 import { WEB_FETCH_TOOLS, WEB_TOOLS, webToolRefusal } from "../policy/web-guard.ts";
-import { diagnoseWorker } from "./worker-diagnosis.ts";
+import { diagnoseWorker, failureWords, isModelApiFailure } from "./worker-diagnosis.ts";
 import { type AsyncCompletePayload, ASYNC_COMPLETE_EVENT, registerRuntimeAgent, SubagentsClient } from "./subagents.ts";
 
 export const MCP_SERVER_NAME = "pi-security";
@@ -256,6 +257,12 @@ export class SecurityReviewController {
 	private finishing = false;
 	/** /security-review pause is stopping the workers (docs/DESIGN.md §31). */
 	private pausing = false;
+	/** The error of the planner's latest reply, when that reply failed; cleared by a reply that did not. */
+	private plannerError: string | undefined;
+	/** Set when the planner's run ended in an error: the run pauses once it has settled (docs/DESIGN.md §35). */
+	private plannerFailed: string | undefined;
+	/** Changes the planner had not been told when the model API's failure paused the run; told after resume. */
+	private pausedWakes: { ids: number[]; started: number[] } | undefined;
 	/** resume is sorting out what continues; the queue waits so held intents go first. */
 	private resuming = false;
 	/** Run chosen in the control panel's Runs tab; /security-review continue reopens it (docs/DESIGN.md §32). */
@@ -648,6 +655,8 @@ export class SecurityReviewController {
 		pi.on("message_end", async (event) => this.replaceNotice((event as { message?: unknown }).message) as never);
 		pi.on("message_end", async (event) => {
 			this.activity.message((event as { message?: unknown }).message);
+			const reply = (event as { message?: { role?: string; stopReason?: string; errorMessage?: string } }).message;
+			if (reply?.role === "assistant") this.plannerError = reply.stopReason === "error" ? reply.errorMessage || "unknown error" : undefined;
 			// Planner tokens and cost, per reply, while a run is live in this session (docs/DESIGN.md §19.2).
 			const usage = messageUsage((event as { message?: unknown }).message);
 			if (usage && this.db && this.runId && this.plannerMode()) {
@@ -664,6 +673,10 @@ export class SecurityReviewController {
 		});
 		pi.on("agent_settled", async () => {
 			this.plannerBusy = false;
+			// The planner's run ended in a model API error: the run pauses, now that pi has given up retrying.
+			const failed = this.plannerFailed;
+			this.plannerFailed = undefined;
+			if (failed !== undefined) await this.pauseForFailure(`${MODEL_API_PAUSE} for the planner: ${failed}`);
 			// Workers stopped from outside while the planner was busy: the run pauses once it settles.
 			this.pauseIfStranded();
 			this.activityRun = undefined;
@@ -1911,17 +1924,40 @@ export class SecurityReviewController {
 		}
 		if (live.pi_session_id !== this.sessionId || this.runId !== live.id || !this.plannerMode())
 			throw new Error(`run #${live.id} runs in another pi session; pause it there, or /security-review resume here first`);
+		const { running, kept } = await this.pauseLive(live.id, "user", "by the user", false);
+		ctx.ui.notify(`pi-security: run #${live.id} paused.${this.stoppedWords(running, kept)} /security-review resume [message] continues it.`, "info");
+	}
+
+	/** " 2 workers stopped, their sessions are kept." for a pause's notice; "" when no worker ran. */
+	private stoppedWords(running: number, kept: number): string {
+		if (!running) return "";
+		const sessions = kept < running ? ` (${kept} keep${kept === 1 ? "s its" : " their"} session)` : running === 1 ? ", its session is kept" : ", their sessions are kept";
+		return ` ${plural(running, "worker")} stopped${sessions}.`;
+	}
+
+	/**
+	 * Pause the live run of this session: the record first, then the planner's turn and every worker.
+	 * `keepWakes`: what the planner had not been told yet is kept for after resume (a pause the user
+	 * did not ask for); a pause by the user drops it, as the user's message leads the next turn.
+	 */
+	private async pauseLive(runId: number, actor: string, reason: string, keepWakes: boolean): Promise<{ running: number; kept: number }> {
+		const db = this.ensureDb();
 		this.pausing = true;
 		try {
 			if (this.wakeTimer) clearTimeout(this.wakeTimer);
 			this.wakeTimer = undefined;
+			if (keepWakes && this.wakes.pending) {
+				const taken = this.wakes.take();
+				this.pausedWakes = { ids: [...(this.pausedWakes?.ids ?? []), ...taken.ids], started: [...(this.pausedWakes?.started ?? []), ...taken.started] };
+			}
 			this.wakes.clear();
 			// The record first: a worker that ends while it is being paused is then read as paused, not failed.
-			setRunPaused(db, live.id, "user", "by the user");
-			if (!ctx.isIdle()) ctx.abort();
+			setRunPaused(db, runId, actor, reason);
+			const ctx = this.ctx;
+			if (ctx && !ctx.isIdle()) ctx.abort();
 			// Every worker stops. One that already called complete_intent may still be writing its last
 			// reply; it is stopped too, and its intent then ends with the outcome it reported, not held.
-			const all = listIntents(db, live.id, ["running"]);
+			const all = listIntents(db, runId, ["running"]);
 			const finished = all.filter((i) => i.body.outcome?.outcome);
 			const running = all.filter((i) => !i.body.outcome?.outcome);
 			for (const i of running) holdIntent(db, i.id, "session", "with the run");
@@ -1946,16 +1982,29 @@ export class SecurityReviewController {
 					return "restart";
 				}),
 			);
-			const kept = results.filter((r) => r === "session").length;
 			// Paused workers reopen their databases on resume; IDA is not kept running in between.
-			this.scheduleIdaReap(5000, `when run #${live.id} was paused`);
+			this.scheduleIdaReap(5000, `when run #${runId} was paused`);
 			this.refresh(true);
-			ctx.ui.notify(
-				`pi-security: run #${live.id} paused.${running.length ? ` ${plural(running.length, "worker")} stopped${kept < running.length ? ` (${kept} keep${kept === 1 ? "s its" : " their"} session)` : running.length === 1 ? ", its session is kept" : ", their sessions are kept"}.` : ""} /security-review resume [message] continues it.`,
-				"info",
-			);
+			return { running: running.length, kept: results.filter((r) => r === "session").length };
 		} finally {
 			this.pausing = false;
+		}
+	}
+
+	/**
+	 * The model API failed for the planner or a worker after pi's own retries (docs/DESIGN.md §35): the
+	 * run pauses as with /security-review pause, so nothing keeps failing or spends tokens on it, and the
+	 * user continues with /security-review resume once the cause is gone. Nothing resumes by itself.
+	 */
+	private async pauseForFailure(reason: string): Promise<void> {
+		const db = this.db;
+		const run = this.run();
+		if (!db || !run || !isLive(run) || isPaused(run) || this.finishing || this.pausing || run.pi_session_id !== this.sessionId) return;
+		try {
+			const { running, kept } = await this.pauseLive(run.id, "system", reason, true);
+			this.ctx?.ui.notify(`pi-security: run #${run.id} paused: ${reason}.${this.stoppedWords(running, kept)} /security-review resume [message] continues it when the cause is gone.`, "warning");
+		} catch (error) {
+			this.ctx?.ui.notify(`pi-security: run #${run.id} could not be paused after a model API failure: ${error instanceof Error ? error.message : String(error)}`, "error");
 		}
 	}
 
@@ -2004,6 +2053,12 @@ export class SecurityReviewController {
 				if (stranded.length) addEvent(db, live.id, "run_status", "user", "run resumed: by the user; its stopped workers continue");
 			}
 			held = releaseHeld(db, live.id);
+			// What the planner had not been told when a model API failure paused the run: told with its next wake.
+			if (this.pausedWakes) {
+				for (const id of this.pausedWakes.ids) this.wakes.add(id);
+				this.wakes.add(undefined, this.pausedWakes.started);
+				this.pausedWakes = undefined;
+			}
 		} finally {
 			this.resuming = false;
 		}
@@ -2136,11 +2191,12 @@ export class SecurityReviewController {
 			binding.ida = { server: idaState.server, uv: idaState.uv, ...(idaState.uvx ? { uvx: idaState.uvx } : {}), root: this.idaRoot, executeTimeoutSeconds: this.config.idaExecuteTimeoutSeconds };
 		// An intent held by a pause (docs/DESIGN.md §31): its interrupted worker's session is revived when it
 		// can be; otherwise a new worker takes it over.
-		const hold = intent.body.hold as { mode?: string; run_id?: string | null } | undefined;
+		const hold = intent.body.hold as { mode?: string; run_id?: string | null; failure?: unknown } | undefined;
 		if (hold?.mode === "session" && hold.run_id) {
+			const why = hold.failure ? "The review run was paused because the model API failed, and the user has resumed it" : "The user paused the review run and has resumed it";
 			const revived = await this.subagents.resume(
 				hold.run_id,
-				`[pi-security] The user paused the review run and has resumed it. Continue ${nodeLabel(intent)} where you stopped: finish what you were doing, record what you learn, and end with complete_intent.`,
+				`[pi-security] ${why}. Continue ${nodeLabel(intent)} where you stopped: finish what you were doing, record what you learn, and end with complete_intent.`,
 			);
 			if (revived.ok) {
 				this.runToIntent.set(revived.runId, intent.id);
@@ -2275,6 +2331,20 @@ First record anything you already learned with record_facts, then continue until
 		const first0 = payload.results?.[0] as { stopped?: boolean; interrupted?: boolean; state?: string } | undefined;
 		const interrupted = payload.state === "paused" || first0?.interrupted === true || first0?.state === "paused";
 		const stopped = payload.stopped === true || payload.state === "stopped" || first0?.stopped === true || first0?.state === "stopped";
+		// The model API failed for this worker (docs/DESIGN.md §35): its intent waits in its session instead
+		// of failing, the planner is not woken, and the whole run pauses, as the others would meet the same.
+		// A worker that fails the same way while the run pauses, or after, is held the same way.
+		if (this.config.pauseOnProviderError && !node.body.cancel && !node.body.outcome?.outcome && !this.finishing && !interrupted && !stopped && payload.success !== true) {
+			const first = payload.results?.[0];
+			const diagnosis = diagnoseWorker(first?.sessionFile, { summary: String(payload.summary ?? ""), error: first?.error });
+			if (isModelApiFailure(diagnosis.cause)) {
+				const words = failureWords(diagnosis);
+				holdIntent(db, intentId, "session", `${MODEL_API_PAUSE}: ${words}`, diagnosis);
+				this.refresh(true);
+				await this.pauseForFailure(`${MODEL_API_PAUSE} for the worker of ${nodeLabel(node)}: ${words}`);
+				return;
+			}
+		}
 		if (!node.body.cancel && !node.body.outcome?.outcome && !this.finishing && (interrupted || stopped || this.pausing || isPaused(this.run()))) {
 			holdIntent(db, intentId, interrupted ? "session" : "restart", interrupted ? "its worker was interrupted" : "its worker was stopped");
 			// A worker stopped from outside may have been killed in the middle of an IDA call (docs/DESIGN.md §34.6).
@@ -2467,6 +2537,8 @@ First record anything you already learned with record_facts, then continue until
 		const db = this.db;
 		const run = this.run();
 		if (!db || !run || !this.plannerMode() || this.finishing) return undefined;
+		// The run ends in an error after pi's own retries: it pauses once it has settled (docs/DESIGN.md §35).
+		if (event.outcome === "error" && this.config.pauseOnProviderError) this.plannerFailed = failureWords({ cause: "model_error", last_error: this.plannerError });
 		if (event.outcome !== "completed") return undefined;
 		// define_run was just called: let the run settle so the next one starts with the execution
 		// instructions (finishPhaseSwitch) instead of nudging the planner under the scoping ones.

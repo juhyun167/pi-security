@@ -46,7 +46,7 @@ const js = outputs.find((p) => p.startsWith("app.") && p.endsWith(".js"));
 const css = outputs.find((p) => p.startsWith("styles.") && p.endsWith(".css"));
 const fonts = outputs.filter((p) => p.startsWith("fonts/"));
 const preload = fonts
-	.filter((f) => /^fonts\/(InstrumentSans|SchibstedGrotesk|CommitMono|DepartureMono)\./.test(f))
+	.filter((f) => /^fonts\/(InstrumentSans|SchibstedGrotesk|RobotoMono|DepartureMono)\./.test(f))
 	.map((f) => `<link rel="preload" href="/${f}" as="font" type="font/woff2" crossorigin>`)
 	.join("");
 writeFileSync(

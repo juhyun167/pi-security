@@ -5,7 +5,7 @@ import { USER_WAIT_TOOLS } from "../core/activity.ts";
 import type { Db } from "../core/db.ts";
 import { blockCursor, getEnforcement, getPolicy, listBlocks, listPolicies, type PolicyBlock } from "../core/policy-store.ts";
 import { allRuns, runModels, type RunUsage, runUsage, usageShares, ZERO_USAGE } from "../core/runs.ts";
-import { getLiveRun, getNodeRow, getRun, getScope, intentCounts, listContinuations, listFindings, listGoals, listIntents, type RunRow, SEVERITIES, severityCounts, shownStatus, uncountedSpans } from "../core/store.ts";
+import { getLiveRun, getNodeRow, getRun, getScope, intentCounts, listContinuations, listFindings, listGoals, listIntents, type RunRow, SEVERITIES, severityCounts, shownStatus, uncountedSpans, pauseReason } from "../core/store.ts";
 import { idOf, seqOf, seqsOf } from "../core/refs.ts";
 import { canonicalHost, describeRule, hostMatches, INSPECTION_NOTES, needsInspection, type Policy, type PolicyRule, portMatches } from "../policy/policy.ts";
 import { lookupCwe } from "../report/cwe.ts";
@@ -87,6 +87,8 @@ export function runStatus(db: Db, runId: number) {
 		counts: { running: ic.running, queued: ic.queued, attention, critical_high: sev.critical + sev.high },
 		// The models the run's replies come from, for the navigation's foot (docs/web-ui/DESIGN.md §5.1).
 		models: runModels(db, runId),
+		// Why the run is paused, when it is: the user's pause, or the model API's failure (docs/DESIGN.md §35).
+		pause: pauseReason(db, runId) ?? null,
 		waiting: waitingForUser(db, runId),
 	};
 }

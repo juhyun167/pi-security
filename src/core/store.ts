@@ -426,13 +426,32 @@ export interface IntentHold {
 	previous_completion?: unknown;
 	/** Set by resume: the intent may start again. */
 	released?: boolean;
+	/** Why the worker ended, when the model API failed for it and the run paused for that (docs/DESIGN.md §35). */
+	failure?: unknown;
+}
+
+/**
+ * How the reason of a pause begins when the model API failed (docs/DESIGN.md §35). The reason is the
+ * text of the run's "run paused: …" event; what reads the record tells this pause from the user's by it.
+ */
+export const MODEL_API_PAUSE = "the model API failed";
+
+/** Why the run is paused: the reason of its latest pause, and whether the model API's failure caused it. Undefined when it is not paused. */
+export function pauseReason(db: Db, runId: number): { reason: string; failure: boolean; at: string } | undefined {
+	const run = getRun(db, runId);
+	if (!isPaused(run)) return undefined;
+	const e = db.prepare("SELECT at, summary FROM run_events WHERE run_id = ? AND kind = 'run_status' AND summary LIKE 'run paused:%' ORDER BY id DESC LIMIT 1").get(runId) as
+		| { at: string; summary: string }
+		| undefined;
+	const reason = e ? e.summary.slice("run paused:".length).trim() : "";
+	return { reason, failure: reason.startsWith(MODEL_API_PAUSE), at: e?.at ?? run!.paused_at! };
 }
 
 /**
  * Hold an intent whose worker stopped because the run is being paused: it waits, queued, until resume.
  * Not a failure; the planner is not woken for it. Its open calls are closed.
  */
-export function holdIntent(db: Db, intentId: number, mode: HoldMode, note: string): boolean {
+export function holdIntent(db: Db, intentId: number, mode: HoldMode, note: string, failure?: unknown): boolean {
 	return transaction(db, () => {
 		const node = getNodeRow(db, intentId) ?? fail(`intent #${intentId} not found`);
 		if (node.state !== "running" && node.state !== "failed") return false;
@@ -442,6 +461,7 @@ export function holdIntent(db: Db, intentId: number, mode: HoldMode, note: strin
 			run_id: typeof node.body.subagent?.runId === "string" ? node.body.subagent.runId : null,
 			previous_state: node.state,
 			...(node.body.completion ? { previous_completion: node.body.completion } : {}),
+			...(failure !== undefined ? { failure } : {}),
 		};
 		updateNode(db, intentId, { state: "queued", body: { hold, completion: null, outcome: null, attention: null, ended_at: null } });
 		addEvent(db, node.run_id, "intent_state", "system", `${nodeLabel(node)} paused: ${note}`, intentId);

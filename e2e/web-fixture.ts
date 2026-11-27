@@ -17,6 +17,7 @@ import {
 	continueHeldIntent,
 	holdIntent,
 	releaseHeld,
+	MODEL_API_PAUSE,
 	setRunPaused,
 	setRunResumed,
 	finalizeIntent,
@@ -639,13 +640,15 @@ export function addWaiting(path: string): void {
 }
 
 /** Pause the live run as /security-review pause leaves it: its running workers held, the run paused (docs/DESIGN.md §31). */
-export function pauseFixture(path: string): number {
+export function pauseFixture(path: string, failure = false): number {
 	const db = openDb(path);
 	try {
 		const live = db.prepare("SELECT id FROM runs WHERE status IN ('active','needs_attention') ORDER BY id DESC LIMIT 1").get() as { id: number };
 		for (const i of db.prepare("SELECT id FROM nodes WHERE run_id = ? AND kind = 'intent' AND state = 'running'").all(live.id) as Array<{ id: number }>)
 			holdIntent(db, i.id, "session", "with the run");
-		setRunPaused(db, live.id, "user", "by the user");
+		// `failure`: paused by pi-security because the model API failed (docs/DESIGN.md §35).
+		if (failure) setRunPaused(db, live.id, "system", `${MODEL_API_PAUSE} for the planner: 429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your organization's rate limit"}}`);
+		else setRunPaused(db, live.id, "user", "by the user");
 		return live.id;
 	} finally {
 		db.close();

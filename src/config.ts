@@ -24,6 +24,12 @@ export interface PiSecurityConfig {
 	outputLanguage: string;
 	/** Hide pi-subagents completion notices for security workers from the planner's model input. */
 	hideWorkerNotifications: boolean;
+	/**
+	 * Pause the run when the model API fails for the planner or a worker after pi's own retries (a rate
+	 * limit, a gateway error, a lost connection, a refused key): nothing runs until /security-review
+	 * resume (docs/DESIGN.md §35). Off: a failed worker goes to the planner as before.
+	 */
+	pauseOnProviderError: boolean;
 	wakeDebounceMs: number;
 	/** Upper bound for a single worker bash call, in seconds. Long waits go back to the planner instead. */
 	workerBashTimeoutSeconds: number;
@@ -75,6 +81,7 @@ export const DEFAULT_CONFIG: PiSecurityConfig = {
 	targetCaCerts: [],
 	outputLanguage: "auto",
 	hideWorkerNotifications: true,
+	pauseOnProviderError: true,
 	activityLog: "full",
 	wakeDebounceMs: 2000,
 	workerBashTimeoutSeconds: 300,
@@ -150,6 +157,8 @@ export function loadConfig(agentDir: string, projectConfigDir: string | undefine
 	if (typeof merged.sandboxBwrapPath === "string" && merged.sandboxBwrapPath.trim()) config.sandboxBwrapPath = merged.sandboxBwrapPath.trim();
 	else if (merged.sandboxBwrapPath !== undefined) warnings.push("pi-security: sandboxBwrapPath must be a path string; ignoring it");
 	if (typeof merged.hideWorkerNotifications === "boolean") config.hideWorkerNotifications = merged.hideWorkerNotifications;
+	if (typeof merged.pauseOnProviderError === "boolean") config.pauseOnProviderError = merged.pauseOnProviderError;
+	else if (merged.pauseOnProviderError !== undefined) warnings.push("pi-security: pauseOnProviderError must be true or false; using true");
 	if (ACTIVITY_LEVELS.includes(merged.activityLog as ActivityLevel)) config.activityLog = merged.activityLog as ActivityLevel;
 	else if (merged.activityLog !== undefined) warnings.push('pi-security: activityLog must be "full", "commands", or "off"; using "full"');
 	return { config, warnings };

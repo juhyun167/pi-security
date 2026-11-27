@@ -168,6 +168,26 @@ function WaitingNotice({ waiting, now }: { waiting: Waiting[]; now: number }) {
 }
 
 /**
+ * The run was paused because the model API failed (docs/DESIGN.md §35): who it failed for, what the
+ * provider said, and how to go on. A pause by the user needs no notice; the run's state says it.
+ */
+function FailureNotice({ status }: { status: RunStatus | undefined }) {
+	const pause = status?.pause;
+	if (!pause?.failure || !status?.run.paused_at) return null;
+	// "the model API failed for the planner: 429 …": the sentence, then what the provider said.
+	const cut = pause.reason.indexOf(": ");
+	const what = cut < 0 ? pause.reason : pause.reason.slice(0, cut);
+	const said = cut < 0 ? "" : pause.reason.slice(cut + 2);
+	return (
+		<Callout tone="error">
+			<strong class="callout__lead">The run is paused: {what}.</strong>
+			{said && <span class="callout__said">{said}</span>}
+			Enter <code>/security-review resume</code> in pi to continue when the cause is gone. Paused at {clock(new Date(pause.at))}.
+		</Callout>
+	);
+}
+
+/**
  * Notices in a strip under the top bar, across the whole width, that stays while the page scrolls. Its
  * height is published as --banner-h so panes fixed to the window's right side start below it.
  */
@@ -191,6 +211,7 @@ function Notices({ status, now }: { status: RunStatus | undefined; now: number }
 	});
 	return (
 		<div class="banner" ref={strip} aria-live="polite">
+			<FailureNotice status={status} />
 			{wait}
 			{lost}
 		</div>

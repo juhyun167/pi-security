@@ -41,8 +41,8 @@
 	--fw-section: 650;
 	--font-sans: "Instrument Sans", "Pretendard", system-ui, sans-serif;
 	/* Every monospace text is Departure Mono: code, paths, commands, tool names (DESIGN.md §3.1). */
-	/* Code and commands: Commit Mono, which reads well in long lines. */
-	--font-mono: "Commit Mono", "Pretendard", ui-monospace, monospace;
+	/* Code and commands: Roboto Mono, which reads well in long lines. */
+	--font-mono: "Roboto Mono", "Pretendard", ui-monospace, monospace;
 	/* Labels that are names rather than code (the work directory, tool names, CWE numbers). */
 	--font-pixel: "Departure Mono", "Pretendard", ui-monospace, monospace;
 

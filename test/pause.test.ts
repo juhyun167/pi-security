@@ -17,6 +17,8 @@ import {
 	heldIntents,
 	holdIntent,
 	isPaused,
+	MODEL_API_PAUSE,
+	pauseReason,
 	queueIntents,
 	releaseHeld,
 	setIntentSubagent,
@@ -113,6 +115,30 @@ test("the web API shows the pause: the run's status and time, and the held inten
 		const i = o.intents.find((x) => x.id === seqOf(t.db, intentId))!;
 		assert.equal(i.state, "paused");
 		assert.equal(i.ended_at, getNodeRow(t.db, intentId)!.body.hold.at, "its bar ends where its worker stopped");
+	} finally {
+		t.cleanup();
+	}
+});
+
+test("a pause after a model API failure says so in the record, the footer, and the web API; the user's pause does not", () => {
+	const t = tempDb();
+	try {
+		const { run, intentId } = activeRun(t.db, t.dir);
+		assert.equal(pauseReason(t.db, run.id), undefined, "not paused");
+		assert.equal(runStatus(t.db, run.id).pause, null);
+		setRunPaused(t.db, run.id, "user", "by the user");
+		assert.deepEqual([pauseReason(t.db, run.id)!.reason, pauseReason(t.db, run.id)!.failure], ["by the user", false]);
+		assert.doesNotMatch(footerText(t.db, run.id, { phase: "idle", maxWorkers: 2, shortcut: "ctrl+]" }), /model API/);
+		setRunResumed(t.db, run.id, "user", "by the user");
+		// The worker's intent keeps why it stopped; the run's latest pause is the one that counts.
+		holdIntent(t.db, intentId, "session", `${MODEL_API_PAUSE}: 502 Bad Gateway`, { cause: "provider_error", last_error: "502 Bad Gateway" });
+		assert.equal(getNodeRow(t.db, intentId)!.body.hold.failure.cause, "provider_error");
+		setRunPaused(t.db, run.id, "system", `${MODEL_API_PAUSE} for the worker of intent #1: 502 Bad Gateway`);
+		const p = runStatus(t.db, run.id).pause!;
+		assert.deepEqual([p.failure, p.reason], [true, "the model API failed for the worker of intent #1: 502 Bad Gateway"]);
+		assert.match(footerText(t.db, run.id, { phase: "idle", maxWorkers: 2, shortcut: "ctrl+]" }), / · paused: the model API failed · \/security-review resume \[message\] continues · /);
+		setRunResumed(t.db, run.id, "user", "by the user");
+		assert.equal(runStatus(t.db, run.id).pause, null);
 	} finally {
 		t.cleanup();
 	}

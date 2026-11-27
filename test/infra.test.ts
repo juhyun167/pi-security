@@ -9,7 +9,7 @@ import { capBashTimeout, readBinding } from "../src/child/worker-ext.ts";
 import { loadConfig } from "../src/config.ts";
 import { controlEventOf, isWorkerNotice } from "../src/orchestrator/context-guard.ts";
 import { matchesWorkerRun, plannerToolsReady, selectTools, subagentControlTarget, WakeQueue } from "../src/orchestrator/policy.ts";
-import { diagnoseWorker, isInfrastructureFailure } from "../src/orchestrator/worker-diagnosis.ts";
+import { diagnoseWorker, failureWords, isInfrastructureFailure, isModelApiFailure } from "../src/orchestrator/worker-diagnosis.ts";
 
 const at = (min: number, sec = 0) => new Date(Date.UTC(2026, 0, 1, 0, min, sec)).toISOString();
 const call = (min: number, name = "bash") => ({ type: "message", timestamp: at(min), message: { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", name }] } });
@@ -32,6 +32,12 @@ test("diagnoseWorker separates infrastructure failures from workers that ran out
 			[call(0), result(0, 5), { type: "message", timestamp: at(15), message: { role: "assistant", stopReason: "error", errorMessage: "terminated: read ECONNRESET", content: [] } }],
 			{ summary: "failed" },
 			"provider_error",
+		],
+		[
+			"model_error: the model call failed, but not as a passing fault",
+			[call(0), result(0, 5), { type: "message", timestamp: at(2), message: { role: "assistant", stopReason: "error", errorMessage: "401 authentication_error: invalid x-api-key", content: [] } }],
+			{ summary: "failed" },
+			"model_error",
 		],
 		["tool_hang", [call(0), result(0, 5), call(1)], { summary: "Subagent timed out", endedAt: Date.parse(at(31)) }, "tool_hang"],
 		["timeout_working", [call(0), result(0, 5), call(29), result(29, 50), aborted(30)], { summary: "Subagent timed out after 1800000ms." }, "timeout_working"],
@@ -59,6 +65,29 @@ test("diagnoseWorker separates infrastructure failures from workers that ran out
 	}
 	assert.equal(diagnoseWorker("/nonexistent/session.jsonl", { summary: "x" }).cause, "unknown");
 	assert.ok(isInfrastructureFailure("provider_stall") && isInfrastructureFailure("tool_hang") && !isInfrastructureFailure("timeout_working"));
+	// What pauses the run (docs/DESIGN.md §35): failures of the model API, not of a tool or of the worker.
+	assert.deepEqual(
+		(["provider_error", "provider_stall", "model_error", "tool_hang", "timeout_working", "crash", "unknown"] as const).filter(isModelApiFailure),
+		["provider_error", "provider_stall", "model_error"],
+	);
+	assert.equal(failureWords({ cause: "provider_error", last_error: "429  rate limit\nexceeded" }), "429 rate limit exceeded");
+	assert.equal(failureWords({ cause: "provider_error", last_error: "x".repeat(300) }).length, 140);
+	assert.equal(failureWords({ cause: "provider_stall", silent_seconds: 1858 }), "no response for 1858s");
+});
+
+test("pauseOnProviderError is on unless the configuration turns it off", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pisec-cfg-"));
+	try {
+		assert.equal(loadConfig(dir, undefined).config.pauseOnProviderError, true);
+		writeFileSync(join(dir, "pi-security.json"), JSON.stringify({ pauseOnProviderError: false }));
+		assert.equal(loadConfig(dir, undefined).config.pauseOnProviderError, false);
+		writeFileSync(join(dir, "pi-security.json"), JSON.stringify({ pauseOnProviderError: "no" }));
+		const bad = loadConfig(dir, undefined);
+		assert.equal(bad.config.pauseOnProviderError, true);
+		assert.match(bad.warnings.join("\n"), /pauseOnProviderError must be true or false/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 test("planner tools are ready only when every tool is listed and not hidden", () => {

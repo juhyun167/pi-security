@@ -450,7 +450,7 @@ export function renderWakeChanges(db: Db, intentIds: number[], autoStarted: numb
 		if (["blocked", "exhausted", "failed"].includes(i.state) && !diagnosis)
 			lines.push(`  Read get_worker_report for ${name} and decide: continue from where the worker stopped (resume_intent), change the approach, or drop the direction.`);
 		if (diagnosis) {
-			const infra = ["provider_stall", "provider_error", "tool_hang"].includes(diagnosis.cause);
+			const infra = ["provider_stall", "provider_error", "model_error", "tool_hang"].includes(diagnosis.cause);
 			lines.push(
 				`  Failure cause: ${diagnosis.cause}. ${diagnosis.detail}${
 					infra

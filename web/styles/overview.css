@@ -828,7 +828,7 @@
 	animation: donut 0.9s var(--ease) backwards;
 	animation-delay: calc(var(--i) * 0.08s);
 	/* A finding recorded while the page is open: the arcs move to their new lengths. */
-	transition: stroke-dasharray 0.4s var(--ease), stroke-dashoffset 0.4s var(--ease);
+	transition: stroke-dasharray 0.7s cubic-bezier(0.65, 0, 0.35, 1), stroke-dashoffset 0.7s cubic-bezier(0.65, 0, 0.35, 1);
 }
 @keyframes donut {
 	from {
@@ -1594,7 +1594,33 @@ button.attn__row:hover .attn__text {
 	animation: donut 0.9s var(--ease) backwards;
 	animation-delay: calc(var(--i) * 0.08s);
 	/* A finding recorded while the page is open: the arcs move to their new lengths. */
-	transition: stroke-dasharray 0.4s var(--ease), stroke-dashoffset 0.4s var(--ease);
+	transition: stroke-dasharray 0.7s cubic-bezier(0.65, 0, 0.35, 1), stroke-dashoffset 0.7s cubic-bezier(0.65, 0, 0.35, 1);
+}
+/* The arc of a severity that just gained a finding: a ring of its color widens from the arc and fades,
+   once, after the arcs have started to move. */
+.donut__pulse {
+	fill: none;
+	stroke-width: 13;
+	stroke-dasharray: var(--len) var(--rest);
+	stroke-dashoffset: var(--at);
+	transform: rotate(-90deg);
+	transform-origin: 60px 60px;
+	opacity: 0;
+	pointer-events: none;
+	animation: donut-pulse 1.5s cubic-bezier(0.2, 0.6, 0.3, 1) 0.25s both;
+}
+@keyframes donut-pulse {
+	0% {
+		stroke-width: 13;
+		opacity: 0;
+	}
+	18% {
+		opacity: 0.6;
+	}
+	100% {
+		stroke-width: 28;
+		opacity: 0;
+	}
 }
 @keyframes donut {
 	from {
@@ -2569,12 +2595,22 @@ button.ccaret:hover {
 .donut__n--long {
 	font-size: 34px;
 }
+/* The total just grew: the number swells a little and settles while its light fades. */
 .donut__n--up {
+	transform-box: fill-box;
+	transform-origin: center;
 	animation: donut-up 1.3s var(--ease);
 }
 @keyframes donut-up {
-	from {
+	0% {
 		fill: var(--accent);
+		transform: scale(1);
+	}
+	22% {
+		transform: scale(1.12);
+	}
+	100% {
+		transform: scale(1);
 	}
 }
 .fcheck {
@@ -2990,21 +3026,12 @@ button.ccaret:hover {
 .sk__rule--dim {
 	fill-opacity: 0.3;
 }
-/* A ribbon whose count just grew: a light crosses it once, from the severity to the verification. */
+/* Ribbons whose count just grew: one light crosses them, from the left end of the diagram to the right (sankey.tsx moves it). */
 .sk__glint {
 	pointer-events: none;
 }
-.sk__glint-stop {
+.sk__sweep-stop {
 	stop-color: var(--accent);
-	stop-opacity: 0;
-	animation: sk-glint 0.85s ease-in-out both;
-	/* The light reaches the second stretch of ribbons as it leaves the first. */
-	animation-delay: calc(0.18s + var(--s) * 0.5s + var(--i) * 0.11s);
-}
-@keyframes sk-glint {
-	45% {
-		stop-opacity: 0.5;
-	}
 }
 .sk__label {
 	position: absolute;

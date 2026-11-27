@@ -4,7 +4,7 @@
 // differs: resume or re-dispatch unchanged versus narrowing the intent.
 import { existsSync, readFileSync } from "node:fs";
 
-export type FailureCause = "provider_stall" | "provider_error" | "tool_hang" | "timeout_working" | "crash" | "unknown";
+export type FailureCause = "provider_stall" | "provider_error" | "model_error" | "tool_hang" | "timeout_working" | "crash" | "unknown";
 
 export interface WorkerDiagnosis {
 	cause: FailureCause;
@@ -92,6 +92,16 @@ export function diagnoseWorker(sessionFile: string | undefined, input: { summary
 			...common,
 		};
 	}
+	// The model call failed for another reason (a refused key, no credit, a request the provider rejects):
+	// not the work's difficulty either, and nothing a retry of the same request would cure.
+	if (last.role === "assistant" && last.stopReason === "error") {
+		return {
+			cause: "model_error",
+			detail: `The model call failed with "${(last.errorMessage ?? "unknown error").slice(0, 120)}". Work before that: ${work}.`,
+			last_error: last.errorMessage ?? "unknown error",
+			...common,
+		};
+	}
 	if (silent >= STALL_SECONDS && last.role === "assistant" && last.toolCalls.length > 0) {
 		return {
 			cause: "tool_hang",
@@ -112,5 +122,20 @@ export function diagnoseWorker(sessionFile: string | undefined, input: { summary
 
 /** Causes outside the intent's own difficulty: the planner should resume or re-dispatch unchanged. */
 export function isInfrastructureFailure(cause: FailureCause | undefined): boolean {
-	return cause === "provider_stall" || cause === "provider_error" || cause === "tool_hang";
+	return cause === "provider_stall" || cause === "provider_error" || cause === "model_error" || cause === "tool_hang";
+}
+
+/**
+ * Causes that lie with the model API, not with this worker or its tools: every other worker and the
+ * planner would meet the same, so the run pauses instead of going on (docs/DESIGN.md §35).
+ */
+export function isModelApiFailure(cause: FailureCause | undefined): boolean {
+	return cause === "provider_stall" || cause === "provider_error" || cause === "model_error";
+}
+
+/** The failure in a few words, for the pause's reason: the provider's message when there is one. */
+export function failureWords(d: Pick<WorkerDiagnosis, "cause" | "last_error" | "silent_seconds">): string {
+	const said = (d.last_error ?? "").replace(/\s+/g, " ").trim();
+	if (said) return said.length > 140 ? `${said.slice(0, 139)}…` : said;
+	return d.cause === "provider_stall" ? `no response${d.silent_seconds ? ` for ${d.silent_seconds}s` : ""}` : "no error text";
 }

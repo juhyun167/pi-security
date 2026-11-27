@@ -2,7 +2,8 @@
 //   node --no-warnings --import ./test/support/register.mjs e2e/web-serve.ts <dir> [--fixture] [--ticking]
 // Prints one JSON line with the origin and a one-time access link, then serves until stopped.
 // Every further line on stdin prints a new link; the line "finding" instead records a new finding, and
-// "pause" and "resume" pause and resume the live run (--paused starts it paused). --continued and
+// "pause" and "resume" pause and resume the live run (--paused starts it paused); "fail" pauses it as a
+// model API failure does. --continued and
 // --continuing reopen run #1 with /security-review continue.
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,7 +29,7 @@ console.log(JSON.stringify({ dir, origin: server.origin(), link: server.accessLi
 const db = join(dir, ".pi-security", "security.db");
 createInterface({ input: process.stdin }).on("line", (line) => {
 	const cmd = line.trim();
-	const out = cmd === "finding" ? { finding: addArrival(db) } : cmd === "pause" ? { paused: pauseFixture(db) } : cmd === "resume" ? { resumed: resumeFixture(db) } : { link: server.accessLink() };
+	const out = cmd === "finding" ? { finding: addArrival(db) } : cmd === "pause" ? { paused: pauseFixture(db) } : cmd === "fail" ? { paused: pauseFixture(db, true) } : cmd === "resume" ? { resumed: resumeFixture(db) } : { link: server.accessLink() };
 	console.log(JSON.stringify(out));
 });
 for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => void server.stop("the preview server ended").then(() => process.exit(0)));

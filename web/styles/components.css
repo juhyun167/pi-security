@@ -305,6 +305,14 @@
 .callout__lead {
 	display: block;
 }
+/* What a provider said, quoted in a notice: on its own line, in the code face, a step quieter. */
+.callout__said {
+	display: block;
+	font-family: var(--font-mono);
+	font-size: var(--fs-small);
+	color: var(--muted);
+	overflow-wrap: anywhere;
+}
 .callout--warning {
 	border-left-color: var(--yellow);
 	background: var(--tint-amber);

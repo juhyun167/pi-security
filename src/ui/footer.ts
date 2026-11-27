@@ -2,7 +2,7 @@
 import type { Db } from "../core/db.ts";
 import { blockCursor, getEnforcement, getPolicy } from "../core/policy-store.ts";
 import { needsInspection } from "../policy/policy.ts";
-import { countOpenGoals, getRun, intentCounts, isPaused, listGoals, type RunRow, severityCounts } from "../core/store.ts";
+import { countOpenGoals, getRun, intentCounts, isPaused, listGoals, pauseReason, severityCounts, type RunRow } from "../core/store.ts";
 
 export type Phase = "planner" | "awaiting_user" | "idle";
 
@@ -48,7 +48,9 @@ export function footerText(db: Db, runId: number, opts: { phase: Phase; maxWorke
 
 	if (isPaused(run)) {
 		// Nothing runs while paused (docs/DESIGN.md §31).
-		return [tag, "paused", color("dim", "/security-review resume [message] continues"), `goals ${resolved}/${goals.length}`, findings ? `F ${findings}` : "", hint]
+		// A pause the user did not ask for says why (docs/DESIGN.md §35).
+		const failed = pauseReason(db, runId)?.failure;
+		return [tag, failed ? color("warning", "paused: the model API failed") : "paused", color("dim", "/security-review resume [message] continues"), `goals ${resolved}/${goals.length}`, findings ? `F ${findings}` : "", hint]
 			.filter(Boolean)
 			.join(" · ");
 	}

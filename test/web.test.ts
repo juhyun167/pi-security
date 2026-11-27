@@ -162,7 +162,7 @@ test("only the built files are served; page routes get the page", { skip }, asyn
 	assert.equal(r.status, 200);
 	assert.equal(r.headers["cache-control"], "max-age=31536000, immutable");
 	assert.equal((await call(server.port, "/")).headers["cache-control"], "no-cache");
-	for (const lic of ["CommitMono-OFL.txt", "DepartureMono-OFL.txt", "SchibstedGrotesk-OFL.txt", "InstrumentSans-OFL.txt", "Pretendard-OFL.txt"]) assert.match((await call(server.port, `/licenses/${lic}`)).body, /SIL Open Font License/);
+	for (const lic of ["RobotoMono-OFL.txt", "DepartureMono-OFL.txt", "SchibstedGrotesk-OFL.txt", "InstrumentSans-OFL.txt", "Pretendard-OFL.txt"]) assert.match((await call(server.port, `/licenses/${lic}`)).body, /SIL Open Font License/);
 });
 
 test("the API answers with the panel's data and an ETag", { skip }, async () => {

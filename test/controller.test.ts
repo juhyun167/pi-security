@@ -9,7 +9,8 @@ import { after, before, test } from "node:test";
 import { getEnforcement, getPolicy, listBlocks, recordBlock } from "../src/core/policy-store.ts";
 import { seqOf, seqsOf } from "../src/core/refs.ts";
 import { runUsage } from "../src/core/runs.ts";
-import { abandonGoal, addIntents, createRun, defineRun, listGoals, finalizeIntent, findIntentBySubagentRun, getNodeRow, getRun, getRunLanguage, isPaused, setRunStatus, workingMs } from "../src/core/store.ts";
+import { abandonGoal, addIntents, createRun, defineRun, listGoals, finalizeIntent, findIntentBySubagentRun, getNodeRow, getRun, getRunLanguage, isPaused, pauseReason, setRunStatus, workingMs } from "../src/core/store.ts";
+import { runStatus } from "../src/web/api.ts";
 import { BROWSER_CONTROL_TOOLS, CONTROL_TOOLS, MCP_TOOL_PREFIX, PLANNER_TOOL_NAMES, SCOPING_TOOLS, SecurityReviewController } from "../src/orchestrator/controller.ts";
 import { SecurityPanel } from "../src/ui/panel.ts";
 import { approvePolicy, confirm } from "./helpers.ts";
@@ -199,9 +200,10 @@ test("wakes are held while the planner is busy and rendered fresh when it settle
 	}
 });
 
-test("a wake pending when the planner run errors is sent after it settles", async () => {
+test("with pausing on model API errors off, a wake pending when the planner run errors is sent after it settles", async () => {
 	const t = await setup();
 	try {
+		(t.controller as any).config.pauseOnProviderError = false;
 		const { rids } = await t.activate();
 		await t.pi.fire("agent_start");
 		await t.complete(rids[0]!);
@@ -314,6 +316,8 @@ test("steer_intent and resume_intent go through pi-subagents RPC and keep the re
 		assert.equal(getNodeRow(t.db(), ids[0]!)!.body.steers.length, 1);
 
 		// A worker that stalled on the model API fails; the wake explains it and resume_intent revives it.
+		// (With pauseOnProviderError on, the run would pause instead: docs/DESIGN.md §35.)
+		(t.controller as any).config.pauseOnProviderError = false;
 		const sessionFile = join(t.cwd, "worker-session.jsonl");
 		const ts = (m: number) => new Date(Date.UTC(2026, 0, 1, 0, m)).toISOString();
 		writeFileSync(
@@ -1390,6 +1394,138 @@ test("pause interrupts every worker and holds its intent; nothing runs or wakes 
 		assert.equal(t.pi.userMessages.at(-1), "Check the invoice download first.");
 		const { opts: after } = await t.startTurn();
 		assert.ok(after.selectedTools.includes("dispatch_intents"), "the planner works again");
+	} finally {
+		await t.cleanup();
+	}
+});
+
+/** A worker session that ended in a model API error, as pi writes it. */
+function failedSession(cwd: string, name: string, errorMessage: string): string {
+	const file = join(cwd, `${name}.jsonl`);
+	const ts = (m: number) => new Date(Date.UTC(2026, 0, 1, 0, m)).toISOString();
+	writeFileSync(
+		file,
+		[
+			{ type: "message", timestamp: ts(0), message: { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", name: "bash" }] } },
+			{ type: "message", timestamp: ts(1), message: { role: "toolResult", content: [] } },
+			{ type: "message", timestamp: ts(2), message: { role: "assistant", stopReason: "error", errorMessage, content: [] } },
+		]
+			.map((r) => JSON.stringify(r))
+			.join("\n"),
+	);
+	return file;
+}
+
+test("a model API error in a worker pauses the run: its intent waits in its session, the others are interrupted, and nothing wakes the planner", async () => {
+	const t = await setup();
+	try {
+		const { ids, rids } = await t.activate();
+		t.pi.rpcCalls.length = 0;
+		const file = failedSession(t.cwd, "w1", "429 rate_limit_error: this request would exceed the rate limit");
+		await t.complete(rids[0]!, { success: false, state: "failed", summary: "The model call failed.", results: [{ sessionFile: file, error: "429" }] });
+		await sleep(60);
+		const run = getRun(t.db(), t.runId())!;
+		assert.ok(isPaused(run), "the run is paused");
+		const first = getNodeRow(t.db(), ids[0]!)!;
+		assert.equal(first.state, "queued", "held, not failed");
+		assert.deepEqual([first.body.hold.mode, first.body.hold.run_id, first.body.hold.failure.cause], ["session", rids[0], "provider_error"]);
+		assert.deepEqual(t.pi.rpcCalls.filter((c) => c.method === "interrupt").map((c) => c.params.id), [rids[1]], "the other worker is interrupted");
+		assert.equal(getNodeRow(t.db(), ids[1]!)!.body.hold.mode, "session");
+		assert.equal(t.pi.wakes().length, 0, "the planner is not woken");
+		const events = (t.db().prepare("SELECT actor, summary FROM run_events WHERE run_id = ? AND kind = 'run_status' ORDER BY id DESC LIMIT 1").get(t.runId()) as { actor: string; summary: string });
+		assert.equal(events.actor, "system");
+		assert.match(events.summary, /^run paused: the model API failed for the worker of intent #\d+: 429 rate_limit_error/);
+		assert.deepEqual([pauseReason(t.db(), t.runId())!.failure, runStatus(t.db(), t.runId()).pause!.failure], [true, true]);
+		assert.match(t.notes.at(-1)!, /run #\d+ paused: the model API failed for the worker of intent #\d+: 429 rate_limit_error.*\. 1 worker stopped, its session is kept\. \/security-review resume \[message\] continues it when the cause is gone\./);
+		// The interrupted worker reports; a second worker failing the same way while paused is held the same way.
+		await t.complete(rids[1]!, { success: false, state: "paused" });
+		assert.equal(t.pi.wakes().length, 0);
+		// Nothing resumes by itself.
+		await sleep(80);
+		assert.ok(isPaused(getRun(t.db(), t.runId())));
+		assert.equal(t.pi.rpcCalls.filter((c) => c.method === "resume" || c.method === "spawn").length, 0);
+		// /security-review resume: both continue in their own sessions; the failed one is told why it stopped.
+		t.pi.rpcCalls.length = 0;
+		await t.command("resume");
+		const revived = t.pi.rpcCalls.filter((c) => c.method === "resume");
+		assert.deepEqual(revived.map((c) => c.params.id).sort(), [...rids].sort());
+		assert.match(revived.find((c) => c.params.id === rids[0])!.params.message, /paused because the model API failed, and the user has resumed it\. Continue intent #\d+ where you stopped/);
+		assert.match(revived.find((c) => c.params.id === rids[1])!.params.message, /The user paused the review run and has resumed it/);
+		for (const id of ids) assert.equal(getNodeRow(t.db(), id)!.state, "running");
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("workers that fail on the model API at the same moment are all held in their sessions, and the run pauses once", async () => {
+	const t = await setup();
+	try {
+		const { ids, rids } = await t.activate();
+		const a = failedSession(t.cwd, "a", "502 Bad Gateway");
+		const b = failedSession(t.cwd, "b", "502 Bad Gateway");
+		t.pi.events.emit("subagent:async-complete", { id: rids[0], success: false, state: "failed", summary: "failed", results: [{ sessionFile: a, error: "502" }] });
+		t.pi.events.emit("subagent:async-complete", { id: rids[1], success: false, state: "failed", summary: "failed", results: [{ sessionFile: b, error: "502" }] });
+		await sleep(80);
+		for (const id of ids) {
+			const n = getNodeRow(t.db(), id)!;
+			assert.equal(n.state, "queued");
+			assert.equal(n.body.hold.mode, "session");
+		}
+		assert.equal(getNodeRow(t.db(), ids[0]!)!.body.hold.failure.cause, "provider_error");
+		const paused = t.db().prepare("SELECT COUNT(*) n FROM run_events WHERE run_id = ? AND summary LIKE 'run paused:%'").get(t.runId()) as { n: number };
+		assert.equal(paused.n, 1, "paused once");
+		assert.equal(t.pi.wakes().length, 0);
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("a model API error in the planner pauses the run once pi has given up; what it had not been told is told after resume", async () => {
+	const t = await setup();
+	try {
+		const { ids, rids } = await t.activate();
+		await t.pi.fire("agent_start", {}, t.ctx);
+		// A worker finishes while the planner's request keeps failing.
+		await t.complete(rids[0]!);
+		await t.pi.fire("message_end", { message: { role: "assistant", stopReason: "error", errorMessage: "502 Bad Gateway", content: [] } }, t.ctx);
+		t.pi.rpcCalls.length = 0;
+		assert.equal(await t.pi.fire("agent_before_settle", { outcome: "error", entries: [] }, t.ctx), undefined, "the failed run is not continued");
+		assert.ok(!isPaused(getRun(t.db(), t.runId())), "not before the run has settled");
+		await t.pi.fire("agent_settled", { aborted: false }, t.ctx);
+		assert.ok(isPaused(getRun(t.db(), t.runId())));
+		assert.equal(pauseReason(t.db(), t.runId())!.reason, "the model API failed for the planner: 502 Bad Gateway");
+		assert.deepEqual(t.pi.rpcCalls.filter((c) => c.method === "interrupt").map((c) => c.params.id), [rids[1]], "the running worker stops");
+		assert.equal(t.aborted(), 0, "the planner had already ended");
+		assert.match(t.notes.at(-1)!, /paused: the model API failed for the planner: 502 Bad Gateway\. 1 worker stopped/);
+		await sleep(60);
+		assert.equal(t.pi.wakes().length, 0, "nothing is sent while paused");
+		// Resume: the finished worker's result reaches the planner with the turn that follows.
+		await t.command("resume");
+		assert.ok(!isPaused(getRun(t.db(), t.runId())));
+		const settle = (await t.pi.fire("agent_before_settle", { outcome: "completed", entries: [] }, t.ctx)) as { entries: Array<{ content: string }>; continue: boolean };
+		assert.equal(settle.continue, true);
+		assert.match(settle.entries.at(-1)!.content, new RegExp(`intent #${seqOf(t.db(), ids[0]!)} "Map the service" -> done`));
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("a planner reply that failed and was retried with success does not pause the run; nor does an error with pausing off", async () => {
+	const t = await setup();
+	try {
+		await t.activate();
+		await t.pi.fire("agent_start", {}, t.ctx);
+		await t.pi.fire("message_end", { message: { role: "assistant", stopReason: "error", errorMessage: "429", content: [] } }, t.ctx);
+		await t.pi.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [] } }, t.ctx);
+		await t.pi.fire("agent_before_settle", { outcome: "completed", entries: [] }, t.ctx);
+		await t.pi.fire("agent_settled", { aborted: false }, t.ctx);
+		assert.ok(!isPaused(getRun(t.db(), t.runId())), "the retry succeeded");
+		(t.controller as any).config.pauseOnProviderError = false;
+		await t.pi.fire("agent_start", {}, t.ctx);
+		await t.pi.fire("message_end", { message: { role: "assistant", stopReason: "error", errorMessage: "429", content: [] } }, t.ctx);
+		await t.pi.fire("agent_before_settle", { outcome: "error", entries: [] }, t.ctx);
+		await t.pi.fire("agent_settled", { aborted: false }, t.ctx);
+		assert.ok(!isPaused(getRun(t.db(), t.runId())), "off");
 	} finally {
 		await t.cleanup();
 	}

@@ -13,11 +13,11 @@
 	font-weight: 400 900;
 	font-display: swap;
 }
-/* Code and commands (DESIGN.md §3.1): Latin subset of Commit Mono 1.143. */
+/* Code and commands (DESIGN.md §3.1): the Latin subset of Roboto Mono, with its weight axis. */
 @font-face {
-	font-family: "Commit Mono";
-	src: url("../assets/fonts/CommitMono.woff2") format("woff2");
-	font-weight: 400;
+	font-family: "Roboto Mono";
+	src: url("../assets/fonts/RobotoMono.woff2") format("woff2-variations");
+	font-weight: 100 700;
 	font-display: swap;
 }
 /* Name labels (DESIGN.md §3.1): the work directory, tool names, CWE numbers. */
