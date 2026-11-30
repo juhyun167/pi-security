@@ -88,7 +88,7 @@ export function rulesOfEngagement(db: Db, runId: number, opts: { intentId?: numb
 export function renderRoeLines(db: Db, runId: number): string[] {
 	const r = rulesOfEngagement(db, runId, { recent: 5 });
 	const lines: string[] = [];
-	const sandbox = r.sandbox === "disabled" ? `sandbox NOT enforced (user accepted: ${r.sandbox_disabled_reason})` : "sandbox enforced";
+	const sandbox = r.sandbox === "disabled" ? `sandbox NOT enforced (the user chose to run without it: ${r.sandbox_disabled_reason})` : "sandbox enforced";
 	if (r.policy_version === null) lines.push(`Rules of engagement: no approved policy yet (all connections refused) · ${sandbox}`);
 	else {
 		lines.push(`Rules of engagement: policy v${r.policy_version} · ${sandbox}${r.upstream_proxy ? ` · upstream proxy ${r.upstream_proxy}` : ""}`);
@@ -202,7 +202,7 @@ export function attentionLine(i: NodeRow): string {
 	return `needs attention since ${a.at}: ${a.message}${a.path ? ` (${a.path})` : ""}. Wait if the worker is plausibly still making progress; otherwise steer_intent with a concrete instruction (for example: stop waiting, record what you observed, and complete), or stop_intent if the direction is no longer useful.`;
 }
 
-export function runOverview(db: Db, runId: number): Row {
+export function runOverview(db: Db, runId: number, runDir?: string): Row {
 	const run = getRun(db, runId);
 	if (!run) throw new Error(`run #${runId} not found`);
 	const intents = listIntents(db, runId);
@@ -213,7 +213,7 @@ export function runOverview(db: Db, runId: number): Row {
 	const scope = getScope(db, runId);
 	const prior = listRuns(db, { limit: 5 }).filter((r) => r.id !== runId);
 	return {
-		run: { id: run.id, status: run.status, request: run.request, created_at: run.created_at, scope_confirmed_at: run.scope_confirmed_at },
+		run: { id: run.id, status: run.status, ...requestView(run.request, runDir), created_at: run.created_at, scope_confirmed_at: run.scope_confirmed_at },
 		scope: scope ? { targets: scope.targets, modes: scope.modes, in_scope: scope.in_scope, out_of_scope: scope.out_of_scope, assumptions: scope.assumptions } : null,
 		awaiting_confirmation: run.status === "scoping" && !run.pending_confirmation,
 		...continuationView(db, runId),
@@ -255,34 +255,158 @@ function continuationView(db: Db, runId: number): Row {
 	};
 }
 
-/** Compact line-oriented rendering for wake messages (keeps tokens low). */
-export function renderOverviewText(db: Db, runId: number): string {
+/** One part of the run state as the planner reads it. `lines` is empty when the part has nothing to show. */
+export interface OverviewSection {
+	key: string;
+	/** Name used when the section is listed as unchanged. */
+	title: string;
+	lines: string[];
+}
+
+const factLine = (f: Row) => `  fact #${f.id} (${f.confidence}, intent #${f.from_intent}) ${f.title}`;
+
+/** The run state in sections, in the order the planner reads them (docs/DESIGN.md §8.4). */
+export function overviewSections(db: Db, runId: number): OverviewSection[] {
 	const o = runOverview(db, runId);
-	const lines: string[] = [];
-	lines.push(`Status: ${o.run.status}`);
-	if (o.continuation)
-		lines.push(`Continued by the user (${o.continuation.times}x; last from ${o.continuation.previous_status})${o.continuation.message ? `: ${truncate(o.continuation.message, 300)}` : ""}`);
-	if (o.scope) lines.push(`Scope: ${o.scope.targets.map((t: Row) => `${t.kind} ${t.locator}`).join("; ")} · modes: ${o.scope.modes.join(", ")}`);
-	lines.push(...renderRoeLines(db, runId));
-	lines.push("Goals:");
-	for (const g of o.goals) lines.push(`  goal #${g.id} [${g.state}] ${g.text}`);
-	if (o.plan.length) {
-		lines.push("Plan:");
-		for (const s of o.plan) lines.push(`  ${s.ord}. [${s.status}] ${s.text}${s.intent_ids.length ? ` (${s.intent_ids.map((i: number) => `intent #${i}`).join(", ")})` : ""}`);
-	}
+	const roe = renderRoeLines(db, runId);
+	const intents: string[] = [];
 	const c = o.intents.counts;
-	lines.push(`Intents: running ${c.running} · queued ${c.queued} · open ${c.open} · done ${c.done} · blocked ${c.blocked} · exhausted ${c.exhausted} · failed ${c.failed} · cancelled ${c.cancelled}`);
-	for (const i of o.intents.running) lines.push(`  running intent #${i.id} ${i.title}${i.attention ? ` · NEEDS ATTENTION: ${truncate(i.attention, 160)}` : ""}`);
-	for (const i of o.intents.queued) lines.push(`  queued  intent #${i.id} ${i.title}`);
-	for (const i of o.intents.open) lines.push(`  open    intent #${i.id} ${i.title}`);
-	if (o.recent_facts.length) {
-		lines.push("Recent facts:");
-		for (const f of o.recent_facts.slice(0, 10)) lines.push(`  fact #${f.id} (${f.confidence}, intent #${f.from_intent}) ${f.title}`);
-	}
+	intents.push(`Intents: running ${c.running} · queued ${c.queued} · open ${c.open} · done ${c.done} · blocked ${c.blocked} · exhausted ${c.exhausted} · failed ${c.failed} · cancelled ${c.cancelled}`);
+	for (const i of o.intents.running) intents.push(`  running intent #${i.id} ${i.title}${i.attention ? ` · NEEDS ATTENTION: ${truncate(i.attention, 160)}` : ""}`);
+	for (const i of o.intents.queued) intents.push(`  queued  intent #${i.id} ${i.title}`);
+	for (const i of o.intents.open) intents.push(`  open    intent #${i.id} ${i.title}`);
 	const s = o.findings.by_severity;
-	lines.push(`Findings: critical ${s.critical} · high ${s.high} · medium ${s.medium} · low ${s.low} · info ${s.info}`);
-	lines.push(...disputeLines(db, runId));
-	return lines.join("\n");
+	return [
+		{ key: "status", title: "Status", lines: [`Status: ${o.run.status}`] },
+		{
+			key: "continuation",
+			title: "Continuation",
+			lines: o.continuation
+				? [`Continued by the user (${o.continuation.times}x; last from ${o.continuation.previous_status})${o.continuation.message ? `: ${truncate(o.continuation.message, 300)}` : ""}`]
+				: [],
+		},
+		{ key: "scope", title: "Scope", lines: o.scope ? [`Scope: ${o.scope.targets.map((t: Row) => `${t.kind} ${t.locator}`).join("; ")} · modes: ${o.scope.modes.join(", ")}`] : [] },
+		{ key: "roe", title: "Rules of engagement", lines: roe.filter((l) => !l.startsWith("Refused accesses:")) },
+		{ key: "refused", title: "Refused accesses", lines: roe.filter((l) => l.startsWith("Refused accesses:")) },
+		{ key: "goals", title: "Goals", lines: ["Goals:", ...o.goals.map((g: Row) => `  goal #${g.id} [${g.state}] ${g.text}`)] },
+		{
+			key: "plan",
+			title: "Plan",
+			lines: o.plan.length
+				? ["Plan:", ...o.plan.map((p: Row) => `  ${p.ord}. [${p.status}] ${p.text}${p.intent_ids.length ? ` (${p.intent_ids.map((i: number) => `intent #${i}`).join(", ")})` : ""}`)]
+				: [],
+		},
+		{ key: "intents", title: "Intents", lines: intents },
+		{ key: FACTS_KEY, title: "Recent facts", lines: o.recent_facts.length ? ["Recent facts:", ...o.recent_facts.slice(0, MAX_WAKE_FACTS).map(factLine)] : [] },
+		{ key: "findings", title: "Findings", lines: [`Findings: critical ${s.critical} · high ${s.high} · medium ${s.medium} · low ${s.low} · info ${s.info}`] },
+		{ key: "disputes", title: "Disputed records", lines: disputeLines(db, runId) },
+	];
+}
+
+const FACTS_KEY = "facts";
+const MAX_WAKE_FACTS = 10;
+
+/** Compact line-oriented rendering of the whole run state (keeps tokens low). */
+export function renderOverviewText(db: Db, runId: number): string {
+	return overviewSections(db, runId)
+		.flatMap((s) => s.lines)
+		.join("\n");
+}
+
+/**
+ * What the planner was last shown of the run state: each section's text and the newest fact. A wake
+ * message repeats only the sections that differ from it (docs/DESIGN.md §8.4).
+ */
+export interface OverviewBaseline {
+	sections: Record<string, string>;
+	/** Internal id of the newest fact of the run at that time (0: none). */
+	factId: number;
+}
+
+function newestFactId(db: Db, runId: number): number {
+	return (listFacts(db, { runId, limit: 1 }).facts[0]?.id as number | undefined) ?? 0;
+}
+
+/** The baseline a message that shows the whole run state (renderOverviewText) leaves behind. */
+export function overviewBaseline(db: Db, runId: number): OverviewBaseline {
+	const sections: Record<string, string> = {};
+	for (const s of overviewSections(db, runId)) if (s.key !== FACTS_KEY) sections[s.key] = s.lines.join("\n");
+	return { sections, factId: newestFactId(db, runId) };
+}
+
+export interface OverviewDelta {
+	text: string;
+	/** The whole state was rendered (no baseline). */
+	full: boolean;
+	/** Keys of the sections whose text is in `text`. */
+	shown: string[];
+	/** What the planner has been shown once this text is delivered. */
+	baseline: OverviewBaseline;
+}
+
+/**
+ * The run state for a wake message. Without a baseline: all of it. With one: the sections whose text
+ * differs from the baseline, the facts recorded since, and the names of the sections left out, which
+ * the planner still has in the latest earlier message that shows them. The text of a message never
+ * changes after it is sent, so earlier messages stay valid as the place to read those sections.
+ */
+export function renderOverviewDelta(db: Db, runId: number, base?: OverviewBaseline): OverviewDelta {
+	const sections = overviewSections(db, runId);
+	const baseline = overviewBaseline(db, runId);
+	if (!base) return { text: sections.flatMap((s) => s.lines).join("\n"), full: true, shown: sections.filter((s) => s.lines.length).map((s) => s.key), baseline };
+	const lines: string[] = [];
+	const shown: string[] = [];
+	const unchanged: string[] = [];
+	for (const s of sections) {
+		if (s.key === FACTS_KEY) {
+			const fresh = listFacts(db, { runId, limit: 100 }).facts.filter((f) => (f.id as number) > base.factId);
+			if (!fresh.length) continue;
+			shown.push(s.key);
+			lines.push("New facts:", ...fresh.slice(0, MAX_WAKE_FACTS).map((f) => factLine(presentFact(db, f))));
+			if (fresh.length > MAX_WAKE_FACTS) lines.push(`  (+${fresh.length - MAX_WAKE_FACTS} more new facts: list_facts)`);
+			continue;
+		}
+		const text = s.lines.join("\n");
+		const before = base.sections[s.key] ?? "";
+		if (text === before) {
+			if (text) unchanged.push(s.title);
+			continue;
+		}
+		shown.push(s.key);
+		lines.push(...(s.lines.length ? s.lines : [`${s.title}: none now`]));
+	}
+	if (unchanged.length) lines.push(`Unchanged since the latest earlier message that shows them: ${unchanged.join(", ")}`);
+	return { text: lines.join("\n"), full: false, shown, baseline };
+}
+
+/** Characters of a run's request given to the model inline; a longer one is cut and its file named. */
+export const REQUEST_INLINE_MAX = 1500;
+/** Characters of a request in a list of runs, where it only identifies the run. */
+export const REQUEST_LIST_MAX = 300;
+export const REQUEST_FILE_NAME = "request.md";
+
+/** File that holds a run's request verbatim (written by the controller). */
+export function requestFile(runDir: string): string {
+	return join(runDir, REQUEST_FILE_NAME);
+}
+
+/**
+ * A run's request as tools give it to the model. Short requests stay verbatim. A long one is cut only
+ * when the file with the whole text exists, so the model can always reach the rest.
+ */
+export function requestView(request: string, runDir: string | undefined): Row {
+	const text = String(request ?? "");
+	if (text.length <= REQUEST_INLINE_MAX) return { request: text };
+	const file = runDir ? requestFile(runDir) : "";
+	if (!file || !existsSync(file)) return { request: text };
+	return {
+		request: truncate(text, REQUEST_INLINE_MAX),
+		request_truncated: {
+			total_chars: text.length,
+			file,
+			note: "Only the beginning of the user's request is shown. The whole text is in this file: read it when your work depends on details the scope, the goals, and the rules of engagement do not carry.",
+		},
+	};
 }
 
 const MAX_LISTED_ENTRIES = 30;
@@ -410,7 +534,8 @@ export function getAssignment(db: Db, intentId: number, artifactDir: string): Ro
 			rationale: intent.body.rationale,
 			method: intent.body.method,
 		},
-		run: { id: run.id, request: run.request },
+		// runs/<run>/intents/<intent>: the request file lies two levels up.
+		run: { id: run.id, ...requestView(run.request, artifactDir ? dirname(dirname(artifactDir)) : undefined) },
 		scope: scope ? { targets: scope.targets, modes: scope.modes, in_scope: scope.in_scope, out_of_scope: scope.out_of_scope, assumptions: scope.assumptions } : null,
 		rules_of_engagement: rulesOfEngagement(db, intent.run_id, { intentId }),
 		goals,

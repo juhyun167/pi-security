@@ -31,7 +31,7 @@ import { browserSelfTest } from "../browser/selftest.ts";
 import { loginsDir } from "../core/overview.ts";
 import { type BashMode, sandboxedBashTool } from "../sandbox/bash.ts";
 import { attributionPatched, chooseBwrapPath, type CommandSandbox, createSandbox, explainSandboxFailure, resolveUpstream, tunnelPatched, type UpstreamProxy, upstreamInspectionPatched } from "../sandbox/runtime.ts";
-import { renderCheckpoint, renderOverviewText, renderWakeChanges } from "../core/overview.ts";
+import { type OverviewBaseline, overviewBaseline, renderCheckpoint, renderOverviewDelta, renderOverviewText, renderWakeChanges, requestFile } from "../core/overview.ts";
 import { renderReport } from "../core/report.ts";
 import { intentDirName, labelOf, nodeLabel, numberedSince, resolveRefs, seqOf, seqsOf } from "../core/refs.ts";
 import { addPlannerUsage, deleteRun, deletionPreview, messageModel, messageUsage, removePaths, sessionModel, sessionUsage, setWorkerUsage, workerPaths } from "../core/runs.ts";
@@ -169,9 +169,14 @@ export function sandboxHelp(reason: string): string {
 	if (process.platform === "darwin") return "On macOS the sandbox uses /usr/bin/sandbox-exec; check that it exists and that pi-security's dependencies are installed (npm install).";
 	return "The sandbox supports macOS and Linux.";
 }
+/** Enforcement reason of a run started with "sandbox": false. */
+export const SANDBOX_SETTING_OFF = 'turned off by the setting "sandbox": false in pi-security.json';
+
 /** pi-subagents attention signals (needs_attention) for async runs. */
 const CONTROL_EVENT = "subagent:control-event";
 const PLANNER_TOOLS_TIMEOUT_MS = 10_000;
+/** Every this many wakes the wake message carries the whole run state again (docs/DESIGN.md §8.4). */
+export const FULL_WAKE_EVERY = 20;
 const STATUS_KEY = "pi-security";
 /** Review records live in a hidden directory so they stay out of the target's tree and out of default searches. */
 export const DATA_DIR_NAME = ".pi-security";
@@ -250,6 +255,16 @@ export class SecurityReviewController {
 	private policyNotices: string[] = [];
 	private wakeTimer: ReturnType<typeof setTimeout> | undefined;
 	private lastWakeCursor = 0;
+	/**
+	 * The run state the planner was last shown, which the next wake is compared with (docs/DESIGN.md §8.4).
+	 * Undefined whenever that message may no longer be in the planner's context: the next wake then
+	 * carries the whole state.
+	 */
+	private overviewBaseline: OverviewBaseline | undefined;
+	/** Wakes sent since the last one that carried the whole run state. */
+	private wakesSinceFull = 0;
+	/** Notes the context guard added to misnamed tool calls, kept so those results never change again. */
+	private readonly toolNotes = new Map<string, string>();
 	private stallCount = 0;
 	private stallCursor = -1;
 	private runToIntent = new Map<string, number>();
@@ -687,16 +702,24 @@ export class SecurityReviewController {
 			this.refresh(true);
 		});
 		pi.on("agent_before_settle", async (event) => this.onBeforeSettle(event));
-		pi.on("context", async (event) => {
+		// context_with_system, not context: pi gives context handlers the conversation without its system
+		// messages, and when one returns a changed list it puts a single merged system message in front
+		// instead of the original ones. The request then begins differently from the previous one and
+		// nothing is read from the provider cache (measured on the first wake of every run, docs/DESIGN.md
+		// §8.4). Here the system messages pass through untouched, in place.
+		pi.on("context_with_system" as never, (async (event: { messages: unknown[] }) => {
 			const messages = guardContext(event.messages as any[], {
 				hideWorkerNotifications: this.config.hideWorkerNotifications,
 				workerRunIds: new Set(this.runToIntent.keys()),
-				plannerMode: this.plannerMode(),
 				...(this.declaredTools ? { declaredTools: this.declaredTools } : {}),
+				toolNotes: this.toolNotes,
 			});
 			return messages ? { messages: messages as any } : undefined;
-		});
+		}) as never);
 		pi.on("session_before_compact", async (event, ctx) => this.onBeforeCompact(event, ctx));
+		// The messages that showed the run state may be gone from the context (summarized, or on another
+		// branch): the next wake carries the whole state again.
+		for (const event of ["session_compact", "session_tree"] as const) pi.on(event as never, (async () => this.forgetOverview()) as never);
 	}
 
 	// ── session lifecycle ─────────────────────────────────────────
@@ -873,6 +896,8 @@ export class SecurityReviewController {
 		this.stallCount = 0;
 		this.wakes.clear();
 		this.lastWakeCursor = maxEventId(this.db!, run.id);
+		this.forgetOverview();
+		this.ensureRequestFile(run);
 		if (this.footerClear) clearTimeout(this.footerClear);
 		this.runToIntent.clear();
 		for (const i of listIntents(this.db!, run.id)) for (const rid of intentSubagentRunIds(i)) this.runToIntent.set(rid, i.id);
@@ -1702,6 +1727,7 @@ export class SecurityReviewController {
 		);
 		const content = this.numberingNote(run.id) + continueMessage({ runId: run.id, previous: target.status, withMessage: !!message, scoped: !!target.scope_confirmed_at, overview: renderOverviewText(db, run.id) });
 		this.lastWakeCursor = maxEventId(db, run.id);
+		this.rememberOverview(run.id);
 		this.pi.sendMessage({ customType: CONTINUE_TYPE, content, display: true, details: { runId: run.id } }, { triggerTurn: !message, deliverAs: "followUp" });
 		if (message) this.pi.sendUserMessage(message, { deliverAs: "followUp" });
 	}
@@ -1722,10 +1748,20 @@ export class SecurityReviewController {
 		this.ensureMcpServer();
 		if (!(await this.waitForPlannerTools(PLANNER_TOOLS_TIMEOUT_MS)))
 			throw new Error(`the pi-security planner tools did not become available within ${PLANNER_TOOLS_TIMEOUT_MS / 1000} s. Check the "${MCP_SERVER_NAME}" server with /mcp.`);
-		// Rules of engagement are enforced by the sandbox; without it the user decides explicitly.
-		let failure = await this.ensureSandbox();
-		if (!failure) failure = await this.sandbox!.selfTest();
-		if (failure) {
+		// Rules of engagement are enforced by the sandbox; without it the user decides explicitly, either
+		// here or beforehand with "sandbox": false in pi-security.json (docs/DESIGN.md §15.5).
+		const turnedOff = !this.config.sandbox;
+		let failure: string | undefined;
+		if (turnedOff) {
+			failure = SANDBOX_SETTING_OFF;
+			const up = resolveUpstream(process.env, this.config.upstreamProxy);
+			this.upstream = up.upstream;
+			this.upstreamDescription = up.description;
+		} else {
+			failure = await this.ensureSandbox();
+			if (!failure) failure = await this.sandbox!.selfTest();
+		}
+		if (failure && !turnedOff) {
 			const answer = await this.ask(ctx, {
 				title: "pi-security: sandbox unavailable",
 				body: sandboxWarning(failure),
@@ -1747,6 +1783,11 @@ export class SecurityReviewController {
 			...(this.upstreamDescription ? { upstream: this.upstreamDescription } : {}),
 		});
 		mkdirSync(join(this.runDir(run.id), "intents"), { recursive: true });
+		if (turnedOff)
+			ctx.ui.notify(
+				`pi-security: run #${run.id} runs WITHOUT the sandbox ("sandbox": false in pi-security.json). Bash commands of the planner and workers are not restricted by the approved policy; its rules reach them only as instructions to the model.`,
+				"warning",
+			);
 		await this.enterMode(run);
 		await ctx.waitForIdle();
 		const kickoff = kickoffMessage(request, run.id, this.cwd);
@@ -2074,6 +2115,7 @@ export class SecurityReviewController {
 		}
 		const note = this.resumeNote(live.id, held.map((h) => h.id), !!message);
 		this.lastWakeCursor = maxEventId(db, live.id);
+		this.rememberOverview(live.id);
 		this.pi.sendMessage({ customType: RESUME_TYPE, content: note, display: true, details: { runId: live.id } }, { triggerTurn: !message, deliverAs: "followUp" });
 		if (message) this.pi.sendUserMessage(message, { deliverAs: "followUp" });
 	}
@@ -2449,6 +2491,33 @@ First record anything you already learned with record_facts, then continue until
 
 	// ── wake, stall, completion ───────────────────────────────────
 
+	/** The planner may no longer have the last run state in its context: the next wake carries all of it. */
+	private forgetOverview(): void {
+		this.overviewBaseline = undefined;
+		this.wakesSinceFull = 0;
+	}
+
+	/** A message with the whole run state (resume, continue) is being sent: later wakes are compared with it. */
+	private rememberOverview(runId: number): void {
+		this.overviewBaseline = overviewBaseline(this.db!, runId);
+		this.wakesSinceFull = 0;
+	}
+
+	/**
+	 * The run's request verbatim in runs/<run>/request.md. Tools give the model a long request cut short
+	 * and name this file (requestView); without the file they give the whole text.
+	 */
+	private ensureRequestFile(run: RunRow): void {
+		try {
+			const file = requestFile(this.runDir(run.id));
+			if (existsSync(file)) return;
+			mkdirSync(this.runDir(run.id), { recursive: true });
+			writeFileSync(file, run.request);
+		} catch {
+			// without the file the request is given whole
+		}
+	}
+
 	/** Remember a change for the next wake. Nothing is sent while the planner is busy. */
 	private queueWake(intentId: number | undefined, started: number[] = []): void {
 		this.wakes.add(intentId, started);
@@ -2517,11 +2586,16 @@ First record anything you already learned with record_facts, then continue until
 		// A wake that joins a run in progress names the intents created but not started, which the planner
 		// may have planned without the changes this wake reports.
 		const undispatched = joining ? listIntents(db, run.id, ["open"]).map((i) => i.seq) : [];
+		// Only the sections that differ from what the planner was last shown; the whole state when that
+		// is unknown, and again after FULL_WAKE_EVERY wakes so a missed case cannot last.
+		const state = renderOverviewDelta(db, run.id, this.wakesSinceFull >= FULL_WAKE_EVERY - 1 ? undefined : this.overviewBaseline);
+		this.overviewBaseline = state.baseline;
+		this.wakesSinceFull = state.full ? 0 : this.wakesSinceFull + 1;
 		return {
 			customType: WAKE_TYPE,
-			content: wakeMessage({ runId: run.id, time: new Date().toLocaleTimeString(), fromEvent, toEvent, changes, overview: renderOverviewText(db, run.id), undispatched }),
+			content: wakeMessage({ runId: run.id, time: new Date().toLocaleTimeString(), fromEvent, toEvent, changes, overview: state.text, full: state.full, undispatched }),
 			display: true,
-			details: { runId: run.id, changes, fromEvent, toEvent },
+			details: { runId: run.id, changes, fromEvent, toEvent, full: state.full, sections: state.shown },
 		};
 	}
 

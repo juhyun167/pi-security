@@ -39,6 +39,12 @@ export interface PiSecurityConfig {
 	 */
 	upstreamProxy?: { http?: string; https?: string; noProxy?: string };
 	/**
+	 * false: new runs start without the sandbox and without asking (docs/DESIGN.md §15.5). Their bash
+	 * commands, workers and browser are then not restricted by the approved policy. Runs already
+	 * recorded with the sandbox keep it when resumed.
+	 */
+	sandbox: boolean;
+	/**
 	 * Linux: bubblewrap binary for the sandbox. Defaults to /usr/local/lib/pi-security/bwrap when
 	 * scripts/setup-ubuntu-bwrap.sh installed it, else the system bwrap.
 	 */
@@ -82,6 +88,7 @@ export const DEFAULT_CONFIG: PiSecurityConfig = {
 	outputLanguage: "auto",
 	hideWorkerNotifications: true,
 	pauseOnProviderError: true,
+	sandbox: true,
 	activityLog: "full",
 	wakeDebounceMs: 2000,
 	workerBashTimeoutSeconds: 300,
@@ -156,6 +163,8 @@ export function loadConfig(agentDir: string, projectConfigDir: string | undefine
 	}
 	if (typeof merged.sandboxBwrapPath === "string" && merged.sandboxBwrapPath.trim()) config.sandboxBwrapPath = merged.sandboxBwrapPath.trim();
 	else if (merged.sandboxBwrapPath !== undefined) warnings.push("pi-security: sandboxBwrapPath must be a path string; ignoring it");
+	if (typeof merged.sandbox === "boolean") config.sandbox = merged.sandbox;
+	else if (merged.sandbox !== undefined) warnings.push("pi-security: sandbox must be true or false; using true");
 	if (typeof merged.hideWorkerNotifications === "boolean") config.hideWorkerNotifications = merged.hideWorkerNotifications;
 	if (typeof merged.pauseOnProviderError === "boolean") config.pauseOnProviderError = merged.pauseOnProviderError;
 	else if (merged.pauseOnProviderError !== undefined) warnings.push("pi-security: pauseOnProviderError must be true or false; using true");

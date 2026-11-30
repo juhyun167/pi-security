@@ -157,8 +157,9 @@ Shaping intents:
   intent is a duplicate. Check possible_duplicates in the add_intents result.
 
 On every wake:
-- Read the wake message first: what changed since the last wake, and the current
-  run state. Its entries carry handling notes (failure causes, policy refusals,
+- Read the wake message first: what changed since the last wake, and the run
+  state. A section listed as unchanged is as the latest earlier message shows
+  it. Its entries carry handling notes (failure causes, policy refusals,
   possible duplicate findings, intents that need attention); follow them.
 - Judge goals. Call prove_goal only when recorded facts or findings directly
   satisfy the goal's success criteria, and cite their ids. Never mark a goal met
@@ -285,7 +286,11 @@ confirm them with me via ask_user_question. Then have me approve the rules of
 engagement with request_policy_approval before calling define_run.`;
 }
 
-export function wakeMessage(input: { runId: number; time: string; fromEvent: number; toEvent: number; changes: string; overview: string; undispatched?: number[] }): string {
+/**
+ * `overview` is the whole run state (`full`) or only the sections that differ from what the planner was
+ * last shown (docs/DESIGN.md §8.4). The message is never rewritten after it is sent.
+ */
+export function wakeMessage(input: { runId: number; time: string; fromEvent: number; toEvent: number; changes: string; overview: string; full?: boolean; undispatched?: number[] }): string {
 	const undispatched = input.undispatched?.length
 		? `\nNot dispatched yet: ${input.undispatched.map((id) => `intent #${id}`).join(", ")}. These intents may have been created before
 the changes above were known. Check each against the changes: dispatch the ones
@@ -296,7 +301,7 @@ still needed, and cancel the others with stop_intent.\n`
 Changes since last wake:
 ${input.changes || "- (no worker changes; periodic check)"}
 ${undispatched}
-Run state:
+${input.full === false ? "Run state (changed sections only):" : "Run state:"}
 ${input.overview}
 
 Next: resolve duplicate findings, settle disputed records, judge goals, mark
@@ -332,10 +337,6 @@ ${input.withMessage ? "The user's message follows; act on it first." : "Continue
 export const RESTART_NOTE = `This intent was started before; its worker was stopped when the user paused the run.
 What it recorded is in already_recorded (get_assignment) and the files it wrote are in your artifact
 directory. Continue from there without repeating recorded work.`;
-
-export function staleWakeMessage(runId: number, changes: string): string {
-	return `[pi-security wake, superseded] Run #${runId}. Changes at that time:\n${changes || "- (none)"}\n(The full run state from this wake was removed; a newer wake message or run_overview has the current state.)`;
-}
 
 /** Replaces a worker notice that arrives in the middle of a planner run when every change was already delivered. */
 export function noChangeMessage(runId: number): string {

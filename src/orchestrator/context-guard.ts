@@ -1,12 +1,16 @@
-// Per-request context trimming for the planner while a run is live (docs/DESIGN.md §8.2, device 3).
+// Per-request context adjustments for the planner while a run is live (docs/DESIGN.md §8.2, device 3).
 // Pure functions over the message list; the session history itself is never modified.
-//  (a) only the newest pi-security wake keeps its full run state; older wakes keep their change list
-//  (b) Norma-style MicroCompact: older results of re-runnable read tools are replaced by a marker
+//
+// Rule: a message that was sent to the model once is sent with the same content in every later request.
+// The provider caches a request by its prefix, and pi marks only the tools, the system prompt, and the
+// last user message; rewriting an earlier message therefore makes the whole history after the system
+// prompt be written to the cache again (measured: every wake, docs/DESIGN.md §8.4). Whatever must be
+// small is made small when it is created (wake messages carry only changed sections), never afterwards.
+//
 //  (c) pi-subagents completion notices for security workers are dropped (the wake message covers them)
 //  (d) a call to an unknown tool whose name differs from a declared one only by the mcp__pi_security__
 //      prefix gets the right name in its result (pi answers only "Tool ... not found")
-import { staleWakeMessage } from "../prompts.ts";
-
+// Both give a message the same form from the first request that contains it.
 export const WAKE_TYPE = "pi-security:wake";
 export const WORKER_AGENT = "security-worker";
 /** Workers whose policy allows the browser (docs/DESIGN.md §26.6). */
@@ -21,36 +25,19 @@ export function workerAgentName(tools: { browser: boolean; ida: boolean }): stri
 /** Agent names at the start of pi-subagents messages and summaries about pi-security workers. */
 export const WORKER_AGENT_PREFIX = /^security-worker(-browser)?(-ida)?(:\s*|\s+)/;
 const WORKER_AGENTS = new Set([WORKER_AGENT, WORKER_BROWSER_AGENT, WORKER_IDA_AGENT, WORKER_BROWSER_IDA_AGENT]);
-export const KEEP_RECENT_TOOL_RESULTS = 5;
-export const COMPACTABLE_TOOLS = new Set([
-	"read",
-	"bash",
-	"grep",
-	"find",
-	"ls",
-	"mcp__pi_security__run_overview",
-	"mcp__pi_security__list_facts",
-	"mcp__pi_security__list_findings",
-	"mcp__pi_security__list_components",
-	"mcp__pi_security__get_component",
-	"mcp__pi_security__get_node",
-	"mcp__pi_security__get_worker_report",
-	"mcp__pi_security__list_runs",
-	"mcp__pi_security__get_run_overview",
-	"mcp__pi_security__search_history",
-]);
-export const CLEARED_MARKER = "[Older tool result cleared by pi-security to save context; call the tool again if you need it.]";
-
 type Msg = Record<string, any>;
 
 export interface GuardOptions {
 	hideWorkerNotifications: boolean;
-	/** Planner-mode trimming (stale wakes, old tool results). Notice hiding applies regardless. */
-	plannerMode?: boolean;
 	/** subagent run ids of this run's workers */
 	workerRunIds: ReadonlySet<string>;
 	/** Planner mode: tools declared for the current agent run, for correcting misnamed calls (d). */
 	declaredTools?: ReadonlySet<string>;
+	/**
+	 * Notes already added by (d), by tool call id. A result keeps its note when the declared tools change
+	 * later (another phase, the end of the run), so its content stays the same in every request.
+	 */
+	toolNotes?: Map<string, string>;
 }
 
 export const OWN_TOOL_PREFIX = "mcp__pi_security__";
@@ -109,7 +96,7 @@ export function controlEventOf(payload: unknown): ControlNoticeEvent | undefined
 	return e && typeof e === "object" && e.type === "needs_attention" && typeof e.runId === "string" ? e : undefined;
 }
 
-/** Returns a new list when something changed, otherwise undefined (keeps provider cache intact). */
+/** Returns a new list when something changed, otherwise undefined. Earlier messages keep their content (see the rule above). */
 export function guardContext(messages: Msg[], opts: GuardOptions): Msg[] | undefined {
 	let changed = false;
 	let out = messages;
@@ -133,47 +120,22 @@ export function guardContext(messages: Msg[], opts: GuardOptions): Msg[] | undef
 		}
 	}
 
-	if (opts.plannerMode === false) return changed ? out : undefined;
-
-	const wakeIdx: number[] = [];
-	out.forEach((m, i) => {
-		if (m.role === "custom" && m.customType === WAKE_TYPE) wakeIdx.push(i);
-	});
-	if (wakeIdx.length > 1) {
-		out = out.map((m, i) => {
-			if (!wakeIdx.includes(i) || i === wakeIdx[wakeIdx.length - 1]) return m;
-			const stale = staleWakeMessage(m.details?.runId ?? 0, m.details?.changes ?? "");
-			if (m.content === stale) return m;
-			changed = true;
-			return { ...m, content: stale };
-		});
-	}
-
-	if (opts.declaredTools?.size) {
+	if (opts.declaredTools?.size || opts.toolNotes?.size) {
 		const declared = opts.declaredTools;
 		out = out.map((m) => {
 			if (m.role !== "toolResult" || !m.isError || typeof m.toolName !== "string") return m;
 			const content = m.content as Array<{ type: string; text?: string }> | undefined;
 			if (content?.length !== 1 || content[0]?.text !== `Tool ${m.toolName} not found`) return m;
-			const intended = intendedTool(m.toolName, declared);
-			if (!intended) return m;
+			const key = typeof m.toolCallId === "string" ? m.toolCallId : undefined;
+			let note = key ? opts.toolNotes?.get(key) : undefined;
+			if (!note) {
+				const intended = declared?.size ? intendedTool(m.toolName, declared) : undefined;
+				if (!intended) return m;
+				note = misnamedToolNote(m.toolName, intended);
+				if (key) opts.toolNotes?.set(key, note);
+			}
 			changed = true;
-			return { ...m, content: [...content, { type: "text", text: misnamedToolNote(m.toolName, intended) }] };
-		});
-	}
-
-	const toolIdx: number[] = [];
-	out.forEach((m, i) => {
-		if (m.role === "toolResult" && COMPACTABLE_TOOLS.has(m.toolName)) toolIdx.push(i);
-	});
-	if (toolIdx.length > KEEP_RECENT_TOOL_RESULTS) {
-		const clear = new Set(toolIdx.slice(0, toolIdx.length - KEEP_RECENT_TOOL_RESULTS));
-		out = out.map((m, i) => {
-			if (!clear.has(i)) return m;
-			const content = m.content as Array<{ type: string; text?: string }> | undefined;
-			if (content?.length === 1 && content[0]?.text === CLEARED_MARKER) return m;
-			changed = true;
-			return { ...m, content: [{ type: "text", text: CLEARED_MARKER }] };
+			return { ...m, content: [...content, { type: "text", text: note }] };
 		});
 	}
 

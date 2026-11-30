@@ -1,9 +1,12 @@
 // Spawns the real MCP server (TypeScript source via Node type stripping) for both roles.
 import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { seqOf } from "../src/core/refs.ts";
+import { REQUEST_INLINE_MAX, REQUEST_LIST_MAX, requestFile } from "../src/core/overview.ts";
 import { serverLaunch } from "../src/mcp/launch.ts";
 import { PLANNER_TOOLS, WORKER_TOOLS } from "../src/mcp/tools.ts";
 import { activeRun, tempDb } from "./helpers.ts";
@@ -92,6 +95,35 @@ test("four worker servers write concurrently without lock errors", async () => {
 		assert.equal(count.c, 100);
 	} finally {
 		for (const c of clients) await c.close();
+		t.cleanup();
+	}
+});
+
+// docs/DESIGN.md §8.4: the servers find runs/<run>/request.md next to the DB and cut a long request.
+test("planner and worker tools give a long request cut short, with the file that holds all of it", async () => {
+	const t = tempDb();
+	const { run, intentId } = activeRun(t.db, t.dir);
+	const long = `Review the admin API. ${"Details of the engagement. ".repeat(200)}END`;
+	t.db.prepare("UPDATE runs SET request = ? WHERE id = ?").run(long, run.id);
+	const runDir = join(dirname(t.path), "runs", String(run.id));
+	const artifactDir = join(runDir, "intents", "1");
+	mkdirSync(artifactDir, { recursive: true });
+	writeFileSync(requestFile(runDir), long);
+	const planner = await connect({ PI_SECURITY_ROLE: "planner", PI_SECURITY_DB: t.path, PI_SECURITY_CWD: t.dir });
+	const worker = await connect({ PI_SECURITY_ROLE: "worker", PI_SECURITY_DB: t.path, PI_SECURITY_CWD: t.dir, PI_SECURITY_INTENT_ID: String(intentId), PI_SECURITY_ARTIFACT_DIR: artifactDir });
+	try {
+		const call = async (c: Client, name: string, args: Record<string, unknown> = {}) => JSON.parse(text(await c.callTool({ name, arguments: args })));
+		const views = [(await call(worker, "get_assignment")).run, (await call(planner, "run_overview")).run, (await call(planner, "get_run_overview", { run_id: run.id })).summary];
+		for (const v of views) {
+			assert.equal(v.request.length, REQUEST_INLINE_MAX);
+			assert.deepEqual({ total_chars: v.request_truncated.total_chars, file: v.request_truncated.file }, { total_chars: long.length, file: requestFile(runDir) });
+		}
+		const listed = (await call(planner, "list_runs")).runs[0];
+		assert.equal(listed.request.length, REQUEST_LIST_MAX);
+		assert.equal(listed.request_truncated, undefined);
+	} finally {
+		await planner.close();
+		await worker.close();
 		t.cleanup();
 	}
 });

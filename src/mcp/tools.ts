@@ -1,10 +1,11 @@
 // Role-scoped tool definitions for the pi-security MCP server. Descriptions: docs/PROMPTS.md §4.
 import { FINDING_TYPE_HELP, FINDING_TYPES } from "../report/types.ts";
+import { join } from "node:path";
 import { z } from "zod";
 import { COMPONENT_KINDS, COMPONENT_RELATIONS } from "../core/components.ts";
 import type { Db } from "../core/db.ts";
 import { languageIssues, languageName } from "../core/language.ts";
-import { getAssignment, runOverview } from "../core/overview.ts";
+import { getAssignment, REQUEST_LIST_MAX, requestView, runOverview } from "../core/overview.ts";
 import { nodeDetail, planOf, presentFact, presentFinding, presentComponent, presentWorkerReport, searchResults } from "../core/present.ts";
 import { labelOf, NODE_KINDS, type NodeKind, resolveRef, resolveRefs, seqOf, seqsOf } from "../core/refs.ts";
 import {
@@ -29,6 +30,7 @@ import {
 	ReviewError,
 	SEVERITIES,
 	summarizeRun,
+	truncate,
 	updatePlan,
 	upsertComponents,
 } from "../core/store.ts";
@@ -37,10 +39,17 @@ import { leakedFields, leakedFieldsMessage, restoreEscapes } from "../core/input
 
 export type Role = "planner" | "worker";
 
+/** runs/<run> under the data directory, when the server knows it. */
+function runDirOf(ctx: ToolContext, runId: number): string | undefined {
+	return ctx.dataDir ? join(ctx.dataDir, "runs", String(runId)) : undefined;
+}
+
 export interface ToolContext {
 	db: Db;
 	role: Role;
 	cwd: string;
+	/** Directory that holds runs/<run>/ (next to the DB); a long request is cut only when its file is there. */
+	dataDir?: string;
 	/** Worker only: the intent this server is bound to. */
 	intentId?: number;
 	artifactDir?: string;
@@ -287,7 +296,7 @@ export const PLANNER_TOOLS: ToolDef[] = [
 		description:
 			"Current state of the live review run: status, confirmed scope, goals with state, plan steps, intents grouped by state (open, queued, running, recently finished with outcome), the 20 most recent facts, finding counts by severity, component counts, related prior runs, and the rules of engagement (approved policy rules and advisories, sandbox state, recently refused accesses). Call this at the start of scoping and whenever the wake message is not enough.",
 		input: {},
-		handler: (ctx) => runOverview(ctx.db, liveRunId(ctx)),
+		handler: (ctx) => runOverview(ctx.db, liveRunId(ctx), runDirOf(ctx, liveRunId(ctx))),
 	},
 	{
 		name: "define_run",
@@ -447,7 +456,8 @@ export const PLANNER_TOOLS: ToolDef[] = [
 		readOnly: true,
 		description: "Prior review runs in this working directory: id, request, status, targets, goal results, and finding counts. Read-only.",
 		input: { limit: z.number().int().min(1).max(50).optional(), q: z.string().optional() },
-		handler: (ctx, a) => ({ runs: listRuns(ctx.db, { limit: a.limit, q: a.q }) }),
+		// The request only identifies the run here; get_run_overview has more of it.
+		handler: (ctx, a) => ({ runs: listRuns(ctx.db, { limit: a.limit, q: a.q }).map((r) => ({ ...r, request: truncate(r.request, REQUEST_LIST_MAX) })) }),
 	},
 	{
 		name: "get_run_overview",
@@ -459,7 +469,7 @@ export const PLANNER_TOOLS: ToolDef[] = [
 			if (!run) throw new ReviewError(`run #${a.run_id} not found`);
 			const o = runOverview(ctx.db, a.run_id);
 			return {
-				summary: summarizeRun(ctx.db, run),
+				summary: { ...summarizeRun(ctx.db, run), ...requestView(run.request, runDirOf(ctx, a.run_id)) },
 				scope: o.scope,
 				goals: o.goals,
 				plan: o.plan,

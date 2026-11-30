@@ -2,6 +2,7 @@
 //   PI_SECURITY_ROLE=planner  → planner + history tools (registered by the parent via pi.registerMcpServer)
 //   PI_SECURITY_ROLE=worker   → worker tools bound to PI_SECURITY_INTENT_ID (proxied by child/worker-ext.ts)
 import { realpathSync } from "node:fs";
+import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
@@ -77,6 +78,7 @@ export async function main(): Promise<void> {
 		db,
 		role,
 		cwd: process.env.PI_SECURITY_CWD || process.cwd(),
+		dataDir: dirname(dbPath),
 		intentId,
 		artifactDir: process.env.PI_SECURITY_ARTIFACT_DIR || undefined,
 		...(process.env.PI_SECURITY_LANGUAGE === "ko" || process.env.PI_SECURITY_LANGUAGE === "en" ? { language: process.env.PI_SECURITY_LANGUAGE } : {}),

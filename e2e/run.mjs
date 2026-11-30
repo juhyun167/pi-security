@@ -133,7 +133,15 @@ const send = (obj) => pi.stdin.write(`${JSON.stringify(obj)}\n`);
 const stats = { wakes: 0, stalls: 0, finals: 0, asks: 0, toolCalls: {}, notifies: [], errors: [] };
 // Prompt size per model request: uncached input plus cache reads and writes.
 const promptTokens = (u) => (u?.input ?? 0) + (u?.cacheRead ?? 0) + (u?.cacheWrite ?? 0);
-const plannerUsage = { requests: 0, firstPrompt: 0, prompt: 0, output: 0, cost: 0 };
+// Cache figures (docs/DESIGN.md §8.4): a request "rewrites" when less than 90% of the previous request's
+// prompt is read from the cache, so the history was written again. After a wake this must not happen.
+// A request sent more than CACHE_TTL_MS after the previous one is counted as expired instead: the
+// provider no longer holds the entry (5 minutes by default), whatever the request contains.
+const CACHE_TTL_MS = 290_000;
+const plannerUsage = { requests: 0, firstPrompt: 0, prompt: 0, output: 0, cost: 0, cacheRead: 0, cacheWrite: 0, cacheWriteShare: 0, rewrites: 0, rewritesAfterWake: 0, rewrittenTokens: 0, expired: 0, expiredTokens: 0 };
+let previousPrompt = 0;
+let previousAt = 0;
+let wakeSinceRequest = false;
 let buffer = "";
 let assistantText = "";
 function onStdout(chunk) {
@@ -192,6 +200,7 @@ function handle(rec) {
 		const ct = rec.message.customType;
 		if (ct === "pi-security:wake") {
 			stats.wakes++;
+			wakeSinceRequest = true;
 			const content = String(rec.message.content);
 			if (killedIntent && !resumeAsked && new RegExp(`intent #${killedIntent} .*-> failed`).test(content)) {
 				resumeAsked = true;
@@ -302,6 +311,25 @@ function handle(rec) {
 		plannerUsage.prompt += promptTokens(u);
 		plannerUsage.output += u.output ?? 0;
 		plannerUsage.cost += u.cost?.total ?? 0;
+		plannerUsage.cacheRead += u.cacheRead ?? 0;
+		plannerUsage.cacheWrite += u.cacheWrite ?? 0;
+		plannerUsage.cacheWriteShare = Number((plannerUsage.cacheWrite / Math.max(1, plannerUsage.cacheRead + plannerUsage.cacheWrite)).toFixed(3));
+		const stale = previousAt > 0 && Date.now() - previousAt > CACHE_TTL_MS;
+		if (previousPrompt > 0 && promptTokens(u) > 0 && (u.cacheRead ?? 0) < previousPrompt * 0.9 && stale) {
+			plannerUsage.expired++;
+			plannerUsage.expiredTokens += previousPrompt - (u.cacheRead ?? 0);
+			note(`CACHE expired: read ${u.cacheRead ?? 0} of ${previousPrompt} previous prompt tokens, ${Math.round((Date.now() - previousAt) / 1000)} s after the previous request`);
+		} else if (previousPrompt > 0 && promptTokens(u) > 0 && (u.cacheRead ?? 0) < previousPrompt * 0.9) {
+			plannerUsage.rewrites++;
+			if (wakeSinceRequest) plannerUsage.rewritesAfterWake++;
+			plannerUsage.rewrittenTokens += previousPrompt - (u.cacheRead ?? 0);
+			note(`CACHE rewrite: read ${u.cacheRead ?? 0} of ${previousPrompt} previous prompt tokens${wakeSinceRequest ? " (after a wake)" : ""}`);
+		}
+		if (promptTokens(u) > 0) {
+			previousPrompt = promptTokens(u);
+			previousAt = Date.now();
+			wakeSinceRequest = false;
+		}
 	}
 	if (rec.type === "message_end" && rec.message?.role === "assistant") {
 		if (assistantText.trim()) note(`ASSISTANT ${assistantText.trim().replace(/\s+/g, " ").slice(0, 600)}`);

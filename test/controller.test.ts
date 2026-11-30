@@ -11,7 +11,7 @@ import { seqOf, seqsOf } from "../src/core/refs.ts";
 import { runUsage } from "../src/core/runs.ts";
 import { abandonGoal, addIntents, createRun, defineRun, listGoals, finalizeIntent, findIntentBySubagentRun, getNodeRow, getRun, getRunLanguage, isPaused, pauseReason, setRunStatus, workingMs } from "../src/core/store.ts";
 import { runStatus } from "../src/web/api.ts";
-import { BROWSER_CONTROL_TOOLS, CONTROL_TOOLS, MCP_TOOL_PREFIX, PLANNER_TOOL_NAMES, SCOPING_TOOLS, SecurityReviewController } from "../src/orchestrator/controller.ts";
+import { BROWSER_CONTROL_TOOLS, CONTROL_TOOLS, FULL_WAKE_EVERY, MCP_TOOL_PREFIX, PLANNER_TOOL_NAMES, SCOPING_TOOLS, SecurityReviewController } from "../src/orchestrator/controller.ts";
 import { SecurityPanel } from "../src/ui/panel.ts";
 import { approvePolicy, confirm } from "./helpers.ts";
 import { FakePi, FakeSandbox, fakeCtx, sleep } from "./support/fake-pi.ts";
@@ -119,6 +119,65 @@ test("dispatch_intents with ids that are not intents names the open intents", as
 		const { ids } = await t.activate();
 		const more = addIntents(t.db(), t.runId(), [{ title: "Third", objective: "o3", done_when: "d", method: "source_review" }]);
 		await assert.rejects(t.pi.tools.get("dispatch_intents").execute("c", { intent_ids: [seqOf(t.db(), ids[0]!)! + 1000] }), new RegExp(`Open intents: intent #${seqOf(t.db(), more.ids[0]!)}\\. Use the numbers add_intents returned`));
+	} finally {
+		await t.cleanup();
+	}
+});
+
+// docs/DESIGN.md §8.4: a wake is never rewritten after it is sent, and repeats only what changed.
+test("the first wake carries the whole run state, later ones the changed sections, and a compaction starts over", async () => {
+	const t = await setup();
+	try {
+		const { ids, rids } = await t.activate();
+		assert.equal(readFileSync(join(t.cwd, ".pi-security", "runs", String(t.runId()), "request.md"), "utf8"), "Review the sample service", "the request is kept verbatim for tools that cut it");
+		await t.complete(rids[0]!);
+		await sleep(60);
+		const first = t.pi.wakes().at(-1)!.message;
+		assert.match(first.content, /\nRun state:\nStatus: active\nScope: /);
+		assert.match(first.content, /Rules of engagement: policy v1/);
+		assert.equal(first.details.full, true);
+		const firstText = first.content;
+
+		const more = addIntents(t.db(), t.runId(), [{ title: "Third direction", objective: "o3", done_when: "d", method: "source_review" }]);
+		await t.complete(rids[1]!);
+		await sleep(60);
+		const second = t.pi.wakes().at(-1)!.message;
+		assert.notEqual(second, first);
+		assert.equal(second.details.full, false);
+		assert.match(second.content, /\nRun state \(changed sections only\):\nIntents: /);
+		assert.match(second.content, new RegExp(`open    intent #${seqOf(t.db(), more.ids[0]!)} Third direction`));
+		assert.doesNotMatch(second.content, /Rules of engagement: policy|Goals:|Scope:/);
+		assert.match(second.content, /Unchanged since the latest earlier message that shows them: Status, Scope, Rules of engagement, Goals/);
+		assert.ok(second.details.sections.includes("intents") && !second.details.sections.includes("roe"));
+
+		// What is sent to the model keeps both wakes as they were delivered.
+		// The system messages (prompt and tool declarations, and their later changes) stay in place too.
+		const notice = { role: "custom", customType: "subagent-notify", content: "done", details: { runs: [{ agent: "security-worker", runId: rids[1] }] } };
+		const system = [{ role: "system", content: "", sections: { preamble: "p" } }, { role: "system", content: "", sections: { security_review_planner: "active" } }];
+		const history = [system[0], { role: "user", content: "go" }, system[1], { role: "custom", ...first }, { role: "assistant", content: [{ type: "text", text: "ok" }] }, notice, { role: "custom", ...second }];
+		const sent = (await t.pi.fire("context_with_system", { messages: history }, t.ctx))?.messages ?? history;
+		assert.deepEqual(sent, history.filter((m) => m !== notice), "only the worker notice is left out");
+		assert.equal(sent[3].content, firstText);
+		assert.equal(t.pi.handlers.get("context"), undefined, "no context handler: pi would merge the system messages when it changes the list");
+
+		// After a compaction the earlier wakes may be gone from the context.
+		await t.pi.fire("session_compact", {}, t.ctx);
+		await t.pi.tools.get("dispatch_intents").execute("call-2", { intent_ids: seqsOf(t.db(), more.ids) });
+		await t.complete(getNodeRow(t.db(), more.ids[0]!)!.body.subagent.runId as string);
+		await sleep(60);
+		const third = t.pi.wakes().at(-1)!.message;
+		assert.notEqual(third, second);
+		assert.equal(third.details.full, true);
+		assert.match(third.content, /\nRun state:\nStatus: active/);
+		assert.match(third.content, /Rules of engagement: policy v1/);
+
+		// A wake right after it repeats nothing; the whole state returns after FULL_WAKE_EVERY wakes.
+		(t.controller as any).sendWake(true);
+		assert.equal(t.pi.wakes().at(-1)!.message.details.full, false);
+		(t.controller as any).wakesSinceFull = FULL_WAKE_EVERY - 1;
+		(t.controller as any).sendWake(true);
+		assert.equal(t.pi.wakes().at(-1)!.message.details.full, true);
+		void ids;
 	} finally {
 		await t.cleanup();
 	}
@@ -277,7 +336,7 @@ test("attention signals are recorded and reach the planner through the wake", as
 		assert.match(wake, new RegExp(`intent #${seqOf(t.db(), ids[1]!)} "Check access control" is running and needs attention`));
 		assert.match(wake, /NEEDS ATTENTION/);
 		// The control notice itself is hidden from the planner input.
-		const ctxResult = await t.pi.fire("context", {
+		const ctxResult = await t.pi.fire("context_with_system", {
 			messages: [{ role: "custom", customType: "subagent_control_notice", content: "x", details: { event: { type: "needs_attention", runId: rids[1] } } }],
 		});
 		assert.deepEqual(ctxResult.messages, []);
@@ -493,6 +552,34 @@ test("an unavailable sandbox needs the user's explicit yes, and the choice reach
 		await t.command("Review the sample service");
 		assert.equal(getEnforcement(t.db(), t.runId())!.sandbox, "disabled");
 		assert.equal((t.controller as any).bashMode().kind, "direct", "the user accepted running without the sandbox");
+		confirm(t.db(), t.runId());
+		defineRun(t.db(), t.runId(), { scope: { targets: [{ kind: "repository", locator: t.cwd }], modes: ["source_review"] }, goals: [{ text: "g", success_criteria: "c" }] });
+		const { ids } = addIntents(t.db(), t.runId(), [{ title: "a", objective: "o", done_when: "d", method: "source_review" }]);
+		await t.pi.tools.get("dispatch_intents").execute("c", { intent_ids: seqsOf(t.db(), ids) });
+		const spawn = t.pi.rpcCalls.find((c) => c.method === "spawn")!;
+		assert.equal(spawn.params.extensionBindings["pi-security/1"].sandbox, "disabled");
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("\"sandbox\": false starts runs without the sandbox and without asking; workers follow", async () => {
+	const t = await setup();
+	try {
+		(t.controller as any).config.sandbox = false;
+		let asked = false;
+		t.ctx.ui.confirm = async () => {
+			asked = true;
+			return false;
+		};
+		await t.command("Review the sample service");
+		assert.equal(asked, false, "no dialog: the setting is the user's decision");
+		assert.equal(t.sandbox.started, 0, "the sandbox is not started");
+		const enforcement = getEnforcement(t.db(), t.runId())!;
+		assert.equal(enforcement.sandbox, "disabled");
+		assert.match(enforcement.reason!, /"sandbox": false in pi-security\.json/);
+		assert.ok(t.notes.some((n) => /runs WITHOUT the sandbox/.test(n)));
+		assert.equal((t.controller as any).bashMode().kind, "direct");
 		confirm(t.db(), t.runId());
 		defineRun(t.db(), t.runId(), { scope: { targets: [{ kind: "repository", locator: t.cwd }], modes: ["source_review"] }, goals: [{ text: "g", success_criteria: "c" }] });
 		const { ids } = addIntents(t.db(), t.runId(), [{ title: "a", objective: "o", done_when: "d", method: "source_review" }]);

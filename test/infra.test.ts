@@ -75,6 +75,25 @@ test("diagnoseWorker separates infrastructure failures from workers that ran out
 	assert.equal(failureWords({ cause: "provider_stall", silent_seconds: 1858 }), "no response for 1858s");
 });
 
+test("sandbox is on unless the configuration turns it off", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pisec-cfg-"));
+	const project = mkdtempSync(join(tmpdir(), "pisec-cfg-p-"));
+	try {
+		assert.equal(loadConfig(dir, undefined).config.sandbox, true);
+		writeFileSync(join(dir, "pi-security.json"), JSON.stringify({ sandbox: false }));
+		assert.equal(loadConfig(dir, undefined).config.sandbox, false);
+		writeFileSync(join(project, "pi-security.json"), JSON.stringify({ sandbox: true }));
+		assert.equal(loadConfig(dir, project).config.sandbox, true, "the project setting overrides the global one");
+		writeFileSync(join(dir, "pi-security.json"), JSON.stringify({ sandbox: "off" }));
+		const bad = loadConfig(dir, undefined);
+		assert.equal(bad.config.sandbox, true);
+		assert.match(bad.warnings.join("\n"), /sandbox must be true or false/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+		rmSync(project, { recursive: true, force: true });
+	}
+});
+
 test("pauseOnProviderError is on unless the configuration turns it off", () => {
 	const dir = mkdtempSync(join(tmpdir(), "pisec-cfg-"));
 	try {

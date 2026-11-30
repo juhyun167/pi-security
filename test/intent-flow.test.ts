@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { getAssignment, renderWakeChanges } from "../src/core/overview.ts";
+import { getAssignment, REQUEST_INLINE_MAX, requestFile, renderWakeChanges, runOverview } from "../src/core/overview.ts";
 import { renderReport } from "../src/core/report.ts";
 import { deleteRun, deletionPreview } from "../src/core/runs.ts";
 import {
@@ -177,3 +177,34 @@ function findingInput(title: string) {
 		remediation: "r",
 	} as never;
 }
+
+// docs/DESIGN.md §8.4: the request is read again on every turn of every worker, so a long one is cut
+// where it is created, and only when the whole text can still be reached.
+test("a long request is cut in get_assignment and run_overview only when its file exists", () => {
+	const t = tempDb();
+	try {
+		const { run, intentId } = activeRun(t.db, t.dir);
+		const runDir = join(t.dir, "runs", String(run.id));
+		const dir = join(runDir, "intents", "1");
+		mkdirSync(dir, { recursive: true });
+		const short = getAssignment(t.db, intentId, dir).run;
+		assert.deepEqual(short, { id: run.id, request: "Review the admin API for access-control issues" }, "a short request stays verbatim");
+
+		const long = `Review the admin API. ${"Details of the engagement. ".repeat(200)}END`;
+		t.db.prepare("UPDATE runs SET request = ? WHERE id = ?").run(long, run.id);
+		assert.equal(getAssignment(t.db, intentId, dir).run.request, long, "without the file: the whole text");
+		assert.equal(runOverview(t.db, run.id, runDir).run.request, long);
+		assert.equal(runOverview(t.db, run.id).run.request, long, "without a run directory: the whole text");
+
+		writeFileSync(requestFile(runDir), long);
+		for (const view of [getAssignment(t.db, intentId, dir).run, runOverview(t.db, run.id, runDir).run]) {
+			assert.equal(view.request.length, REQUEST_INLINE_MAX);
+			assert.ok(long.startsWith(view.request.slice(0, -1)), "the beginning of the request");
+			assert.equal(view.request_truncated.total_chars, long.length);
+			assert.equal(view.request_truncated.file, requestFile(runDir));
+			assert.match(view.request_truncated.note, /whole text is in this file/);
+		}
+	} finally {
+		t.cleanup();
+	}
+});
