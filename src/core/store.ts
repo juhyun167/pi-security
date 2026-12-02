@@ -1,5 +1,5 @@
 // Repository functions over the review record. Every mutation runs in one transaction and
-// appends a run_events row, which the UI poller and the wake service use as a change cursor.
+// appends a run_events row, which the status line and the web UI use as a change cursor.
 import { closeOpenActivity } from "./activity.ts";
 import { resolve } from "node:path";
 import {

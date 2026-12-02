@@ -41,9 +41,11 @@ function modelName(model: string): string {
  */
 function Models({ status }: { status: RunStatus | undefined }) {
 	const m = status?.models;
-	if (!m || (!m.planner && !m.workers.length)) return null;
+	if (!m || (!m.planner && !m.front && !m.workers.length)) return null;
 	const rows: Array<[string, string[]]> = [];
 	if (m.planner) rows.push(["Planner", [m.planner]]);
+	// The user's pi session, when it uses another model than the planner's rounds.
+	if (m.front && m.front !== m.planner) rows.push(["Front session", [m.front]]);
 	if (m.workers.length) rows.push([m.workers.length > 1 ? "Workers" : "Worker", m.workers]);
 	return (
 		<dl class="nav__models" aria-label="Models">

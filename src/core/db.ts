@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { DatabaseSync as DatabaseSyncType } from "node:sqlite";
-import { EDGES_SQL, SCHEMA_SQL, SCHEMA_VERSION } from "./schema.ts";
+import { ACTIVITY_SQL, EDGES_SQL, SCHEMA_SQL, SCHEMA_VERSION } from "./schema.ts";
 
 export type Db = DatabaseSyncType;
 
@@ -69,6 +69,20 @@ function migrate(db: Db): void {
 		// v9: the model of each usage record's latest reply. A new column only; earlier records have none.
 		const usageCols = new Set((db.prepare("PRAGMA table_info(run_usage)").all() as Array<{ name: string }>).map((c) => c.name));
 		if (!usageCols.has("model")) db.exec("ALTER TABLE run_usage ADD COLUMN model TEXT");
+		// v11: the stateless planner's tables (planner_rounds, run_notes, user_requests) are new; SCHEMA_SQL
+		// above creates them. pi-security never had v10, which only opencode-security used.
+		// The front session became an actor of the activity record. SQLite cannot change a CHECK, so the
+		// table is rebuilt with the same rows; nothing refers to it.
+		const activity = db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'run_activity'").get() as { sql: string } | undefined;
+		if (activity && !activity.sql.includes("'front'")) {
+			for (const index of ["idx_activity_run_rev", "idx_activity_run_at", "idx_activity_open"]) db.exec(`DROP INDEX IF EXISTS ${index}`);
+			db.exec("ALTER TABLE run_activity RENAME TO run_activity_v9");
+			db.exec(ACTIVITY_SQL);
+			db.exec(
+				"INSERT INTO run_activity(id, rev, run_id, intent_id, actor, kind, tool, summary, detail, state, at, ended_at, duration_ms) SELECT id, rev, run_id, intent_id, actor, kind, tool, summary, detail, state, at, ended_at, duration_ms FROM run_activity_v9",
+			);
+			db.exec("DROP TABLE run_activity_v9");
+		}
 		db.prepare("INSERT INTO meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(
 			String(SCHEMA_VERSION),
 		);

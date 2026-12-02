@@ -86,11 +86,15 @@ test("calls left open are aborted when the intent ends or the agent shuts down; 
 		assert.equal(rows(t.db)[1]!.state, "aborted");
 		assert.equal(closeOpenActivity(t.db, run.id, null), 0);
 
-		const full = new ActivityRecorder({ db: () => t.db, runId: () => run.id, actor: "planner", level: "full" });
+		// What the user types is recorded by the front session's recorder, which is where the user types.
+		const full = new ActivityRecorder({ db: () => t.db, runId: () => run.id, actor: "front", level: "full" });
 		full.ignoreUserText("kickoff prompt");
 		full.message({ role: "user", content: "kickoff prompt" });
 		full.message({ role: "user", content: "Skip the payment endpoints." });
 		assert.deepEqual(rows(t.db).slice(2).map((r) => [r.actor, r.detail]), [["user", "Skip the payment endpoints."]], "the kickoff prompt is not the user's words");
+		// A planner round's "user" message is the round message pi-security gave it.
+		new ActivityRecorder({ db: () => t.db, runId: () => run.id, actor: "planner", level: "full" }).message({ role: "user", content: "[pi-security round 3] Run #1" });
+		assert.equal(rows(t.db).length, 3, "not recorded as something the user said");
 
 		const off = new ActivityRecorder({ db: () => t.db, runId: () => run.id, actor: "planner", level: "off" });
 		off.toolStart("o1", "bash", { command: "ls" });

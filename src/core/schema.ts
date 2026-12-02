@@ -1,5 +1,5 @@
 // Review record schema. See docs/DESIGN.md §4.4.
-export const SCHEMA_VERSION = 9;
+export const SCHEMA_VERSION = 11;
 
 /** Relations between nodes. v4 added contradicts and confirms (a fact about another record, docs/DESIGN.md §27). */
 export const EDGE_RELS = ["serves", "derived_from", "yields", "proves", "duplicates", "contradicts", "confirms"] as const;
@@ -14,6 +14,50 @@ CREATE TABLE IF NOT EXISTS edges (
   CHECK (src <> dst)
 );
 CREATE INDEX IF NOT EXISTS idx_edges_dst ON edges(dst, rel);
+`;
+
+/**
+ * What must outlive a planner round (schema v11): the user's directions (hint) and the planner's own
+ * notes (note). Same definition as opencode-security's v11.
+ */
+export const NOTES_SQL = `
+CREATE TABLE IF NOT EXISTS run_notes (
+  id         INTEGER PRIMARY KEY,
+  run_id     INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  kind       TEXT NOT NULL CHECK (kind IN ('hint','note')),
+  author     TEXT NOT NULL,               -- user | planner
+  text       TEXT NOT NULL,
+  state      TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active','retired')),
+  created_at TEXT NOT NULL,
+  round      INTEGER                      -- the planner round it was made in (a hint: the latest round then)
+);
+CREATE INDEX IF NOT EXISTS idx_notes_run ON run_notes(run_id, state);
+`;
+
+/** v11: the front session is an actor of its own; the CHECK of an older table does not accept it. */
+export const ACTIVITY_SQL = `
+-- ── activity (schema v5, docs/DESIGN.md §30) ─────────────────
+-- Tool calls and messages of the planner's rounds, the workers, and the front session (the user's pi
+-- session; 'front' since v11, before that its activity was the planner's). rev grows with every insert and update,
+-- so a reader can ask for what changed since the rev it last saw.
+CREATE TABLE IF NOT EXISTS run_activity (
+  id          INTEGER PRIMARY KEY,
+  rev         INTEGER NOT NULL,
+  run_id      INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  intent_id   INTEGER,
+  actor       TEXT NOT NULL CHECK (actor IN ('planner','worker','user','front')),
+  kind        TEXT NOT NULL CHECK (kind IN ('tool','say')),
+  tool        TEXT,
+  summary     TEXT NOT NULL,
+  detail      TEXT,
+  state       TEXT CHECK (state IN ('running','ok','error','aborted')),
+  at          TEXT NOT NULL,
+  ended_at    TEXT,
+  duration_ms INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_activity_run_rev ON run_activity(run_id, rev);
+CREATE INDEX IF NOT EXISTS idx_activity_run_at ON run_activity(run_id, at);
+CREATE INDEX IF NOT EXISTS idx_activity_open ON run_activity(run_id, intent_id) WHERE state = 'running';
 `;
 
 export const SCHEMA_SQL = `
@@ -217,27 +261,42 @@ CREATE TABLE IF NOT EXISTS run_usage (
   PRIMARY KEY (run_id, source)
 );
 
--- ── activity (schema v5, docs/DESIGN.md §30) ─────────────────
--- Tool calls and messages of the planner and the workers. rev grows with every insert and update,
--- so a reader can ask for what changed since the rev it last saw.
-CREATE TABLE IF NOT EXISTS run_activity (
-  id          INTEGER PRIMARY KEY,
-  rev         INTEGER NOT NULL,
-  run_id      INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
-  intent_id   INTEGER,
-  actor       TEXT NOT NULL CHECK (actor IN ('planner','worker','user')),
-  kind        TEXT NOT NULL CHECK (kind IN ('tool','say')),
-  tool        TEXT,
-  summary     TEXT NOT NULL,
-  detail      TEXT,
-  state       TEXT CHECK (state IN ('running','ok','error','aborted')),
-  at          TEXT NOT NULL,
-  ended_at    TEXT,
-  duration_ms INTEGER
+${ACTIVITY_SQL}
+-- ── stateless planner (schema v11) ────────────────────────────
+-- One row per planner round: a fresh agent run that reads the record, decides, and ends.
+-- session_id: the round's pi-subagents run id, when it has one.
+CREATE TABLE IF NOT EXISTS planner_rounds (
+  id         INTEGER PRIMARY KEY,
+  run_id     INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  round      INTEGER NOT NULL,
+  session_id TEXT,
+  triggers   TEXT NOT NULL DEFAULT '{}',
+  outcome    TEXT,                        -- ended | failed | interrupted | stalled
+  started_at TEXT NOT NULL,
+  ended_at   TEXT,
+  UNIQUE (run_id, round)
 );
-CREATE INDEX IF NOT EXISTS idx_activity_run_rev ON run_activity(run_id, rev);
-CREATE INDEX IF NOT EXISTS idx_activity_run_at ON run_activity(run_id, at);
-CREATE INDEX IF NOT EXISTS idx_activity_open ON run_activity(run_id, intent_id) WHERE state = 'running';
+
+${NOTES_SQL}
+
+-- Questions only the user can answer: scope confirmation, policy approval, decisions the planner asks for.
+-- body is what was shown; digest is its hash; via says where the answer came from.
+CREATE TABLE IF NOT EXISTS user_requests (
+  id          INTEGER PRIMARY KEY,
+  run_id      INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  kind        TEXT NOT NULL CHECK (kind IN ('questions','policy','decision')),
+  asked_by    TEXT NOT NULL,              -- front | planner | system
+  title       TEXT NOT NULL,
+  body        TEXT NOT NULL,
+  payload     TEXT NOT NULL DEFAULT '{}',
+  digest      TEXT NOT NULL,
+  state       TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','answered','cancelled')),
+  answer      TEXT,
+  via         TEXT,                       -- dialog
+  created_at  TEXT NOT NULL,
+  answered_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_requests_run ON user_requests(run_id, state);
 
 -- ── search ────────────────────────────────────────────────────
 CREATE VIRTUAL TABLE IF NOT EXISTS node_fts USING fts5(

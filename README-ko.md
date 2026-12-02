@@ -2,7 +2,7 @@
 
 [English](README.md) | 한국어
 
-pi-security는 [pi](https://github.com/earendil-works/pi) 코딩 에이전트에서 보안 점검을 진행하는 확장 기능입니다. `/security-review` 명령으로 점검을 요청하면, 지금 대화하는 에이전트(planner)가 사용자와 함께 점검 범위와 네트워크 접근 규칙을 정합니다. 그다음 별도의 에이전트(worker)를 최대 8개까지 동시에 실행하여 보안 취약점(finding)을 찾고 검증하며, 점검이 끝나면 근거와 재현 절차가 포함된 보고서를 작성합니다.
+pi-security는 [pi](https://github.com/earendil-works/pi) 코딩 에이전트에서 보안 점검을 진행하는 확장 기능입니다. `/security-review` 명령으로 점검을 요청하면, 지금 대화하는 에이전트가 사용자와 함께 점검 범위와 네트워크 접근 규칙을 정합니다. 그다음에는 별도의 planner가 점검을 이끕니다. planner는 짧은 라운드 단위로 동작하며, 라운드마다 점검 기록을 읽고 시작합니다. planner는 별도의 에이전트(worker)를 최대 8개까지 동시에 실행하여 보안 취약점(finding)을 찾고 검증합니다. 점검이 끝나면 pi-security가 근거와 재현 절차가 포함된 보고서를 작성합니다.
 
 ## 1. 요구 사항
 
@@ -11,7 +11,7 @@ pi-security는 [pi](https://github.com/earendil-works/pi) 코딩 에이전트에
 | 운영체제 | macOS 또는 Linux |
 | pi | 1.5 이상 |
 | Node.js | 22.19 이상 |
-| pi 확장 기능 | [pi-subagents](https://github.com/nicobailon/pi-subagents) 0.89 이상과 [@juicesharp/rpiv-ask-user-question](https://www.npmjs.com/package/@juicesharp/rpiv-ask-user-question)이 필요합니다. |
+| pi 확장 기능 | [pi-subagents](https://github.com/nicobailon/pi-subagents) 0.90 이상과 [@juicesharp/rpiv-ask-user-question](https://www.npmjs.com/package/@juicesharp/rpiv-ask-user-question)이 필요합니다. |
 | 샌드박스 도구 | Linux에서는 `bubblewrap`, `socat`, `ripgrep`이 필요합니다. |
 | 선택 기능 | worker가 웹 검색을 사용하려면 [pi-web-access](https://www.npmjs.com/package/pi-web-access)가 필요합니다. 바이너리를 분석하려면 IDA Pro 9.4 이상, [uv](https://github.com/astral-sh/uv), [ida-mcp](https://github.com/HexRaysSA/ida-mcp)가 필요합니다. |
 
@@ -50,9 +50,9 @@ sudo sh scripts/setup-ubuntu-bwrap.sh    # Ubuntu 24.04 이상
 
 요청을 입력한 뒤에는 다음 순서로 진행됩니다.
 
-1. **범위 확인:** planner가 점검 대상과 목표(goal)의 초안을 질문 화면으로 보여 줍니다. 내용이 맞으면 승인하고, 수정할 내용이 있으면 직접 입력합니다.
-2. **점검 규칙 승인:** planner가 제안한 네트워크 접근 규칙이 대화 상자에 표시됩니다. 사용자가 승인하기 전에는 어떤 네트워크 연결도 허용되지 않습니다.
-3. **점검 진행:** worker들이 점검을 수행하며, 진행 상황은 화면 아래쪽의 상태 표시줄에 나타납니다. 점검 도중에도 planner에게 메시지를 보내서 방향을 바꿀 수 있습니다.
+1. **범위 확인:** 사용자의 세션이 점검 대상과 목표(goal)의 초안을 질문 화면으로 보여 줍니다. 내용이 맞으면 승인하고, 수정할 내용이 있으면 직접 입력합니다.
+2. **점검 규칙 승인:** 제안된 네트워크 접근 규칙이 대화 상자에 표시됩니다. 사용자가 승인하기 전에는 어떤 네트워크 연결도 허용되지 않습니다.
+3. **점검 진행:** planner와 worker들이 백그라운드에서 점검을 수행하며, 진행 상황은 화면 아래쪽의 상태 표시줄에 나타납니다. 그동안 사용자의 세션은 비어 있으므로, 진행 상황이나 결과를 언제든 물어볼 수 있고 방향을 바꾸라고 지시할 수도 있습니다. 세션은 그 지시를 기록하고, planner는 다음 라운드부터 그 지시를 따릅니다. planner가 사용자의 결정을 필요로 할 때에는(예: 목표를 포기할지, 네트워크 접근을 더 허용할지) 대화 상자가 표시됩니다.
 4. **보고서 확인:** 모든 목표가 끝나면 `.pi-security/runs/<run 번호>/report.md`에 보고서가 작성됩니다.
 
 ## 4. 명령과 단축키
@@ -61,7 +61,7 @@ sudo sh scripts/setup-ubuntu-bwrap.sh    # Ubuntu 24.04 이상
 |---|---|
 | `/security-review <요청>` | 새 점검(run)을 시작합니다. 한 디렉토리에서는 한 번에 하나의 run만 진행할 수 있습니다. |
 | `/security-review pause` | 진행 중인 run을 일시 정지합니다. |
-| `/security-review resume [메시지]` | 일시 정지한 run이나, pi를 종료하여 멈춘 run을 이어서 진행합니다. |
+| `/security-review resume [메시지]` | 일시 정지한 run이나, pi를 종료하여 멈춘 run을 이어서 진행합니다. 메시지는 planner에게 전달할 지시로 기록됩니다. |
 | `/security-review stop` | run을 중지합니다. 그때까지의 결과를 보존할지 삭제할지 선택합니다. |
 | `/security-review continue [메시지]` | 이미 끝난 run을 다시 열고 추가 지시를 전달합니다. 완료한 run에는 메시지가 필요합니다. |
 | `/security-review report` | 완료한 run들의 finding을 모아서 `./security-review.md`를 작성합니다. |
@@ -72,9 +72,9 @@ sudo sh scripts/setup-ubuntu-bwrap.sh    # Ubuntu 24.04 이상
 
 ## 5. 점검 규칙
 
-점검 규칙은 run이 진행되는 동안 어떤 네트워크 접근을 허용할지 정합니다. 사용자가 요청에 제한 사항을 자연어로 적으면 planner가 규칙으로 바꾸어 제안합니다. 제한 사항을 적을 때는 아래를 참고하면 좋습니다.
+점검 규칙은 run이 진행되는 동안 어떤 네트워크 접근을 허용할지 정합니다. 사용자가 요청에 제한 사항을 자연어로 적으면 사용자의 세션이 규칙으로 바꾸어 제안합니다. 제한 사항을 적을 때는 아래를 참고하면 좋습니다.
 
-- **허용한 연결만 통과합니다.** planner와 worker가 실행하는 모든 셸 명령은 샌드박스 안에서 실행되고, 허용 규칙에 해당하지 않는 연결은 차단됩니다. 허용 규칙과 차단 규칙에 모두 해당하면 차단됩니다.
+- **허용한 연결만 통과합니다.** 사용자의 세션과 worker가 실행하는 모든 셸 명령은 샌드박스 안에서 실행되고(planner는 셸을 사용하지 않습니다), 허용 규칙에 해당하지 않는 연결은 차단됩니다. 허용 규칙과 차단 규칙에 모두 해당하면 차단됩니다.
 - **강제하는 제한과 강제하지 않는 제한이 있습니다.** 호스트, 포트, HTTP 메소드, 경로에 관한 제한은 샌드박스가 강제합니다. 요청 속도나 계정 잠금 금지 같은 요구 사항은 권고 사항(advisories)으로 분류하여, 에이전트에게 지시로만 전달됩니다.
 - **메소드나 경로를 제한하면 run 전체에 제약이 생깁니다.** 요청 단위로 판정하려면 샌드박스가 HTTPS 통신을 복호화해야 합니다. 그래서 이런 규칙이 하나라도 있으면 모든 호스트에서 WebSocket, gRPC, 데이터베이스 클라이언트, Java HTTP 클라이언트를 사용할 수 없습니다.
 - **프록시를 거치지 않는 프로그램은 연결할 수 없습니다.** HTTP 클라이언트, `ssh`·`scp`·`sftp`, `pisec-connect HOST PORT`만 규칙에 따라 연결됩니다. `nc`, `nmap` 같은 프로그램과 UDP, ICMP는 규칙과 관계없이 차단됩니다.
@@ -96,7 +96,9 @@ sudo sh scripts/setup-ubuntu-bwrap.sh    # Ubuntu 24.04 이상
 
 | 항목 | 기본값 | 설명 |
 |---|---|---|
-| `workerModel` | pi-subagents 기본값 | worker가 사용할 모델입니다. planner는 지금 세션의 모델을 사용합니다. |
+| `workerModel` | pi-subagents 기본값 | worker가 사용할 모델입니다. |
+| `plannerModel` | 지금 세션의 모델 | planner의 라운드가 사용할 모델이며, `"공급자/모델"` 형식으로 지정합니다. |
+| `plannerThinking` | 지금 세션의 수준 | planner 라운드의 thinking 수준입니다(예: `"low"`). |
 | `workerThinking` | pi-subagents 기본값 | worker의 thinking 수준입니다(예: `"low"`). |
 | `reportModel` | 지금 세션의 모델 | 통합 보고서를 작성할 모델이며, `"공급자/모델"` 형식으로 지정합니다. |
 | `maxWorkers` | `8` | 동시에 실행할 worker의 수(1~8)입니다. |
@@ -106,4 +108,4 @@ sudo sh scripts/setup-ubuntu-bwrap.sh    # Ubuntu 24.04 이상
 
 - **"Sandbox unavailable" 경고가 나타납니다.** run을 시작할 때 샌드박스 테스트에 실패한 경우입니다. Linux라면 2절의 도구 설치와 Ubuntu 설정을 확인하십시오. 샌드박스 없이 진행하면 점검 규칙이 강제되지 않습니다.
 - **"run #N is still active"라는 안내와 함께 새 run이 시작되지 않습니다.** 이전 run이 끝나지 않은 경우입니다. `/security-review resume`으로 이어서 진행하거나 `/security-review stop`으로 중지하십시오.
-- **worker의 접근이 계속 차단됩니다.** 제어판의 Constraints 탭에서 어떤 규칙이 차단했는지 확인하고, 필요한 접근이라면 planner에게 범위를 넓혀 달라고 요청하십시오.
+- **worker의 접근이 계속 차단됩니다.** 제어판의 Constraints 탭에서 어떤 규칙이 차단했는지 확인하고, 필요한 접근이라면 사용자의 세션에 알려 주십시오. 세션이 새 규칙을 제안하고 사용자의 승인을 받습니다.

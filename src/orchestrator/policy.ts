@@ -71,37 +71,6 @@ export function selectTools(input: ToolSelectionInput): { selected: string[]; re
 	return { selected, removed: [] };
 }
 
-/**
- * Pending worker changes for the next wake message. The message is rendered only when it is
- * delivered, so it always shows the run state at delivery time; while the planner is busy
- * (thinking, running tools, or waiting for the user) nothing is sent.
- */
-export class WakeQueue {
-	private ids = new Set<number>();
-	private started: number[] = [];
-
-	add(intentId: number | undefined, started: readonly number[] = []): void {
-		if (intentId !== undefined) this.ids.add(intentId);
-		this.started.push(...started);
-	}
-
-	get pending(): boolean {
-		return this.ids.size > 0 || this.started.length > 0;
-	}
-
-	take(): { ids: number[]; started: number[] } {
-		const out = { ids: [...this.ids], started: [...new Set(this.started)] };
-		this.ids.clear();
-		this.started = [];
-		return out;
-	}
-
-	clear(): void {
-		this.ids.clear();
-		this.started = [];
-	}
-}
-
 const WORKER_CONTROL_ACTIONS = new Set(["steer", "resume", "stop", "interrupt", "cancel", "kill", "revive", "follow_up"]);
 
 /** The control action and run reference of a subagent tool call, if it is a control call. */

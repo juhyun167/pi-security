@@ -1,13 +1,16 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { overviewBaseline, renderCheckpoint, renderOverviewDelta, renderOverviewText, renderWakeChanges } from "../src/core/overview.ts";
+import { renderCheckpoint, renderWakeChanges } from "../src/core/overview.ts";
 import { renderReport } from "../src/core/report.ts";
-import { completeIntent, finalizeIntent, proveGoal, recordFacts, reportFinding, setRunStatus, updatePlan } from "../src/core/store.ts";
-import { guardContext, intendedTool, WAKE_TYPE } from "../src/orchestrator/context-guard.ts";
+import { completeIntent, finalizeIntent, proveGoal, recordFacts, reportFinding, setRunStatus } from "../src/core/store.ts";
+import { guardContext, intendedTool } from "../src/orchestrator/context-guard.ts";
+
+/** A message of pi-security in the front session's conversation (the run needs attention, the run ended). */
+const OWN_TYPE = "pi-security:attention";
 import { activeRun, tempDb } from "./helpers.ts";
 
-test("context guard: worker notices are dropped; wakes and tool results stay as they were sent", () => {
-	const wake = (n: number) => ({ role: "custom", customType: WAKE_TYPE, content: `state ${n}`, details: { runId: 1, changes: `- change ${n}` } });
+test("context guard: worker notices are dropped; pi-security's messages and tool results stay as they were sent", () => {
+	const wake = (n: number) => ({ role: "custom", customType: OWN_TYPE, content: `state ${n}`, details: { runId: 1, changes: `- change ${n}` } });
 	const tool = (n: number) => ({ role: "toolResult", toolName: "read", content: [{ type: "text", text: `file ${n}` }] });
 	const messages = [
 		{ role: "user", content: "start" },
@@ -20,7 +23,7 @@ test("context guard: worker notices are dropped; wakes and tool results stay as 
 	const out = guardContext(messages, { hideWorkerNotifications: true, workerRunIds: new Set() })!;
 	assert.ok(out);
 	assert.equal(out.filter((m) => m.customType === "subagent-notify").length, 1, "only the non-security notice remains");
-	assert.deepEqual(out.filter((m) => m.customType === WAKE_TYPE), [messages[1], messages.at(-1)], "earlier wakes are not rewritten");
+	assert.deepEqual(out.filter((m) => m.customType === OWN_TYPE), [messages[1], messages.at(-1)], "earlier messages are not rewritten");
 	assert.deepEqual(out.filter((m) => m.role === "toolResult"), messages.filter((m) => m.role === "toolResult"), "earlier tool results are not cleared");
 	assert.equal(guardContext(out, { hideWorkerNotifications: true, workerRunIds: new Set() }), undefined, "idempotent: no further change");
 });
@@ -29,7 +32,7 @@ test("context guard: worker notices are dropped; wakes and tool results stay as 
 // be the beginning of every later request, whatever is appended and whichever tools are declared then.
 test("context guard: each request's messages are a prefix of the next request's", () => {
 	const notice = (n: number) => ({ role: "custom", customType: "subagent-notify", content: `done ${n}`, details: { runs: [{ agent: "security-worker", runId: `r${n}` }] } });
-	const wake = (n: number) => ({ role: "custom", customType: WAKE_TYPE, content: `state ${n} ${"x".repeat(50)}`, details: { runId: 1, changes: `- change ${n}` } });
+	const wake = (n: number) => ({ role: "custom", customType: OWN_TYPE, content: `state ${n} ${"x".repeat(50)}`, details: { runId: 1, changes: `- change ${n}` } });
 	const call = (id: string, name: string) => ({ role: "assistant", content: [{ type: "toolCall", id, name, arguments: {} }], stopReason: "toolUse" });
 	const result = (id: string, name: string, text: string, isError = false) => ({ role: "toolResult", toolCallId: id, toolName: name, isError, content: [{ type: "text", text }] });
 	const reply = (text: string) => ({ role: "assistant", content: [{ type: "text", text }], stopReason: "stop" });
@@ -58,39 +61,6 @@ test("context guard: each request's messages are a prefix of the next request's"
 		previous = sent.map((m) => structuredClone(m));
 	});
 	assert.match(previous!.find((m) => m.toolCallId === "b").content[1].text, /The tool is named mcp__pi_security__add_intents/, "the note stays after the tools are no longer declared");
-});
-
-test("a wake repeats only the run state sections that changed since the planner last saw them", () => {
-	const t = tempDb();
-	try {
-		const { run, intentId } = activeRun(t.db, t.dir);
-		const first = renderOverviewDelta(t.db, run.id);
-		assert.equal(first.full, true);
-		assert.equal(first.text, renderOverviewText(t.db, run.id), "without a baseline: the whole state");
-		assert.deepEqual(first.baseline, overviewBaseline(t.db, run.id));
-
-		const same = renderOverviewDelta(t.db, run.id, first.baseline);
-		assert.equal(same.full, false);
-		assert.deepEqual(same.shown, []);
-		assert.match(same.text, /^Unchanged since the latest earlier message that shows them: Status, Scope, Rules of engagement, Goals, Plan, Intents, Findings$/);
-
-		recordFacts(t.db, intentId, [{ title: "Org handler lacks tenant check", evidence: "src/org.ts:42", confidence: "observed" }]);
-		updatePlan(t.db, run.id, [{ text: "Map endpoints", status: "done" }]);
-		const second = renderOverviewDelta(t.db, run.id, first.baseline);
-		assert.deepEqual(second.shown, ["plan", "facts"]);
-		assert.match(second.text, /^Plan:\n  1\. \[done\] Map endpoints\nNew facts:\n  fact #\d+ \(observed, intent #\d+\) Org handler lacks tenant check\nUnchanged since/);
-		assert.doesNotMatch(second.text, /Rules of engagement: policy|Goals:|Scope:/);
-		assert.match(second.text, /Unchanged since the latest earlier message that shows them: Status, Scope, Rules of engagement, Goals, Intents, Findings$/);
-
-		// Facts already shown are not repeated; a section that changed back is shown again.
-		recordFacts(t.db, intentId, [{ title: "Second fact", evidence: "src/org.ts:50", confidence: "inferred" }]);
-		const third = renderOverviewDelta(t.db, run.id, second.baseline);
-		assert.deepEqual(third.shown, ["facts"]);
-		assert.match(third.text, /New facts:\n  fact #\d+ \(inferred, intent #\d+\) Second fact\n/);
-		assert.doesNotMatch(third.text, /Org handler lacks tenant check/);
-	} finally {
-		t.cleanup();
-	}
 });
 
 test("report, wake changes, and checkpoint render from the DB", () => {
@@ -158,7 +128,7 @@ test("context guard keeps a worker notice when dropping it would leave nothing a
 	// The same notice stays once the reply to it is in the history, so the history never changes shape.
 	assert.deepEqual(guard([user, reply("a"), notice(1), reply("b")]), [user, reply("a"), notice(1), reply("b")]);
 	// Another input next to it makes it unnecessary.
-	assert.deepEqual(guard([user, reply("a"), notice(1), { role: "custom", customType: "pi-security:wake", content: "w" }]).length, 3);
+	assert.deepEqual(guard([user, reply("a"), notice(1), { role: "custom", customType: OWN_TYPE, content: "w" }]).length, 3);
 	assert.deepEqual(guard([user, reply("a"), notice(1), user]), [user, reply("a"), user]);
 
 	for (const history of [
@@ -169,6 +139,24 @@ test("context guard keeps a worker notice when dropping it would leave nothing a
 		[user, reply("a"), notice(1), reply("b"), notice(2)],
 	])
 		assert.ok(endsWithInput(guard(history)), JSON.stringify(history.map((m: any) => m.role)));
+});
+
+// Seen in a real run: a worker's notice started a turn of the front session, which pi-security stopped
+// before any model request. The session then holds the notice and an aborted, empty reply. pi does not
+// send that reply, so the notice has no reply to stay for: neither reaches the model in a later turn.
+test("context guard: a notice whose turn was stopped at once leaves nothing in the model's input", () => {
+	const user = { role: "user", content: "start" };
+	const started = { role: "assistant", content: [{ type: "text", text: "The review has started." }], stopReason: "stop" };
+	const notice = (n: number) => ({ role: "custom", customType: "subagent-notify", content: `worker ${n}: found the weakness`, details: { runs: [{ agent: "security-worker", runId: `r${n}` }] } });
+	const aborted = { role: "assistant", content: [], stopReason: "aborted", errorMessage: "This operation was aborted" };
+	const final = { role: "custom", customType: OWN_TYPE, content: "the run is completed" };
+	// The first notice started a turn (stopped); the second was only appended.
+	const history = [user, started, notice(1), aborted, notice(2), final];
+	const out = guardContext(history, { hideWorkerNotifications: true, workerRunIds: new Set() })!;
+	assert.deepEqual(out, [user, started, aborted, final]);
+	assert.ok(!JSON.stringify(out).includes("found the weakness"), "what the workers reported reaches the front session only through the record");
+	// The same while the run is still in progress and the user asks something.
+	assert.deepEqual(guardContext([user, started, notice(1), aborted, user], { hideWorkerNotifications: true, workerRunIds: new Set() }), [user, started, aborted, user]);
 });
 
 test("a call to a tool misnamed only by the prefix gets the declared name in its result", () => {

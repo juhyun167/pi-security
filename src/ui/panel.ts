@@ -649,7 +649,14 @@ export class SecurityPanel implements Component {
 			`${name("Time")}started ${localTime(r.created_at)}${r.ended_at ? ` · ended ${localTime(r.ended_at)}` : ""} · ${r.ended_at ? "took" : "running for"} ${formatDuration(r.created_at, r.ended_at)}`,
 		];
 		if (!u.recorded) out.push(`${name("Usage")}${t.fg("muted", r.ended_at ? "not recorded (this run predates usage tracking)" : "nothing recorded yet")}`);
-		else out.push(`${name("Usage")}${usageLine(u.total)}`, more(`planner ${usageLine(u.planner)} · ${u.planner.turns} replies`), more(`workers ${usageLine(u.workers)} · ${u.workerSessions} session(s)`));
+		else
+			out.push(
+				`${name("Usage")}${usageLine(u.total)}`,
+				// Runs from before planner rounds have no front session: their one session was the planner.
+				...(u.front.turns ? [more(`front session ${usageLine(u.front)} · ${u.front.turns} replies`)] : []),
+				more(`planner ${usageLine(u.planner)} · ${u.planner.turns} replies`),
+				more(`workers ${usageLine(u.workers)} · ${u.workerSessions} session(s)`),
+			);
 		const total = Object.values(ic).reduce((a, b) => a + b, 0);
 		out.push(`${name("Results")}goals ${goals.filter((g) => g.state === "met").length}/${goals.length} met · findings ${sev.critical} critical, ${sev.high} high, ${sev.medium} medium, ${sev.low} low · facts ${facts} · intents ${total}`);
 		if (scope?.targets.length) out.push(`${name("Targets")}${scope.targets.map((x) => `${x.kind} ${x.locator}`).join(" · ")}`);

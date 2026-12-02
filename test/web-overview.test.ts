@@ -77,7 +77,7 @@ test("the run's status names the models of the planner's latest reply and of the
 	const { t, run, intentId, second } = setup();
 	const u = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0.1, turns: 1 };
 	try {
-		assert.deepEqual(runStatus(t.db, run.id).models, { planner: null, workers: [] }, "nothing before the first reply");
+		assert.deepEqual(runStatus(t.db, run.id).models, { planner: null, front: null, workers: [] }, "nothing before the first reply");
 		assert.equal(messageModel({ role: "assistant", provider: "anthropic", model: "claude-opus-4-5" }), "anthropic/claude-opus-4-5");
 		assert.equal(messageModel({ role: "assistant", model: "local-model" }), "local-model");
 		assert.equal(messageModel({ role: "user", provider: "anthropic", model: "x" }), undefined);

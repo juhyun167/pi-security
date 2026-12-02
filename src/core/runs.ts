@@ -95,9 +95,18 @@ function write(db: Db, runId: number, source: string, intentId: number | null, u
 	).run(runId, source, intentId, u.input, u.output, u.cacheRead, u.cacheWrite, u.cost, u.turns, nowIso(), model ?? null);
 }
 
-/** Add one planner reply to the run's planner usage. */
+/** Add the usage of a planner round to the run's planner usage. */
 export function addPlannerUsage(db: Db, runId: number, u: Usage, model?: string): void {
 	write(db, runId, "planner", null, u, true, model);
+}
+
+/**
+ * Add one reply of the front session (the user's pi session, which scopes the run and answers the
+ * user while the planner's rounds run) to the run's usage. Runs from before planner rounds have no
+ * such record: their one session was the planner.
+ */
+export function addFrontUsage(db: Db, runId: number, u: Usage, model?: string): void {
+	write(db, runId, "front", null, u, true, model);
 }
 
 /**
@@ -159,9 +168,9 @@ export class LiveWorkerUsage {
 	}
 }
 
-/** Usage per actor: the planner, and each worker (intent) with all its sessions. */
+/** Usage per actor: the front session, the planner, and each worker (intent) with all its sessions. */
 export interface UsageShare {
-	actor: "planner" | "worker";
+	actor: "front" | "planner" | "worker";
 	intent_id: number | null;
 	usage: Usage;
 	/** Counted from the worker's live record: the worker has not ended yet. */
@@ -173,13 +182,13 @@ export function usageShares(db: Db, runId: number): UsageShare[] {
 	const rows = db.prepare("SELECT * FROM run_usage WHERE run_id = ?").all(runId) as Array<Record<string, any>>;
 	const by = new Map<string, UsageShare>();
 	for (const r of rows) {
-		const planner = r.source === "planner";
-		const key = planner ? "planner" : `intent:${r.intent_id ?? r.source}`;
+		const planner = r.source === "planner" || r.source === "front";
+		const key = planner ? r.source : `intent:${r.intent_id ?? r.source}`;
 		const u: Usage = { input: r.input, output: r.output, cacheRead: r.cache_read, cacheWrite: r.cache_write, cost: r.cost, turns: r.turns };
 		const was = by.get(key);
 		const live = String(r.source).startsWith("live:");
 		by.set(key, {
-			actor: planner ? "planner" : "worker",
+			actor: planner ? (r.source as "planner" | "front") : "worker",
 			intent_id: planner ? null : (r.intent_id ?? null),
 			usage: was ? sum(was.usage, u) : u,
 			live: (was?.live ?? false) || live,
@@ -191,26 +200,31 @@ export function usageShares(db: Db, runId: number): UsageShare[] {
 
 /** The models a run's replies came from (schema v9); empty for runs recorded before that. */
 export interface RunModels {
-	/** The model of the planner's latest reply. */
+	/** The model of the planner's latest round (of the planner's latest reply in runs from before planner rounds). */
 	planner: string | null;
+	/** The model of the front session's latest reply; null in runs from before planner rounds. */
+	front: string | null;
 	/** The models of the workers running now, or of the workers that ran last when none does; latest reply first. */
 	workers: string[];
 }
 
 export function runModels(db: Db, runId: number): RunModels {
 	const rows = (db.prepare("SELECT * FROM run_usage WHERE run_id = ? ORDER BY updated_at DESC").all(runId) as Array<Record<string, any>>).filter((r) => typeof r.model === "string" && r.model);
-	const workers = rows.filter((r) => r.source !== "planner");
+	const workers = rows.filter((r) => r.source !== "planner" && r.source !== "front");
 	const live = workers.filter((r) => String(r.source).startsWith("live:"));
 	// Without a running worker, the latest worker's model is the one a new worker would most likely use.
 	const shown = live.length ? live : workers.slice(0, 1);
-	return { planner: (rows.find((r) => r.source === "planner")?.model as string | undefined) ?? null, workers: [...new Set(shown.map((r) => r.model as string))] };
+	return { planner: (rows.find((r) => r.source === "planner")?.model as string | undefined) ?? null, front: (rows.find((r) => r.source === "front")?.model as string | undefined) ?? null, workers: [...new Set(shown.map((r) => r.model as string))] };
 }
 
 export interface RunUsage {
 	/** False for runs from before usage was recorded (schema v3). */
 	recorded: boolean;
 	total: Usage;
+	/** The planner's rounds. */
 	planner: Usage;
+	/** The front session's replies; zero in runs from before planner rounds. */
+	front: Usage;
 	workers: Usage;
 	workerSessions: number;
 	/** Worker sessions still running whose count so far is included. */
@@ -220,14 +234,24 @@ export interface RunUsage {
 export function runUsage(db: Db, runId: number): RunUsage {
 	const rows = db.prepare("SELECT * FROM run_usage WHERE run_id = ?").all(runId) as Array<Record<string, any>>;
 	let planner = ZERO_USAGE;
+	let front = ZERO_USAGE;
 	let workers = ZERO_USAGE;
 	for (const r of rows) {
 		const u: Usage = { input: r.input, output: r.output, cacheRead: r.cache_read, cacheWrite: r.cache_write, cost: r.cost, turns: r.turns };
 		if (r.source === "planner") planner = sum(planner, u);
+		else if (r.source === "front") front = sum(front, u);
 		else workers = sum(workers, u);
 	}
 	const live = rows.filter((r) => String(r.source).startsWith("live:")).length;
-	return { recorded: rows.length > 0, total: sum(planner, workers), planner, workers, workerSessions: rows.filter((r) => r.source !== "planner").length, liveSessions: live };
+	return {
+		recorded: rows.length > 0,
+		total: sum(sum(planner, front), workers),
+		planner,
+		front,
+		workers,
+		workerSessions: rows.filter((r) => r.source !== "planner" && r.source !== "front").length,
+		liveSessions: live,
+	};
 }
 
 // ── listing ───────────────────────────────────────────────────────

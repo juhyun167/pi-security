@@ -1,17 +1,17 @@
-// Per-request context adjustments for the planner while a run is live (docs/DESIGN.md §8.2, device 3).
+// Per-request context adjustments for the front session while a run is live (docs/DESIGN.md §8.2, device 3).
 // Pure functions over the message list; the session history itself is never modified.
 //
 // Rule: a message that was sent to the model once is sent with the same content in every later request.
 // The provider caches a request by its prefix, and pi marks only the tools, the system prompt, and the
 // last user message; rewriting an earlier message therefore makes the whole history after the system
-// prompt be written to the cache again (measured: every wake, docs/DESIGN.md §8.4). Whatever must be
-// small is made small when it is created (wake messages carry only changed sections), never afterwards.
+// prompt be written to the cache again (docs/DESIGN.md §8.4). Whatever must be small is made small
+// when it is created, never afterwards.
 //
-//  (c) pi-subagents completion notices for security workers are dropped (the wake message covers them)
+//  (c) pi-subagents completion notices for security workers are dropped (workers report to the planner's
+//      rounds, which read the review record)
 //  (d) a call to an unknown tool whose name differs from a declared one only by the mcp__pi_security__
 //      prefix gets the right name in its result (pi answers only "Tool ... not found")
 // Both give a message the same form from the first request that contains it.
-export const WAKE_TYPE = "pi-security:wake";
 export const WORKER_AGENT = "security-worker";
 /** Workers whose policy allows the browser (docs/DESIGN.md §26.6). */
 export const WORKER_BROWSER_AGENT = "security-worker-browser";
@@ -62,8 +62,9 @@ export const CONTROL_NOTICE_TYPE = "subagent_control_notice";
 
 /**
  * True for pi-subagents notices that concern only security workers: completion notices
- * (subagent-notify) and attention notices (subagent_control_notice). pi-security turns both into
- * its own wake message, so the planner never sees pi-subagents' generic recovery hints.
+ * (subagent-notify) and attention notices (subagent_control_notice). pi-security tells the planner's
+ * rounds about both from the review record, so the front session's model never sees pi-subagents'
+ * generic recovery hints.
  */
 export function isWorkerNotice(m: Msg, workerRunIds: ReadonlySet<string> = new Set()): boolean {
 	if (m.role !== "custom" && m.role !== undefined) return false;
@@ -106,11 +107,15 @@ export function guardContext(messages: Msg[], opts: GuardOptions): Msg[] | undef
 		// end of the list or another assistant message): the provider rejects a request that ends with an
 		// assistant message (docs/DESIGN.md §22). The rule looks only at the messages around the notice, so
 		// the same history always gives the same result.
-		const conversational = (m: Msg) => m.role !== "system" && !isWorkerNotice(m, opts.workerRunIds);
+		// A reply that was aborted or failed is not sent to the provider (pi leaves it out), so it counts
+		// as absent here too. That is what a notice leaves behind when it started a turn that pi-security
+		// stopped at once: the notice and an aborted, empty reply. Both stay out of the model's input.
+		const unsent = (m: Msg) => m.role === "assistant" && (m.stopReason === "aborted" || m.stopReason === "error");
+		const conversational = (m: Msg) => m.role !== "system" && !unsent(m) && !isWorkerNotice(m, opts.workerRunIds);
 		const filtered = out.filter((m, i) => {
 			if (!isWorkerNotice(m, opts.workerRunIds)) return true;
 			const before = out.slice(0, i).findLast(conversational);
-			const next = out.slice(i + 1).find((x) => x.role !== "system");
+			const next = out.slice(i + 1).find((x) => x.role !== "system" && !unsent(x));
 			const last = !next || !isWorkerNotice(next, opts.workerRunIds);
 			return last && before?.role === "assistant" && (!next || next.role === "assistant");
 		});

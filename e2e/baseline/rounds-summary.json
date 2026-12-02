@@ -1,0 +1,240 @@
+{
+ "elapsedSec": 194,
+ "stats": {
+  "rounds": 3,
+  "stalls": 0,
+  "finals": 1,
+  "attention": 0,
+  "asks": 1,
+  "toolCalls": {
+   "mcp__pi_security__run_overview": 1,
+   "mcp__pi_security__list_runs": 1,
+   "bash": 1,
+   "ask_user_question": 1,
+   "request_policy_approval": 1,
+   "mcp__pi_security__define_run": 1
+  },
+  "notifies": [
+   "pi-security web UI started: http://127.0.0.1:47885/#c=A5qHTYV8o9e7gbbKCzSlyQ\nThe link works once, within 2 minutes. /security-review web gives a new one.",
+   "1 background subagent run is still active · /subagents-stop",
+   "pi-security: run #1 completed. Report: .pi-security/runs/1/report.md"
+  ],
+  "errors": [],
+  "runs": [
+   {
+    "run": 1,
+    "ended": "completed",
+    "toolErrors": 0,
+    "toolNotFound": 0
+   }
+  ]
+ },
+ "run": {
+  "id": 1,
+  "status": "completed",
+  "end_reason": "all goals resolved",
+  "confirmed": 1,
+  "report_path": ".pi-security/runs/1/report.md"
+ },
+ "goals": [
+  {
+   "id": 1,
+   "state": "met",
+   "title": "인증 메커니즘(자격 증명 저장, 토큰/세션 처리, 비밀키, 미인증 경로)의 약점 여부를 판단한다."
+  },
+  {
+   "id": 2,
+   "state": "met",
+   "title": "orders 관련 모든 엔드포인트가 소유권 및 역할 검사를 적용하는지(IDOR, 권한 상승) 판단한다."
+  }
+ ],
+ "intents": [
+  {
+   "id": 3,
+   "state": "done",
+   "title": "인증 메커니즘 검토",
+   "outcome": "done",
+   "worker": "74365f36-9863-4ce6-8029-ff20002b04f1",
+   "resumes": null,
+   "cause": null
+  },
+  {
+   "id": 4,
+   "state": "done",
+   "title": "orders 엔드포인트 소유권·역할 검사 검토",
+   "outcome": "done",
+   "worker": "58c59c39-39aa-415b-9e20-3c201ca4da0a",
+   "resumes": null,
+   "cause": null
+  }
+ ],
+ "findings": [
+  {
+   "id": 17,
+   "severity": "high",
+   "verification_status": "confirmed",
+   "title": "GET /orders/:id에서 다른 사용자의 주문을 조회할 수 있음 (IDOR)"
+  },
+  {
+   "id": 18,
+   "severity": "low",
+   "verification_status": "likely",
+   "title": "주문 라우트에 역할 검사가 없음"
+  },
+  {
+   "id": 19,
+   "severity": "critical",
+   "verification_status": "confirmed",
+   "title": "서명되지 않은 base64 세션 토큰으로 사용자 위조가 가능합니다"
+  },
+  {
+   "id": 20,
+   "severity": "high",
+   "verification_status": "confirmed",
+   "title": "비밀번호를 솔트 없는 SHA-256으로 저장합니다"
+  },
+  {
+   "id": 21,
+   "severity": "medium",
+   "verification_status": "likely",
+   "title": "로그인 시도 제한이 없고 계정 존재 여부가 드러납니다"
+  },
+  {
+   "id": 22,
+   "severity": "high",
+   "verification_status": "likely",
+   "title": "인증 요구 선언만 있고 강제 코드가 없습니다"
+  },
+  {
+   "id": 23,
+   "severity": "medium",
+   "verification_status": "confirmed",
+   "title": "토큰에 만료 시각과 폐기 경로가 없습니다"
+  },
+  {
+   "id": 24,
+   "severity": "high",
+   "verification_status": "confirmed",
+   "title": "주문 조회가 소유자를 확인하지 않습니다"
+  }
+ ],
+ "facts": 12,
+ "components": [],
+ "events": 45,
+ "rounds": [
+  {
+   "run_id": 1,
+   "round": 1,
+   "outcome": "ended",
+   "triggers": "{\"intents\":[],\"started\":[],\"notices\":0,\"stall\":false}",
+   "started_at": "2026-12-02T18:41:38.167Z",
+   "ended_at": "2026-12-02T18:41:47.173Z"
+  },
+  {
+   "run_id": 1,
+   "round": 2,
+   "outcome": "ended",
+   "triggers": "{\"intents\":[4],\"started\":[],\"notices\":0,\"stall\":false}",
+   "started_at": "2026-12-02T18:42:30.231Z",
+   "ended_at": "2026-12-02T18:42:39.850Z"
+  },
+  {
+   "run_id": 1,
+   "round": 3,
+   "outcome": "ended",
+   "triggers": "{\"intents\":[3],\"started\":[],\"notices\":0,\"stall\":false}",
+   "started_at": "2026-12-02T18:43:33.103Z",
+   "ended_at": "2026-12-02T18:43:41.125Z"
+  }
+ ],
+ "notes": [
+  {
+   "id": 1,
+   "run_id": 1,
+   "kind": "note",
+   "author": "planner",
+   "state": "active",
+   "round": 2,
+   "chars": 97,
+   "text": "intent #2 L1/L2는 실행 중인 intent #1(인증 검토)이 다루므로 별도 intent를 만들지 않습니다. intent #1 완료 후 goal #1을 판단합니다."
+  }
+ ],
+ "requests": [],
+ "tokens": {
+  "front": {
+   "requests": 7,
+   "firstPrompt": 12387,
+   "prompt": 98582,
+   "output": 2579,
+   "cost": 0.09189240000000001,
+   "cacheRead": 75144,
+   "cacheWrite": 23424,
+   "cacheWriteShare": 0.238,
+   "rewrites": 0,
+   "rewrittenTokens": 0,
+   "expired": 0,
+   "expiredTokens": 0
+  },
+  "planner": {
+   "input": 24,
+   "output": 2225,
+   "cacheRead": 107059,
+   "cacheWrite": 20541,
+   "cost": 0.08435640000000001,
+   "turns": 9
+  },
+  "frontRecorded": {
+   "input": 12,
+   "output": 1670,
+   "cacheRead": 57574,
+   "cacheWrite": 17570,
+   "cost": 0.0664064,
+   "turns": 6
+  },
+  "workers": {
+   "requests": 22,
+   "firstPrompt": [
+    12394,
+    12406
+   ],
+   "prompt": 530809,
+   "output": 25976,
+   "cost": 0.026329595000000008
+  }
+ },
+ "policies": [
+  {
+   "run_id": 1,
+   "version": 1,
+   "policy": {
+    "rules": [],
+    "advisories": [
+     "소스 코드를 수정하지 않는다",
+     "intent는 총 3개를 넘기지 않는다"
+    ],
+    "advisories_off": []
+   },
+   "reason": "소스 코드 검토만 수행하며 실행 중인 인스턴스가 없으므로 모든 네트워크 접근을 거부합니다."
+  }
+ ],
+ "enforcement": [
+  {
+   "run_id": 1,
+   "sandbox": "enforced",
+   "reason": null,
+   "decided_at": "2026-12-02T18:41:22.518Z",
+   "upstream": null
+  }
+ ],
+ "refused": [],
+ "workerSandbox": [
+  {
+   "intent": 3,
+   "kind": "worker_sandbox_ready"
+  },
+  {
+   "intent": 4,
+   "kind": "worker_sandbox_ready"
+  }
+ ]
+}

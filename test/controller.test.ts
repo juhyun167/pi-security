@@ -7,11 +7,13 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { getEnforcement, getPolicy, listBlocks, recordBlock } from "../src/core/policy-store.ts";
+import { runOverview } from "../src/core/overview.ts";
 import { seqOf, seqsOf } from "../src/core/refs.ts";
 import { runUsage } from "../src/core/runs.ts";
 import { abandonGoal, addIntents, createRun, defineRun, listGoals, finalizeIntent, findIntentBySubagentRun, getNodeRow, getRun, getRunLanguage, isPaused, pauseReason, setRunStatus, workingMs } from "../src/core/store.ts";
 import { runStatus } from "../src/web/api.ts";
-import { BROWSER_CONTROL_TOOLS, CONTROL_TOOLS, FULL_WAKE_EVERY, MCP_TOOL_PREFIX, PLANNER_TOOL_NAMES, SCOPING_TOOLS, SecurityReviewController } from "../src/orchestrator/controller.ts";
+import { ATTENDING_TOOLS, BROWSER_CONTROL_TOOLS, MCP_TOOL_PREFIX, PLANNER_TOOL_NAMES, SCOPING_TOOLS, SecurityReviewController } from "../src/orchestrator/controller.ts";
+import { plannerBridge } from "../src/orchestrator/planner-bridge.ts";
 import { SecurityPanel } from "../src/ui/panel.ts";
 import { approvePolicy, confirm } from "./helpers.ts";
 import { FakePi, FakeSandbox, fakeCtx, sleep } from "./support/fake-pi.ts";
@@ -54,16 +56,56 @@ async function setup(opts: { seedHidden?: boolean; connectDelayMs?: number; sand
 		const result = await pi.fire("before_agent_start", { ...event, systemPromptOptions: o }, ctx);
 		return { opts: o, result };
 	};
-	/** Confirm scope, define the run, add two intents, and dispatch them. Returns intent ids and worker run ids. */
-	const activate = async () => {
+	/** A tool call of the planner round in progress, as its agent makes it. Returns the parsed result. */
+	const planner = async (name: string, args: Record<string, unknown> = {}) => {
+		const text = await plannerBridge()!.call(name, args);
+		try {
+			return JSON.parse(text);
+		} catch {
+			return text;
+		}
+	};
+	/** Wait until a planner round is in progress (rounds start after the debounce). */
+	const roundStarted = async (ms = 400) => {
+		for (let waited = 0; waited < ms && !pi.openRound(); waited += 5) await sleep(5);
+		assert.ok(pi.openRound(), "a planner round is in progress");
+		return String(pi.openRound().task);
+	};
+	/** End the planner round in progress and let pi-security handle its end. */
+	const endRound = async (response: Record<string, unknown> = {}) => {
+		assert.ok(pi.endRound(response), "a planner round was in progress");
+		await sleep(10);
+	};
+	/** Have a planner round dispatch intents: the round in progress, or one started for it. The round ends. */
+	const dispatch = async (ids: number[]) => {
+		if (!pi.openRound()) {
+			controller.rounds.trigger({ force: true });
+			await roundStarted();
+		}
+		const result = await planner("dispatch_intents", { intent_ids: seqsOf(db(), ids) });
+		await endRound();
+		return result;
+	};
+	/** Start a run and record its confirmed scope, as the front session does with define_run. The planner's first round starts. */
+	const define = async (goals = [{ text: "g", success_criteria: "c" }]) => {
 		await command("Review the sample service");
 		confirm(db(), runId());
-		defineRun(db(), runId(), { scope: { targets: [{ kind: "repository", locator: cwd }], modes: ["source_review"] }, goals: [{ text: "g", success_criteria: "c" }] });
+		defineRun(db(), runId(), { scope: { targets: [{ kind: "repository", locator: cwd }], modes: ["source_review"] }, goals });
+		await pi.fire("tool_execution_end", { toolCallId: "define-1", toolName: `${MCP_TOOL_PREFIX}define_run`, result: {}, isError: false }, ctx);
+		return roundStarted();
+	};
+	/**
+	 * Confirm scope, define the run, and let the planner's first round add two intents and dispatch them.
+	 * Returns intent ids and worker run ids; no round is in progress afterwards.
+	 */
+	const activate = async () => {
+		await define();
 		const { ids } = addIntents(db(), runId(), [
 			{ title: "Map the service", objective: "o1", done_when: "map recorded", method: "source_review" },
 			{ title: "Check access control", objective: "o2", done_when: "checks recorded", method: "source_review" },
 		]);
-		await pi.tools.get("dispatch_intents").execute("call-1", { intent_ids: seqsOf(db(), ids) });
+		await planner("dispatch_intents", { intent_ids: seqsOf(db(), ids) });
+		await endRound();
 		const rids = ids.map((id: number) => getNodeRow(db(), id)!.body.subagent.runId as string);
 		return { ids, rids };
 	};
@@ -71,7 +113,7 @@ async function setup(opts: { seedHidden?: boolean; connectDelayMs?: number; sand
 		pi.events.emit("subagent:async-complete", { id: rid, success: true, state: "complete", summary: "finished", ...payload });
 		await sleep(10);
 	};
-	return { pi, controller, ctx, notes, aborted, command, db, runId, cleanup, startTurn, activate, complete, cwd, sandbox };
+	return { pi, controller, ctx, notes, aborted, command, db, runId, cleanup, startTurn, activate, define, dispatch, planner, roundStarted, endRound, complete, cwd, sandbox };
 }
 
 test("startRun waits until planner tools are reachable, not merely listed as hidden", async () => {
@@ -116,202 +158,260 @@ test("the MCP server stays registered across runs; tools are hidden between runs
 test("dispatch_intents with ids that are not intents names the open intents", async () => {
 	const t = await setup();
 	try {
-		const { ids } = await t.activate();
-		const more = addIntents(t.db(), t.runId(), [{ title: "Third", objective: "o3", done_when: "d", method: "source_review" }]);
-		await assert.rejects(t.pi.tools.get("dispatch_intents").execute("c", { intent_ids: [seqOf(t.db(), ids[0]!)! + 1000] }), new RegExp(`Open intents: intent #${seqOf(t.db(), more.ids[0]!)}\\. Use the numbers add_intents returned`));
-	} finally {
-		await t.cleanup();
-	}
-});
-
-// docs/DESIGN.md §8.4: a wake is never rewritten after it is sent, and repeats only what changed.
-test("the first wake carries the whole run state, later ones the changed sections, and a compaction starts over", async () => {
-	const t = await setup();
-	try {
 		const { ids, rids } = await t.activate();
-		assert.equal(readFileSync(join(t.cwd, ".pi-security", "runs", String(t.runId()), "request.md"), "utf8"), "Review the sample service", "the request is kept verbatim for tools that cut it");
 		await t.complete(rids[0]!);
-		await sleep(60);
-		const first = t.pi.wakes().at(-1)!.message;
-		assert.match(first.content, /\nRun state:\nStatus: active\nScope: /);
-		assert.match(first.content, /Rules of engagement: policy v1/);
-		assert.equal(first.details.full, true);
-		const firstText = first.content;
-
-		const more = addIntents(t.db(), t.runId(), [{ title: "Third direction", objective: "o3", done_when: "d", method: "source_review" }]);
-		await t.complete(rids[1]!);
-		await sleep(60);
-		const second = t.pi.wakes().at(-1)!.message;
-		assert.notEqual(second, first);
-		assert.equal(second.details.full, false);
-		assert.match(second.content, /\nRun state \(changed sections only\):\nIntents: /);
-		assert.match(second.content, new RegExp(`open    intent #${seqOf(t.db(), more.ids[0]!)} Third direction`));
-		assert.doesNotMatch(second.content, /Rules of engagement: policy|Goals:|Scope:/);
-		assert.match(second.content, /Unchanged since the latest earlier message that shows them: Status, Scope, Rules of engagement, Goals/);
-		assert.ok(second.details.sections.includes("intents") && !second.details.sections.includes("roe"));
-
-		// What is sent to the model keeps both wakes as they were delivered.
-		// The system messages (prompt and tool declarations, and their later changes) stay in place too.
-		const notice = { role: "custom", customType: "subagent-notify", content: "done", details: { runs: [{ agent: "security-worker", runId: rids[1] }] } };
-		const system = [{ role: "system", content: "", sections: { preamble: "p" } }, { role: "system", content: "", sections: { security_review_planner: "active" } }];
-		const history = [system[0], { role: "user", content: "go" }, system[1], { role: "custom", ...first }, { role: "assistant", content: [{ type: "text", text: "ok" }] }, notice, { role: "custom", ...second }];
-		const sent = (await t.pi.fire("context_with_system", { messages: history }, t.ctx))?.messages ?? history;
-		assert.deepEqual(sent, history.filter((m) => m !== notice), "only the worker notice is left out");
-		assert.equal(sent[3].content, firstText);
-		assert.equal(t.pi.handlers.get("context"), undefined, "no context handler: pi would merge the system messages when it changes the list");
-
-		// After a compaction the earlier wakes may be gone from the context.
-		await t.pi.fire("session_compact", {}, t.ctx);
-		await t.pi.tools.get("dispatch_intents").execute("call-2", { intent_ids: seqsOf(t.db(), more.ids) });
-		await t.complete(getNodeRow(t.db(), more.ids[0]!)!.body.subagent.runId as string);
-		await sleep(60);
-		const third = t.pi.wakes().at(-1)!.message;
-		assert.notEqual(third, second);
-		assert.equal(third.details.full, true);
-		assert.match(third.content, /\nRun state:\nStatus: active/);
-		assert.match(third.content, /Rules of engagement: policy v1/);
-
-		// A wake right after it repeats nothing; the whole state returns after FULL_WAKE_EVERY wakes.
-		(t.controller as any).sendWake(true);
-		assert.equal(t.pi.wakes().at(-1)!.message.details.full, false);
-		(t.controller as any).wakesSinceFull = FULL_WAKE_EVERY - 1;
-		(t.controller as any).sendWake(true);
-		assert.equal(t.pi.wakes().at(-1)!.message.details.full, true);
-		void ids;
+		await t.roundStarted();
+		const more = addIntents(t.db(), t.runId(), [{ title: "Third", objective: "o3", done_when: "d", method: "source_review" }]);
+		await assert.rejects(t.planner("dispatch_intents", { intent_ids: [seqOf(t.db(), ids[0]!)! + 1000] }), new RegExp(`Open intents: intent #${seqOf(t.db(), more.ids[0]!)}\\. Use the numbers add_intents returned`));
 	} finally {
 		await t.cleanup();
 	}
 });
 
-test("the planner of a run made before records were numbered per run is told once that the numbers changed", async () => {
+test("a planner round is a fresh agent run that gets the changes and the whole run state; the front session is not woken", async () => {
 	const t = await setup();
 	try {
-		const { rids } = await t.activate();
-		// As if the database had been upgraded while this run was live (docs/DESIGN.md §33).
-		t.db().prepare("UPDATE meta SET value = ? WHERE key = 'intent_dirs_numbered_from_run'").run(String(t.runId() + 1));
-		await t.complete(rids[0]!);
-		await sleep(60);
-		assert.match(t.pi.wakes().at(-1)!.message.content, /Changes since last wake:\n- Record numbers have changed: each run now numbers its goals, intents, facts, and findings from 1\./);
-		const seen = t.pi.wakes().length;
-		await t.complete(rids[1]!);
-		await sleep(60);
-		assert.ok(t.pi.wakes().length > seen);
-		assert.doesNotMatch(t.pi.wakes().at(-1)!.message.content, /Record numbers have changed/, "said once");
+		const first = await t.define();
+		assert.equal(readFileSync(join(t.cwd, ".pi-security", "runs", String(t.runId()), "request.md"), "utf8"), "Review the sample service", "the request is kept verbatim for tools that cut it");
+		assert.match(first, new RegExp(`^\\[pi-security round 1\\] Run #${t.runId()} · .* · the round is stopped after 10 min\\nThe run is active: the confirmed scope, goals, and policy are recorded\\.`));
+		assert.match(first, /\nRun state:\nStatus: active\nScope: /);
+		assert.match(first, /Rules of engagement: policy v1/);
+		const request = t.pi.delegations[0];
+		assert.equal(request.agent, "security-planner");
+		assert.equal(request.context, "fresh");
+		assert.equal(request.result.kind, "text");
+		assert.equal(request.thinking, "low", "the session's thinking level, as no plannerThinking is set");
+		assert.equal(request.model, undefined, "the agent's model: the session's");
+		const agent = t.pi.agentDefinitions.get("security-planner");
+		assert.equal(agent.model, "inherit");
+		assert.match(agent.systemPrompt, /You work in rounds\. Each round starts fresh/);
+		assert.ok(!agent.tools.includes("bash") && !agent.tools.includes("write") && !agent.tools.includes("define_run"), "a round has no bash, no file writes, and cannot define the run");
+		for (const name of ["read", "grep", "run_overview", "add_intents", "dispatch_intents", "prove_goal", "add_note", "request_user_decision"]) assert.ok(agent.tools.includes(name), `${name} declared`);
+		assert.match(agent.subagentOnlyExtensions[0], /child\/planner-ext\.ts$/);
+
+		// The round creates and dispatches two intents, and ends.
+		const added = await t.planner("add_intents", { intents: [{ title: "Map the service", objective: "o1", done_when: "map recorded", method: "source_review" }, { title: "Check access control", objective: "o2", done_when: "checks recorded", method: "source_review" }] });
+		const dispatched = await t.planner("dispatch_intents", { intent_ids: added.intent_ids ?? added.ids });
+		assert.equal(dispatched.started.length, 2);
+		assert.match(dispatched.next, /a later round is told what they recorded/);
+		await t.endRound({ usage: { input: 100, output: 10, cacheRead: 0, cacheWrite: 0, cost: 0.001, turns: 1 } });
+		assert.equal(t.pi.delegations.length, 1, "nothing changed: no further round");
+		const rounds = () => t.db().prepare("SELECT round, outcome, session_id FROM planner_rounds WHERE run_id = ? ORDER BY round").all(t.runId()) as Array<{ round: number; outcome: string | null }>;
+		assert.deepEqual(rounds().map((r) => [r.round, r.outcome]), [[1, "ended"]]);
+		assert.equal(runUsage(t.db(), t.runId()).planner.cost, 0.001, "the round's usage is the planner's");
+
+		// A worker ends: the next round is told, with the state at that time.
+		const intents = t.db().prepare("SELECT id, seq FROM nodes WHERE run_id = ? AND kind = 'intent' ORDER BY id").all(t.runId()) as Array<{ id: number; seq: number }>;
+		const rid = getNodeRow(t.db(), intents[0]!.id)!.body.subagent.runId as string;
+		await t.complete(rid);
+		const second = await t.roundStarted();
+		assert.match(second, /^\[pi-security round 2\]/);
+		assert.match(second, new RegExp(`Changes since the last round:\\n- intent #${intents[0]!.seq} "Map the service" -> done`));
+		assert.match(second, new RegExp(`running intent #${intents[1]!.seq} Check access control`));
+		assert.doesNotMatch(second, /The run is active: the confirmed scope/, "only the first round has that lead");
+		// Nothing of this reached the front session's conversation.
+		assert.deepEqual(t.pi.sent.filter((s) => s.options?.triggerTurn), []);
+		assert.equal(t.pi.userMessages.length, 1, "only the kickoff");
 	} finally {
 		await t.cleanup();
 	}
 });
 
-test("define_run switches the planner from the scoping to the execution phase", async () => {
+test("define_run starts the planner's rounds and leaves the front session with the tools to attend the run", async () => {
 	const t = await setup();
 	try {
 		await t.command("Review the sample service");
 		const scoping = await t.startTurn();
 		assert.match(scoping.opts.sections.security_review_planner!, /## Scoping \(current phase\)/);
-		assert.doesNotMatch(scoping.opts.sections.security_review_planner!, /On every wake/);
+		assert.doesNotMatch(scoping.opts.sections.security_review_planner!, /While the review runs/);
+		for (const name of SCOPING_TOOLS) assert.ok(scoping.opts.selectedTools.includes(name), `${name} selected while scoping`);
+		assert.ok(!scoping.opts.selectedTools.includes("add_hint"));
 		await t.pi.fire("agent_start");
 		confirm(t.db(), t.runId());
 		defineRun(t.db(), t.runId(), { scope: { targets: [{ kind: "repository", locator: t.cwd }], modes: ["source_review"] }, goals: [{ text: "g", success_criteria: "c" }] });
+		assert.equal(t.pi.delegations.length, 0);
 		await t.pi.fire("tool_execution_end", { toolName: `${MCP_TOOL_PREFIX}define_run`, isError: false });
-		const settle = await t.pi.fire("agent_before_settle", { outcome: "completed", entries: [] });
-		assert.ok(!settle?.continue, "no stall nudge under the scoping instructions");
+		await t.roundStarted();
 		await t.pi.fire("agent_settled");
-		const phase = t.pi.sent.filter((s) => s.message.customType === "pi-security:phase");
-		assert.equal(phase.length, 1, "the execution phase starts with one message");
-		assert.equal(phase[0]!.options.triggerTurn, true);
-		const next = await t.startTurn({ messageType: "custom", message: phase[0]!.message });
-		assert.match(next.opts.sections.security_review_planner!, /## Execution \(current phase\)/);
-		for (const name of [...PLANNER_TOOL_NAMES, ...CONTROL_TOOLS.filter((n) => !BROWSER_CONTROL_TOOLS.includes(n))]) assert.ok(next.opts.selectedTools.includes(name), `${name} selected`);
+		assert.deepEqual(t.pi.sent.filter((s) => s.options?.triggerTurn), [], "the front session is not asked to go on");
+		const next = await t.startTurn();
+		assert.match(next.opts.sections.security_review_planner!, /## While the review runs \(current phase\)/);
+		for (const name of ATTENDING_TOOLS.filter((n) => !BROWSER_CONTROL_TOOLS.includes(n))) assert.ok(next.opts.selectedTools.includes(name), `${name} selected`);
 		for (const name of BROWSER_CONTROL_TOOLS) assert.ok(!next.opts.selectedTools.includes(name), `${name} is declared only while the policy allows the browser`);
+		// Planning belongs to the rounds: the front session neither declares those tools nor can call them.
+		for (const name of ["add_intents", "prove_goal", "abandon_goal", "update_plan", "define_run", "judge_record"]) {
+			assert.ok(!next.opts.selectedTools.includes(`${MCP_TOOL_PREFIX}${name}`), `${name} is not declared`);
+			const refused = await t.pi.fire("tool_call", { toolName: `${MCP_TOOL_PREFIX}${name}`, input: {} });
+			assert.equal(refused?.block, true);
+			assert.match(refused.reason, /is not a tool of this session while the planner runs the review: record the user's direction with add_hint/);
+		}
+		for (const name of ["dispatch_intents", "resume_intent"]) assert.ok(!t.pi.tools.has(name), `${name} is not a tool of the front session`);
+		assert.equal((await t.pi.fire("tool_call", { toolName: `${MCP_TOOL_PREFIX}run_overview`, input: {} }))?.block, undefined);
 		approvePolicy(t.db(), t.runId(), [
 			{ effect: "allow", action: "net.connect", host: "localhost", ports: "8080" },
 			{ effect: "allow", action: "browser.use" },
 		]);
 		const browser = await t.startTurn();
 		for (const name of BROWSER_CONTROL_TOOLS) assert.ok(browser.opts.selectedTools.includes(name), `${name} selected once the browser is allowed`);
+		// The planner agent is pi-security's to start.
+		const viaSubagent = await t.pi.fire("tool_call", { toolName: "subagent", input: { agent: "security-planner", task: "plan" } });
+		assert.match(viaSubagent.reason, /pi-security starts its planner and workers itself/);
 	} finally {
 		await t.cleanup();
 	}
 });
 
-test("wakes are held while the planner is busy and rendered fresh when it settles", async () => {
+test("what changes during a round is told in the next one, rendered when it starts", async () => {
 	const t = await setup();
 	try {
 		const { ids, rids } = await t.activate();
-		await t.pi.fire("agent_start");
 		await t.complete(rids[0]!);
+		await t.roundStarted();
+		assert.equal(t.pi.delegations.length, 2);
+		// The other worker ends while round 2 is in progress, and the round dispatches more work.
+		await t.complete(rids[1]!);
 		await sleep(60);
-		assert.equal(t.pi.wakes().length, 0, "no wake while busy");
-		// The planner dispatches more work in the same turn; the wake must show it.
+		assert.equal(t.pi.delegations.length, 2, "one round at a time");
 		const more = addIntents(t.db(), t.runId(), [{ title: "Third direction", objective: "o3", done_when: "d", method: "source_review" }]);
-		await t.pi.tools.get("dispatch_intents").execute("call-2", { intent_ids: seqsOf(t.db(), more.ids) });
-		const settle = await t.pi.fire("agent_before_settle", { outcome: "completed", entries: [] });
-		assert.equal(settle.continue, true, "the run continues with the wake instead of settling");
-		const wake = settle.entries[0];
-		assert.equal(wake.customType, "pi-security:wake");
-		assert.match(wake.content, new RegExp(`intent #${seqOf(t.db(), ids[0]!)} "Map the service" -> done`));
-		assert.match(wake.content, new RegExp(`running intent #${seqOf(t.db(), more.ids[0]!)} Third direction`), "state at delivery time");
-		await t.pi.fire("agent_settled");
-		await sleep(60);
-		assert.equal(t.pi.wakes().length, 0, "nothing left to send after the inline wake");
+		await t.planner("dispatch_intents", { intent_ids: seqsOf(t.db(), more.ids) });
+		await t.endRound();
+		const third = await t.roundStarted();
+		assert.equal(t.pi.delegations.length, 3);
+		assert.match(third, new RegExp(`intent #${seqOf(t.db(), ids[1]!)} "Check access control" -> done`));
+		assert.doesNotMatch(third, new RegExp(`intent #${seqOf(t.db(), ids[0]!)} "Map the service" -> done`), "told once, in round 2");
+		assert.match(third, new RegExp(`running intent #${seqOf(t.db(), more.ids[0]!)} Third direction`), "state at the start of the round");
 	} finally {
 		await t.cleanup();
 	}
 });
 
-test("with pausing on model API errors off, a wake pending when the planner run errors is sent after it settles", async () => {
+test("with pausing on model API errors off, a failed round is tried again later and keeps what it was told", async () => {
+	const t = await setup();
+	try {
+		(t.controller as any).config.pauseOnProviderError = false;
+		const { ids, rids } = await t.activate();
+		t.pi.delegationFail = "529 overloaded";
+		await t.complete(rids[0]!);
+		await sleep(80);
+		assert.equal(t.pi.delegations.length, 2);
+		assert.ok(!isPaused(getRun(t.db(), t.runId())));
+		assert.ok(t.notes.some((n) => /a planner round of run #\d+ failed \(the model API failed for the planner: 529 overloaded\); it is tried again in 60 s/.test(n)), t.notes.join("\n"));
+		assert.equal((t.db().prepare("SELECT outcome FROM planner_rounds WHERE run_id = ? AND round = 2").get(t.runId()) as { outcome: string }).outcome, "failed");
+		// The next round (here started by another change) is told what the failed one was told.
+		t.pi.delegationFail = undefined;
+		await t.complete(rids[1]!);
+		const third = await t.roundStarted();
+		for (const id of ids) assert.match(third, new RegExp(`intent #${seqOf(t.db(), id)} "[^"]+" -> done`));
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("with pausing off, rounds that keep failing are not tried forever: the run waits for the user, who is told why", async () => {
 	const t = await setup();
 	try {
 		(t.controller as any).config.pauseOnProviderError = false;
 		const { rids } = await t.activate();
-		await t.pi.fire("agent_start");
+		t.pi.delegationFail = "429 rate_limit_error";
+		const rounds = t.controller.rounds as any;
+		// Three failures in a row; the retries are started here instead of waiting a minute for each.
 		await t.complete(rids[0]!);
-		await t.pi.fire("agent_before_settle", { outcome: "error", entries: [] });
-		await t.pi.fire("agent_settled");
 		await sleep(60);
-		assert.equal(t.pi.wakes().length, 1);
-		assert.equal(t.pi.wakes()[0]!.options.triggerTurn, true);
+		for (let i = 0; i < 2; i++) {
+			rounds.schedule(0);
+			await sleep(40);
+		}
+		assert.equal(t.pi.delegations.length, 4, "the first round and three failed ones");
+		assert.equal(getRun(t.db(), t.runId())!.status, "needs_attention");
+		assert.ok(!isPaused(getRun(t.db(), t.runId())), "the running worker goes on");
+		assert.ok(t.notes.some((n) => /needs your attention: its planner rounds failed several times in a row \(the model API failed for the planner: 429 rate_limit_error\)/.test(n)));
+		const told = t.pi.sent.filter((s) => s.message.customType === "pi-security:attention");
+		assert.equal(told.length, 1);
+		assert.match(told[0]!.message.content, /the planner's rounds failed several times in a row .*no further round is tried.*a direction recorded with add_hint starts the planner again/s);
+		await sleep(60);
+		assert.equal(t.pi.delegations.length, 4, "nothing is tried by itself");
+		// The cause is gone and the user gives a direction: the planner works again and is told what it missed.
+		t.pi.delegationFail = undefined;
+		await t.pi.tools.get("add_hint").execute("h", { text: "Go on with the review" });
+		const round = await t.roundStarted();
+		assert.match(round, /"Map the service" -> done/);
+		assert.match(round, /- The user gave a direction \(hint #1\): Go on with the review/);
 	} finally {
 		await t.cleanup();
 	}
 });
 
-test("no wake is sent after the run has ended", async () => {
+test("no round starts after the run has ended, and the round in progress is stopped", async () => {
 	const t = await setup();
 	try {
 		const { rids } = await t.activate();
 		await t.complete(rids[0]!);
+		await t.roundStarted();
 		await t.command("stop");
 		await sleep(60);
-		assert.equal(t.pi.wakes().length, 0);
+		assert.equal(t.pi.cancelledDelegations.length, 1, "the round in progress was cancelled");
+		assert.equal(t.pi.delegations.length, 2);
+		assert.equal((t.db().prepare("SELECT outcome FROM planner_rounds WHERE run_id = ? AND round = 2").get(t.runId()) as { outcome: string }).outcome, "interrupted");
+		await assert.rejects(t.planner("run_overview"), /no planner round is in progress; this tool was not run/);
 	} finally {
 		await t.cleanup();
 	}
 });
 
-test("a worker notice that starts a turn becomes the wake turn instead of an aborted run", async () => {
+test("when the run ends, the front session is told what the record shows, as it was not told while the planner worked", async () => {
 	const t = await setup();
 	try {
 		const { ids, rids } = await t.activate();
-		await t.complete(rids[0]!);
-		const notice = { role: "custom", customType: "subagent-notify", content: "Background task completed", details: { runs: [{ agent: "security-worker", runId: rids[0] }] } };
-		const { opts, result } = await t.startTurn({ messageType: "custom", message: notice });
-		assert.equal(t.aborted(), 0);
-		assert.equal(result.message.customType, "pi-security:wake");
-		assert.match(result.message.content, new RegExp(`intent #${seqOf(t.db(), ids[0]!)}`));
-		assert.ok(opts.sections.security_review_planner, "section kept on the notice turn");
+		const { reportFinding, upsertComponents } = await import("../src/core/store.ts");
+		const component = upsertComponents(t.db(), t.runId(), "w", t.cwd, [{ ref: "fn", kind: "code.function", locator: "src/orders.js#getOrder" }]).ids.fn!;
+		reportFinding(t.db(), ids[0]!, {
+			title: "Orders are readable by any user",
+			category: "idor",
+			severity: "high",
+			description: "d",
+			impact: "i",
+			evidence: "src/orders.js:12",
+			verification: { status: "confirmed", method: "behavioral_observation", summary: "s" },
+			remediation: "r",
+			affected_component_ids: [component],
+		} as never);
+		for (const rid of rids) await t.complete(rid);
+		await t.roundStarted();
+		const goal = listGoals(t.db(), t.runId())[0]!;
+		const proved = await t.planner("prove_goal", { goal_id: goal.seq, evidence_ids: ["finding #1"], reason: "the finding answers the goal" });
+		assert.equal(proved.open_goals, 0);
+		assert.equal(getRun(t.db(), t.runId())!.status, "completed", "the last goal's proof completes the run at once");
+		assert.equal(t.pi.cancelledDelegations.length, 0, "the round that resolved the last goal ends by itself");
+		await t.endRound();
+		const final = t.pi.sent.filter((s) => s.message.customType === "pi-security:final");
+		assert.equal(final.length, 1);
+		assert.equal(final[0]!.options.triggerTurn, true);
+		assert.match(final[0]!.message.content, /Run #\d+ is completed\. The report was written to\n\.pi-security\/runs\/\d+\/report\.md\./);
+		assert.match(final[0]!.message.content, /What the review record shows:\nGoals:\n  goal #1 \[met\] g \| the finding answers the goal\nFindings \(1, most severe first\):\n  finding #1 high \(confirmed\) Orders are readable by any user\nIntents: 2 done/);
 		await sleep(60);
-		assert.equal(t.pi.wakes().length, 0, "the debounced wake was consumed");
-		// A notice with nothing new is aborted, but the planner prompt state is still applied.
-		const again = await t.startTurn({ messageType: "custom", message: notice });
-		assert.equal(t.aborted(), 1);
-		assert.ok(again.opts.sections.security_review_planner);
+		assert.equal(t.pi.delegations.length, 2, "no round after the run has ended");
 	} finally {
 		await t.cleanup();
 	}
 });
 
-test("attention signals are recorded and reach the planner through the wake", async () => {
+test("a worker notice never starts a turn of the front session", async () => {
+	const t = await setup();
+	try {
+		const { rids } = await t.activate();
+		await t.complete(rids[0]!);
+		const notice = { role: "custom", customType: "subagent-notify", content: "Background task completed", details: { runs: [{ agent: "security-worker", runId: rids[0] }] } };
+		const { opts, result } = await t.startTurn({ messageType: "custom", message: notice });
+		assert.equal(t.aborted(), 1, "the turn the notice started is stopped before any model request");
+		assert.equal(result, undefined);
+		assert.ok(opts.sections.security_review_planner, "the prompt state is still applied, so it never flips between runs");
+		assert.deepEqual(t.pi.sent.filter((s) => s.options?.triggerTurn), []);
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("attention signals are recorded and reach the planner in its next round", async () => {
 	const t = await setup();
 	try {
 		const { ids, rids } = await t.activate();
@@ -329,17 +429,178 @@ test("attention signals are recorded and reach the planner through the wake", as
 				currentPath: "lockout_attempts.txt",
 			},
 		});
-		await sleep(60);
+		const round = await t.roundStarted();
 		const node = getNodeRow(t.db(), ids[1]!)!;
 		assert.equal(node.body.attention.tool_seconds, 627);
-		const wake = t.pi.wakes().at(-1)!.message.content;
-		assert.match(wake, new RegExp(`intent #${seqOf(t.db(), ids[1]!)} "Check access control" is running and needs attention`));
-		assert.match(wake, /NEEDS ATTENTION/);
-		// The control notice itself is hidden from the planner input.
+		assert.match(round, new RegExp(`intent #${seqOf(t.db(), ids[1]!)} "Check access control" is running and needs attention`));
+		assert.match(round, /NEEDS ATTENTION/);
+		// The control notice itself is hidden from the front session's model input.
 		const ctxResult = await t.pi.fire("context_with_system", {
 			messages: [{ role: "custom", customType: "subagent_control_notice", content: "x", details: { event: { type: "needs_attention", runId: rids[1] } } }],
 		});
 		assert.deepEqual(ctxResult.messages, []);
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("goals open and nothing in progress: the round runs again with the rule, then the user is told", async () => {
+	const t = await setup();
+	try {
+		await t.define();
+		await t.endRound(); // the first round dispatched nothing
+		const second = await t.roundStarted();
+		assert.equal(t.pi.delegations.length, 2);
+		assert.match(second, /Run #\d+ has 1 open goal\(s\) and no queued or running intents, and\nthe last round ended without changing that\./);
+		await t.endRound();
+		await t.roundStarted();
+		assert.equal(t.pi.delegations.length, 3);
+		await t.endRound();
+		await sleep(60);
+		assert.equal(t.pi.delegations.length, 3, "after two such rounds no further one starts");
+		assert.equal(getRun(t.db(), t.runId())!.status, "needs_attention");
+		assert.ok(t.notes.some((n) => /needs your attention: no work is in progress and 1 goal\(s\) are open/.test(n)));
+		const told = t.pi.sent.filter((s) => s.message.customType === "pi-security:attention");
+		assert.equal(told.length, 1);
+		assert.equal(told[0]!.options.triggerTurn, true);
+		assert.match(told[0]!.message.content, /record what they want with add_hint/);
+		// The user's direction starts the planner again, and dispatching makes the run active.
+		const hint = await t.pi.tools.get("add_hint").execute("h1", { text: "Look at the token refresh flow" });
+		assert.equal(hint.details.hint_id, 1);
+		const fourth = await t.roundStarted();
+		assert.match(fourth, /- The user gave a direction \(hint #1\): Look at the token refresh flow/);
+		assert.match(fourth, /User directions \(follow them; they outrank your own plan; only the user withdraws them\):\n- hint #1 /);
+		const added = addIntents(t.db(), t.runId(), [{ title: "Token refresh", objective: "o", done_when: "d", method: "source_review" }]);
+		await t.planner("dispatch_intents", { intent_ids: seqsOf(t.db(), added.ids) });
+		assert.equal(getRun(t.db(), t.runId())!.status, "active");
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("the planner's questions do not wait: the user is asked in a dialog, a later round is told, and a goal is abandoned only with consent", async () => {
+	const t = await setup();
+	try {
+		await t.define([
+			{ text: "first goal", success_criteria: "c" },
+			{ text: "second goal", success_criteria: "c" },
+		]);
+		const goals = listGoals(t.db(), t.runId());
+		let asked: { title: string; choices: string[] } | undefined;
+		let answer = "Keep trying";
+		t.ctx.ui.select = async (title: string, choices: string[]) => {
+			asked = { title, choices };
+			return answer;
+		};
+		await assert.rejects(t.planner("abandon_goal", { goal_id: goals[0]!.seq, reason: "no direction left", request_id: 99 }), /request #99 is not a decision request of this run/);
+		const first = await t.planner("request_user_decision", {
+			question: "No reasonable direction remains for goal #1. Abandon it?",
+			options: [{ label: "Abandon goal #1" }, { label: "Keep trying", description: "name a direction" }],
+			goal_ids: [goals[0]!.seq],
+		});
+		assert.equal(first.pending, true);
+		assert.match(first.next, /Do not wait/);
+		await sleep(20);
+		assert.match(asked!.title, new RegExp(`the planner of run #${t.runId()} asks`));
+		assert.deepEqual(asked!.choices, ["Abandon goal #1", "Keep trying", "Other (type an answer)"]);
+		assert.match(t.ctx.dialogs.at(-1)!, /No reasonable direction remains for goal #1\. Abandon it\?/);
+		// The answer does not agree to abandoning.
+		await assert.rejects(t.planner("abandon_goal", { goal_id: goals[0]!.seq, reason: "r", request_id: first.request_id }), /which does not agree to abandoning; follow the answer instead/);
+		answer = "Abandon goal #1";
+		const second = await t.planner("request_user_decision", { question: "Still nothing for goal #1. Abandon it now?", options: [{ label: "Abandon goal #1" }, { label: "Keep trying" }], goal_ids: [goals[0]!.seq] });
+		await sleep(20);
+		// Consent is for the goals the question named.
+		await assert.rejects(t.planner("abandon_goal", { goal_id: goals[1]!.seq, reason: "r", request_id: second.request_id }), /did not ask about goal #2/);
+		const abandoned = await t.planner("abandon_goal", { goal_id: goals[0]!.seq, reason: "the user agreed", request_id: second.request_id });
+		assert.equal(abandoned.open_goals, 1);
+		await t.endRound();
+		const next = await t.roundStarted();
+		assert.match(next, new RegExp(`- The user answered your request #${first.request_id} \\("No reasonable direction remains[^"]*"\\): Keep trying\\.`));
+		assert.match(next, new RegExp(`- The user answered your request #${second.request_id} \\("[^"]*"\\): Abandon goal #1\\.`));
+		assert.doesNotMatch(next, /Requests to the user:/, "nothing is pending any more");
+		// A question the user closes without an answer is not asked for again.
+		t.ctx.ui.select = async () => undefined as never;
+		const third = await t.planner("request_user_decision", { question: "Which reading of the request is meant?", options: [{ label: "A" }, { label: "B" }] });
+		await sleep(20);
+		await t.endRound();
+		assert.match(await t.roundStarted(), new RegExp(`Your request #${third.request_id} \\("Which reading[^"]*"\\) was closed by the user without an answer`));
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("the planner drafts a policy without waiting; the user decides in the dialog and a later round is told", async () => {
+	const t = await setup();
+	try {
+		await t.define();
+		let confirmAnswer = false;
+		t.ctx.ui.confirm = async () => confirmAnswer;
+		t.ctx.ui.input = async () => "not the staging host";
+		await assert.rejects(t.planner("request_policy_approval", { rules: [{ effect: "deny", action: "net.connect", host: "*" }], reason: "block all" }), /the policy is invalid: .* denies every connection/);
+		const draft = await t.planner("request_policy_approval", { rules: [{ effect: "allow", action: "net.connect", host: "staging.example.com", ports: "443" }], reason: "reach the staging API" });
+		assert.equal(draft.pending, true);
+		await sleep(20);
+		assert.match(t.ctx.dialogs.at(-1)!, /rules of engagement for run #\d+ \(version 2\)/);
+		assert.equal(getPolicy(t.db(), t.runId())!.version, 1, "a rejected draft changes nothing");
+		confirmAnswer = true;
+		const again = await t.planner("request_policy_approval", { rules: [{ effect: "allow", action: "net.connect", host: "api.example.com", ports: "443" }], reason: "reach the API" });
+		await sleep(20);
+		assert.equal(getPolicy(t.db(), t.runId())!.version, 2);
+		await t.endRound();
+		const next = await t.roundStarted();
+		assert.match(next, new RegExp(`- The user rejected your policy request #${draft.request_id} with this feedback: not the staging host\\. Nothing changed; do not propose the same rules again\\.`));
+		assert.match(next, new RegExp(`- The user approved your policy request #${again.request_id}: policy v2 is in force\\.`));
+		assert.match(next, /Rules of engagement: policy v2/);
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("hints are the user's and notes the planner's: each is retired only by its owner, and every round reads both", async () => {
+	const t = await setup();
+	try {
+		await t.define();
+		await assert.rejects(t.pi.tools.get("add_hint").execute("h0", { text: "x".repeat(2001) }), /at most 2000 are stored/);
+		await t.pi.tools.get("add_hint").execute("h1", { text: "Leave the billing service out" });
+		const note = await t.planner("add_note", { text: "Skipped the export endpoint: the scope excludes it" });
+		await assert.rejects(t.planner("add_note", { retire_note_ids: [1] }), /#1 is a hint, a direction of the user: only the user withdraws it/);
+		await assert.rejects(t.pi.tools.get("retire_hint").execute("r0", { hint_id: note.note_id, reason: "the user said so" }), /is a note of the planner/);
+		// The front session reads the hints in force, with their numbers, from run_overview.
+		assert.deepEqual(runOverview(t.db(), t.runId()).user_hints, [{ id: 1, text: "Leave the billing service out" }]);
+		await t.endRound();
+		const next = await t.roundStarted();
+		assert.match(next, /Notes:\nUser directions [^\n]*\n- hint #1 \([^)]*\): Leave the billing service out\nNotes of earlier rounds \(this is round 2\), 1 of 12 in use\.[^\n]*\n- note #2 \(round 1\): Skipped the export endpoint/);
+		const retired = await t.pi.tools.get("retire_hint").execute("r1", { hint_id: 1, reason: "billing is in scope after all" });
+		assert.equal(retired.details.retired, 1);
+		const replaced = await t.planner("add_note", { text: "The export endpoint is in scope now", retire_note_ids: [note.note_id] });
+		assert.deepEqual(replaced.retired, [note.note_id]);
+		await t.endRound();
+		const third = await t.roundStarted();
+		assert.match(third, /- The user withdrew the direction hint #1 \("Leave the billing service out"\): billing is in scope after all\./);
+		assert.doesNotMatch(third, /User directions/);
+		assert.match(third, /- note #3 \(round 2\): The export endpoint is in scope now/);
+		assert.doesNotMatch(third, /Skipped the export endpoint/);
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("a round that runs too long is stopped; before that its tools tell the planner, and the next round is told what happened", async () => {
+	const t = await setup();
+	try {
+		await t.define();
+		const rounds = t.controller.rounds as any;
+		assert.doesNotMatch(JSON.stringify(await t.planner("run_overview")), /This round is stopped in under a minute/);
+		// As if the round had run for nine and a half of its ten minutes.
+		rounds.round.startedAt = Date.now() - 9.5 * 60_000;
+		const late = await plannerBridge()!.call("list_facts", {});
+		assert.match(late, /\[pi-security\] This round is stopped in under a minute\. Store now what a later round must know/);
+		// The deadline: pi-security stops the round.
+		rounds.round.cut = true;
+		rounds.round.cancel();
+		await sleep(30);
+		assert.equal((t.db().prepare("SELECT outcome FROM planner_rounds WHERE run_id = ? AND round = 1").get(t.runId()) as { outcome: string }).outcome, "interrupted");
+		assert.match(await t.roundStarted(), /- The previous round was stopped after 10 min\. What it did not record is lost; read the run state and continue\./);
 	} finally {
 		await t.cleanup();
 	}
@@ -366,15 +627,15 @@ test("steer_intent and resume_intent go through pi-subagents RPC and keep the re
 	const t = await setup();
 	try {
 		const { ids, rids } = await t.activate();
-		const steer = t.pi.tools.get("steer_intent");
-		const steered = await steer.execute("s1", { intent_id: seqOf(t.db(), ids[0]), message: "Stop waiting and complete." });
+		// The front session steers on the user's word; the worker is told whose word it is.
+		const steered = await t.pi.tools.get("steer_intent").execute("s1", { intent_id: seqOf(t.db(), ids[0]), message: "Stop waiting and complete." });
 		assert.equal(steered.details.delivery, "delivered");
 		const rpc = t.pi.rpcCalls.find((c) => c.method === "steer")!;
 		assert.equal(rpc.params.id, rids[0]);
-		assert.match(rpc.params.message, /^\[pi-security planner, intent #\d+\] Stop waiting/);
+		assert.match(rpc.params.message, /^\[pi-security planner, intent #\d+\] \(from the user\) Stop waiting/);
 		assert.equal(getNodeRow(t.db(), ids[0]!)!.body.steers.length, 1);
 
-		// A worker that stalled on the model API fails; the wake explains it and resume_intent revives it.
+		// A worker that stalled on the model API fails; the next round explains it and resume_intent revives it.
 		// (With pauseOnProviderError on, the run would pause instead: docs/DESIGN.md §35.)
 		(t.controller as any).config.pauseOnProviderError = false;
 		const sessionFile = join(t.cwd, "worker-session.jsonl");
@@ -394,11 +655,14 @@ test("steer_intent and resume_intent go through pi-subagents RPC and keep the re
 		const failed = getNodeRow(t.db(), ids[1]!)!;
 		assert.equal(failed.state, "failed");
 		assert.equal(failed.body.completion.diagnosis.cause, "provider_stall");
-		assert.match(t.pi.wakes().at(-1)!.message.content, /Failure cause: provider_stall\..*infrastructure failure.*resume_intent/s);
+		assert.match(await t.roundStarted(), /Failure cause: provider_stall\..*infrastructure failure.*resume_intent/s);
 
-		await assert.rejects(t.pi.tools.get("resume_intent").execute("r0", { intent_id: seqOf(t.db(), ids[0]), message: "x" }), /only failed or exhausted/);
-		const resumed = await t.pi.tools.get("resume_intent").execute("r1", { intent_id: seqOf(t.db(), ids[1]), message: "The model API stalled; continue." });
-		assert.equal(resumed.details.state, "running");
+		// The planner's own steer carries no such mark.
+		await t.planner("steer_intent", { intent_id: seqOf(t.db(), ids[0]), message: "Record what you have." });
+		assert.match(t.pi.rpcCalls.filter((c) => c.method === "steer").at(-1)!.params.message, /^\[pi-security planner, intent #\d+\] Record what you have\./);
+		await assert.rejects(t.planner("resume_intent", { intent_id: seqOf(t.db(), ids[0]), message: "continue" }), /only failed or exhausted/);
+		const resumed = await t.planner("resume_intent", { intent_id: seqOf(t.db(), ids[1]), message: "The model API stalled; continue." });
+		assert.equal(resumed.state, "running");
 		const node = getNodeRow(t.db(), ids[1]!)!;
 		assert.equal(node.state, "running");
 		assert.notEqual(node.body.subagent.runId, rids[1]);
@@ -412,7 +676,7 @@ test("steer_intent and resume_intent go through pi-subagents RPC and keep the re
 
 		t.pi.rpcFail.add("resume");
 		await t.complete(rids[0]!, { success: false, state: "failed" });
-		await assert.rejects(t.pi.tools.get("resume_intent").execute("r2", { intent_id: seqOf(t.db(), ids[0]), message: "again" }), /parent_ids \["intent #\d+"\]/);
+		await assert.rejects(t.planner("resume_intent", { intent_id: seqOf(t.db(), ids[0]), message: "again" }), /parent_ids \["intent #\d+"\]/);
 	} finally {
 		await t.cleanup();
 	}
@@ -555,7 +819,7 @@ test("an unavailable sandbox needs the user's explicit yes, and the choice reach
 		confirm(t.db(), t.runId());
 		defineRun(t.db(), t.runId(), { scope: { targets: [{ kind: "repository", locator: t.cwd }], modes: ["source_review"] }, goals: [{ text: "g", success_criteria: "c" }] });
 		const { ids } = addIntents(t.db(), t.runId(), [{ title: "a", objective: "o", done_when: "d", method: "source_review" }]);
-		await t.pi.tools.get("dispatch_intents").execute("c", { intent_ids: seqsOf(t.db(), ids) });
+		await t.dispatch(ids);
 		const spawn = t.pi.rpcCalls.find((c) => c.method === "spawn")!;
 		assert.equal(spawn.params.extensionBindings["pi-security/1"].sandbox, "disabled");
 	} finally {
@@ -583,7 +847,7 @@ test("\"sandbox\": false starts runs without the sandbox and without asking; wor
 		confirm(t.db(), t.runId());
 		defineRun(t.db(), t.runId(), { scope: { targets: [{ kind: "repository", locator: t.cwd }], modes: ["source_review"] }, goals: [{ text: "g", success_criteria: "c" }] });
 		const { ids } = addIntents(t.db(), t.runId(), [{ title: "a", objective: "o", done_when: "d", method: "source_review" }]);
-		await t.pi.tools.get("dispatch_intents").execute("c", { intent_ids: seqsOf(t.db(), ids) });
+		await t.dispatch(ids);
 		const spawn = t.pi.rpcCalls.find((c) => c.method === "spawn")!;
 		assert.equal(spawn.params.extensionBindings["pi-security/1"].sandbox, "disabled");
 	} finally {
@@ -645,7 +909,7 @@ test("planner bash runs in the sandbox during a run; file tools and the judge fo
 		assert.match(blocked.reason, /record file/);
 		assert.equal(listBlocks(t.db(), t.runId()).length, 2, "record-file refusals are not policy refusals");
 		// After the run ends, bash runs as pi's bash again.
-		await (t.controller as any).finishRun("aborted", "test", false);
+		await t.controller.engine.finishRun("aborted", "test", false);
 		assert.equal((t.controller as any).bashMode().kind, "direct");
 	} finally {
 		await t.cleanup();
@@ -679,13 +943,13 @@ test("repeated refusals by a worker flag its intent for the planner", async () =
 		const binding = t.pi.rpcCalls.find((c) => c.method === "spawn")!.params.extensionBindings["pi-security/1"];
 		assert.equal(binding.sandbox, "enforced");
 		for (let i = 0; i < 5; i++) recordBlock(t.db(), { runId: t.runId(), intentId: ids[0], actor: "worker", action: "net.connect", target: `10.0.0.${i}:22`, reason: "default deny" });
-		(t.controller as any).checkRefusals();
+		t.controller.engine.checkRefusals();
 		await sleep(60);
 		const node = getNodeRow(t.db(), ids[0]!)!;
 		assert.equal(node.body.attention.reason, "policy_refusals");
-		const wake = t.pi.wakes().at(-1)!.message.content;
-		assert.match(wake, /NEEDS ATTENTION|needs attention/);
-		assert.match(wake, /Rules of engagement: policy v1/);
+		const round = await t.roundStarted();
+		assert.match(round, /NEEDS ATTENTION|needs attention/);
+		assert.match(round, /Rules of engagement: policy v1/);
 	} finally {
 		await t.cleanup();
 	}
@@ -757,7 +1021,7 @@ test("constraint toggles from the panel create a new version, apply at once, rea
 		);
 		const version = getPolicy(t.db(), t.runId())!.version;
 		assert.equal((await t.sandbox.judge!("127.0.0.1", 9090)).allowed, false);
-		const sentBefore = t.pi.wakes().length;
+		const roundsBefore = t.pi.delegations.length;
 		const result = (t.controller as any).applyConstraintToggles({ rules: { R2: true }, advisories: { "Keep request rates low.": true } });
 		assert.equal(result.version, version + 1);
 		const pv = getPolicy(t.db(), t.runId())!;
@@ -766,13 +1030,12 @@ test("constraint toggles from the panel create a new version, apply at once, rea
 		assert.deepEqual(pv.policy.advisories_off, ["Keep request rates low."]);
 		assert.equal((await t.sandbox.judge!("127.0.0.1", 9090)).allowed, true, "the switched-off deny no longer applies");
 		assert.deepEqual((t.controller as any).applyConstraintToggles({ rules: { R2: true }, advisories: {} }), {}, "no change, no new version");
-		await sleep(80);
-		const wake = t.pi.wakes().at(-1)!;
-		assert.ok(t.pi.wakes().length > sentBefore, "the planner is woken");
-		assert.match(wake.message.content, /The user changed the rules of engagement in the control panel \(now policy v\d+\): switched off: R2 deny  net\.connect localhost:9090; switched off: advisory "Keep request rates low\."/);
-		assert.match(wake.message.content, /switched off by the user, not applied: R2 deny  net\.connect localhost:9090/);
-		assert.doesNotMatch(wake.message.content, /advisory \(not enforced\): Keep request rates low/);
-		assert.match(wake.message.content, /advisory \(not enforced\): Do not lock out accounts/);
+		const round = await t.roundStarted();
+		assert.equal(t.pi.delegations.length, roundsBefore + 1, "a planner round starts for it");
+		assert.match(round, /The user changed the rules of engagement in the control panel \(now policy v\d+\): switched off: R2 deny  net\.connect localhost:9090; switched off: advisory "Keep request rates low\."/);
+		assert.match(round, /switched off by the user, not applied: R2 deny  net\.connect localhost:9090/);
+		assert.doesNotMatch(round, /advisory \(not enforced\): Keep request rates low/);
+		assert.match(round, /advisory \(not enforced\): Do not lock out accounts/);
 		// The worker's view carries the same state.
 		const { getAssignment } = await import("../src/core/overview.ts");
 		const roe = (getAssignment(t.db(), ids[0]!, t.cwd) as any).rules_of_engagement;
@@ -910,7 +1173,7 @@ function workerSession(root: string, rid: string, usage: { input: number; output
 	return file;
 }
 
-test("usage is recorded per run: planner replies add up, a worker session counts once even when read again", async () => {
+test("usage is recorded per run: the front session's replies and the planner's rounds add up apart, a worker session counts once even when read again", async () => {
 	const t = await setup();
 	try {
 		const { rids } = await t.activate();
@@ -920,12 +1183,17 @@ test("usage is recorded per run: planner replies add up, a worker session counts
 		await t.pi.fire("message_end", { message: { role: "user", content: "hi" } }, t.ctx);
 		const file = workerSession(join(t.cwd, "sessions"), rids[0]!, { input: 1000, output: 200, cost: 0.5 });
 		await t.complete(rids[0]!, { results: [{ sessionFile: file }] });
-		(t.controller as any).recordWorkerUsage(findIntentBySubagentRun(t.db(), rids[0]!), file);
+		t.controller.engine.recordWorkerUsage(findIntentBySubagentRun(t.db(), rids[0]!), file);
+		// The worker's end started a planner round; pi-subagents reports what the round used when it ends.
+		await t.roundStarted();
+		await t.endRound({ model: "anthropic/claude-sonnet-5-5", usage: { input: 300, output: 40, cacheRead: 0, cacheWrite: 0, cost: 0.2, turns: 3 } });
 		const u = runUsage(t.db(), t.runId());
 		assert.equal(u.recorded, true);
-		assert.deepEqual([u.planner.turns, u.planner.input, u.planner.cacheRead], [2, 20, 200]);
+		assert.deepEqual([u.front.turns, u.front.input, u.front.cacheRead], [2, 20, 200]);
+		assert.deepEqual([u.planner.turns, u.planner.input, u.planner.cost], [3, 300, 0.2]);
 		assert.deepEqual([u.workers.turns, u.workers.input, u.workerSessions], [2, 2000, 1], "a session read twice is not counted twice");
-		assert.ok(Math.abs(u.total.cost - 1.02) < 1e-9);
+		assert.ok(Math.abs(u.total.cost - 1.22) < 1e-9);
+		assert.equal(runStatus(t.db(), t.runId()).models.planner, "anthropic/claude-sonnet-5-5");
 	} finally {
 		await t.cleanup();
 	}
@@ -1016,7 +1284,7 @@ test("Runs tab: lists runs with status and usage, opens one in the other tabs, d
 			out = text();
 			assert.match(out, new RegExp(`Run #${first} · aborted · stopped by user`));
 			assert.match(out, /Usage {4}in 1\.5k · out 20 · \$2\.50/);
-			assert.match(out, /planner in 1\.5k · out 20 · \$2\.50 · 1 replies/);
+			assert.match(out, /front session in 1\.5k · out 20 · \$2\.50 · 1 replies/);
 			assert.match(out, /took \d+m \d\ds/);
 			panel.handleInput("\r");
 			out = text();
@@ -1084,9 +1352,10 @@ test("stop ends the planner's turn and every running worker at once, and lists i
 		for (const id of ids) assert.equal(getNodeRow(t.db(), id)!.state, "cancelled");
 		assert.equal(getRun(t.db(), t.runId())!.status, "aborted");
 		// A worker that reports after the stop starts nothing.
+		const roundsBefore = t.pi.delegations.length;
 		await t.complete(rids[0]!);
 		await sleep(60);
-		assert.equal(t.pi.wakes().length, 0);
+		assert.equal(t.pi.delegations.length, roundsBefore);
 
 		// An idle session has no turn to abort.
 		t.ctx.idle = true;
@@ -1104,7 +1373,7 @@ test("stopping workers does not wait for one reply before asking the next", asyn
 		const { rids } = await t.activate();
 		const c = t.controller as any;
 		const order: string[] = [];
-		c.subagents.stop = async (rid: string) => {
+		c.engine.subagents.stop = async (rid: string) => {
 			order.push(`ask ${rid}`);
 			await sleep(20);
 			order.push(`done ${rid}`);
@@ -1117,61 +1386,39 @@ test("stopping workers does not wait for one reply before asking the next", asyn
 	}
 });
 
-// docs/DESIGN.md §22: what happened in a real run. Workers finished while the planner was replying, and
-// pi-subagents queued their notices into that run.
-test("a worker notice that joins a planner run is replaced by a fresh wake", async () => {
+// docs/DESIGN.md §22: pi-subagents queues its notices about workers into a turn of the front session that is in progress.
+test("a worker notice that joins a turn of the front session is replaced by one neutral line, and the planner's round is told instead", async () => {
 	const t = await setup();
 	try {
 		const { ids, rids } = await t.activate();
 		const notice = (rid: string) => ({ role: "custom", customType: "subagent-notify", content: "Background task completed", display: true, details: { runs: [{ agent: "security-worker", runId: rid }] }, timestamp: 5 });
 		await t.pi.fire("agent_start", {});
-		// The planner creates an intent without knowing that a worker has just finished.
-		const added = addIntents(t.db(), t.runId(), [{ title: "Planned on old state", objective: "x", done_when: "y", method: "source_review" }]).ids;
 		await t.complete(rids[0]!);
 		const first = await t.pi.fire("message_end", { message: notice(rids[0]!) });
 		assert.equal(first.message.role, "custom");
-		assert.equal(first.message.customType, "pi-security:wake");
+		assert.equal(first.message.customType, "pi-security:notice");
 		assert.equal(first.message.timestamp, 5);
-		assert.match(first.message.content, new RegExp(`intent #${seqOf(t.db(), ids[0]!)}`));
-		assert.match(first.message.content, new RegExp(`Not dispatched yet: intent #${seqOf(t.db(), added[0]!)}\\.`));
-		assert.match(first.message.content, /cancel the others with stop_intent/);
-
-		// A second notice with nothing new still gives the model something to read.
-		const second = await t.pi.fire("message_end", { message: notice(rids[0]!) });
-		assert.equal(second.message.customType, "pi-security:notice");
-		assert.match(second.message.content, /nothing has changed since the last wake/);
-
-		// Nothing is left for the end of the run or for after it.
-		const settle = await t.pi.fire("agent_before_settle", { entries: [], outcome: "completed" });
-		assert.equal(settle, undefined);
+		assert.equal(first.message.display, false);
+		assert.match(first.message.content, /A worker of the security review reported to the planner\. Nothing needs to be done about it here/);
+		assert.doesNotMatch(first.message.content, /Background task completed/);
+		// What the worker did goes to the planner's round, whatever the front session is doing.
+		assert.match(await t.roundStarted(), new RegExp(`intent #${seqOf(t.db(), ids[0]!)} "Map the service" -> done`));
 		await t.pi.fire("agent_settled", {});
-		await sleep(60);
-		assert.equal(t.pi.wakes().length, 0);
+
+		// The notice that started a turn was answered by stopping that turn; it is not replaced a second time.
+		const starting = notice(rids[1]!);
+		await t.startTurn({ messageType: "custom", message: starting });
+		assert.equal(t.aborted(), 1);
+		assert.equal(await t.pi.fire("message_end", { message: starting }), undefined);
 
 		// Other messages are left alone, and so are notices when hiding is switched off.
 		assert.equal(await t.pi.fire("message_end", { message: { role: "custom", customType: "subagent-notify", content: "x", details: { runs: [{ agent: "scout", runId: "other" }] } } }), undefined);
 		assert.equal(await t.pi.fire("message_end", { message: { role: "assistant", content: [] } }), undefined);
+		// A worker stopped at the end of the run reports late: the same neutral line.
+		await t.command("stop");
+		assert.equal((await t.pi.fire("message_end", { message: notice(rids[1]!) })).message.customType, "pi-security:notice");
 		(t.controller as any).config.hideWorkerNotifications = false;
 		assert.equal(await t.pi.fire("message_end", { message: notice(rids[1]!) }), undefined);
-	} finally {
-		await t.cleanup();
-	}
-});
-
-test("the notice that starts a run is answered once, and a notice after the run ended becomes a neutral line", async () => {
-	const t = await setup();
-	try {
-		const { rids } = await t.activate();
-		const notice = { role: "custom", customType: "subagent-notify", content: "Background task completed", details: { runs: [{ agent: "security-worker", runId: rids[0] }] } };
-		await t.complete(rids[0]!);
-		const { result } = await t.startTurn({ messageType: "custom", message: notice });
-		assert.equal(result.message.customType, "pi-security:wake");
-		assert.equal(await t.pi.fire("message_end", { message: notice }), undefined, "before_agent_start already added the wake");
-
-		await t.command("stop");
-		const late = await t.pi.fire("message_end", { message: { ...notice } });
-		assert.equal(late.message.customType, "pi-security:notice");
-		assert.match(late.message.content, /run that has ended/);
 	} finally {
 		await t.cleanup();
 	}
@@ -1215,7 +1462,7 @@ test("a run's language comes from the request; the planner is told it after defi
 		assert.match(active.opts.sections.security_review_planner, /in Japanese, whatever language other text is in/);
 		assert.doesNotMatch(active.opts.sections.security_review_planner, /Korean style: /, "the declared language replaces the detected one");
 		const { ids } = addIntents(t.db(), t.runId(), [{ title: "アクセス制御の確認", objective: "o", done_when: "d", method: "source_review" }]);
-		await t.pi.tools.get("dispatch_intents").execute("c1", { intent_ids: seqsOf(t.db(), ids) });
+		await t.dispatch(ids);
 		const spawn = t.pi.rpcCalls.find((c) => c.method === "spawn")!;
 		assert.match(spawn.params.task, /Output language: Japanese\./);
 		assert.equal(spawn.params.extensionBindings["pi-security/1"].outputLanguage, undefined, "the worker reads the language from the run");
@@ -1251,7 +1498,7 @@ test("browser.use: checked before the dialog, shown with its notes, and gives la
 		confirm(t.db(), t.runId());
 		defineRun(t.db(), t.runId(), { scope: { targets: [{ kind: "repository", locator: t.cwd }], modes: ["behavioral_test"] }, goals: [{ text: "g", success_criteria: "c" }] });
 		const { ids } = addIntents(t.db(), t.runId(), [{ title: "Map the service", objective: "o1", done_when: "map recorded", method: "behavioral_test" }]);
-		await t.pi.tools.get("dispatch_intents").execute("d1", { intent_ids: seqsOf(t.db(), ids) });
+		await t.dispatch(ids);
 		const first = t.pi.rpcCalls.filter((c) => c.method === "spawn");
 		assert.equal(first.length, 1);
 		assert.ok(first.every((c) => c.params.agent === "security-worker" && !c.params.extensionBindings["pi-security/1"].browser), "no browser before browser.use");
@@ -1277,7 +1524,7 @@ test("browser.use: checked before the dialog, shown with its notes, and gives la
 		assert.equal(tests.length, 2);
 
 		const { ids: more } = addIntents(t.db(), t.runId(), [{ title: "Check the SPA", objective: "o3", done_when: "d", method: "behavioral_test" }]);
-		await t.pi.tools.get("dispatch_intents").execute("d2", { intent_ids: seqsOf(t.db(), more) });
+		await t.dispatch(more);
 		const spawn = t.pi.rpcCalls.filter((c) => c.method === "spawn").at(-1)!;
 		assert.equal(spawn.params.agent, "security-worker-browser");
 		assert.deepEqual(spawn.params.extensionBindings["pi-security/1"].browser, { commandTimeoutSeconds: 60, idleTimeoutSeconds: 600 });
@@ -1426,12 +1673,12 @@ test("pause interrupts every worker and holds its intent; nothing runs or wakes 
 	try {
 		const { ids, rids } = await t.activate();
 		const third = addIntents(t.db(), t.runId(), [{ title: "Third", objective: "o3", done_when: "d", method: "source_review" }]).ids[0]!;
-		await t.pi.tools.get("dispatch_intents").execute("c2", { intent_ids: seqsOf(t.db(), [third]) });
+		await t.dispatch([third]);
 		assert.equal(getNodeRow(t.db(), third)!.state, "queued", "no free slot");
 		t.ctx.idle = false;
 		t.pi.rpcCalls.length = 0;
 		await t.command("pause");
-		assert.equal(t.aborted(), 1, "the planner's turn ends");
+		assert.equal(t.aborted(), 1, "the front session's turn ends");
 		assert.deepEqual(t.pi.rpcCalls.filter((c) => c.method === "interrupt").map((c) => c.params.id).sort(), [...rids].sort(), "interrupted, not stopped");
 		assert.equal(t.pi.rpcCalls.filter((c) => c.method === "stop").length, 0);
 		assert.ok(isPaused(getRun(t.db(), t.runId())), "the run is paused");
@@ -1443,14 +1690,15 @@ test("pause interrupts every worker and holds its intent; nothing runs or wakes 
 		assert.match(t.notes.at(-1)!, /run #\d+ paused\. 2 workers stopped, their sessions are kept\. \/security-review resume \[message\] continues it\./);
 		// The interrupted workers report; that is the pause, not a failure, and nothing starts.
 		t.ctx.idle = true;
+		const roundsBefore = t.pi.delegations.length;
 		for (const rid of rids) await t.complete(rid, { success: false, state: "paused" });
 		await sleep(60);
-		assert.equal(t.pi.wakes().length, 0, "no wake while paused");
+		assert.equal(t.pi.delegations.length, roundsBefore, "no planner round while paused");
 		assert.equal(getNodeRow(t.db(), third)!.state, "queued", "the queue does not move while paused");
 		assert.equal(t.pi.rpcCalls.filter((c) => c.method === "spawn").length, 0);
-		// No planner turn: tools are dropped, and a worker notice starts nothing even when notices are shown.
+		// The front session's review tools are dropped, and a worker notice starts nothing even when notices are shown.
 		const { opts } = await t.startTurn();
-		assert.ok(!opts.selectedTools.includes("dispatch_intents"), "the planner is off while paused");
+		assert.ok(!opts.selectedTools.includes("add_hint"), "the review tools are off while paused");
 		(t.controller as any).config.hideWorkerNotifications = false;
 		await t.startTurn({ messageType: "custom", message: { role: "custom", customType: "subagent-notify", content: "paused", details: { runs: [{ agent: "security-worker", runId: rids[0] }] } } });
 		assert.equal(t.aborted(), 2, "the notice's turn is aborted");
@@ -1459,7 +1707,8 @@ test("pause interrupts every worker and holds its intent; nothing runs or wakes 
 		await t.command("pause");
 		assert.match(t.notes.at(-1)!, /already paused/);
 
-		// Resume with a message: the sessions are revived first, then the queue moves.
+		// Resume with a message: the sessions are revived first, then the queue moves. The message is a
+		// direction for the planner, kept as a hint, and the planner's next round is told how the intents continue.
 		t.pi.rpcCalls.length = 0;
 		await t.command("resume Check the invoice download first.");
 		assert.ok(!isPaused(getRun(t.db(), t.runId())));
@@ -1473,14 +1722,15 @@ test("pause interrupts every worker and holds its intent; nothing runs or wakes 
 			assert.equal(n.body.resumes.at(-1).previous_run_id, rids[ids.indexOf(id)]);
 		}
 		assert.equal(getNodeRow(t.db(), third)!.state, "queued", "two slots, two continued workers");
-		const note = t.pi.sent.filter((m) => m.message.customType === "pi-security:resume").at(-1)!;
-		assert.match(note.message.content, /they are not failures/);
-		assert.match(note.message.content, new RegExp(`intent #${seqOf(t.db(), ids[0]!)} "Map the service": continues in its worker's session`));
-		assert.match(note.message.content, /The user's message follows/);
-		assert.equal(note.options.triggerTurn, false, "the user's message starts the turn");
-		assert.equal(t.pi.userMessages.at(-1), "Check the invoice download first.");
+		const round = await t.roundStarted();
+		assert.equal(t.pi.delegations.length, roundsBefore + 1);
+		assert.match(round, /- The run was paused and the user resumed it\. These intents were held, not failed; they continue as they were, do not re-plan, split, or resume them: /);
+		assert.match(round, new RegExp(`intent #${seqOf(t.db(), ids[0]!)} "Map the service" continues in its worker's session`));
+		assert.match(round, /The user gave a direction with it \(hint #1\): Check the invoice download first\./);
+		assert.match(round, /User directions [^\n]*\n- hint #1 \([^)]*\): Check the invoice download first\./);
+		assert.equal(t.pi.userMessages.length, 1, "only the kickoff: the front session gets no turn for it");
 		const { opts: after } = await t.startTurn();
-		assert.ok(after.selectedTools.includes("dispatch_intents"), "the planner works again");
+		assert.ok(after.selectedTools.includes("add_hint"), "the review tools are back");
 	} finally {
 		await t.cleanup();
 	}
@@ -1503,10 +1753,11 @@ function failedSession(cwd: string, name: string, errorMessage: string): string 
 	return file;
 }
 
-test("a model API error in a worker pauses the run: its intent waits in its session, the others are interrupted, and nothing wakes the planner", async () => {
+test("a model API error in a worker pauses the run: its intent waits in its session, the others are interrupted, and no planner round starts", async () => {
 	const t = await setup();
 	try {
 		const { ids, rids } = await t.activate();
+		const roundsBefore = t.pi.delegations.length;
 		t.pi.rpcCalls.length = 0;
 		const file = failedSession(t.cwd, "w1", "429 rate_limit_error: this request would exceed the rate limit");
 		await t.complete(rids[0]!, { success: false, state: "failed", summary: "The model call failed.", results: [{ sessionFile: file, error: "429" }] });
@@ -1518,7 +1769,7 @@ test("a model API error in a worker pauses the run: its intent waits in its sess
 		assert.deepEqual([first.body.hold.mode, first.body.hold.run_id, first.body.hold.failure.cause], ["session", rids[0], "provider_error"]);
 		assert.deepEqual(t.pi.rpcCalls.filter((c) => c.method === "interrupt").map((c) => c.params.id), [rids[1]], "the other worker is interrupted");
 		assert.equal(getNodeRow(t.db(), ids[1]!)!.body.hold.mode, "session");
-		assert.equal(t.pi.wakes().length, 0, "the planner is not woken");
+		assert.equal(t.pi.delegations.length, roundsBefore, "no planner round starts");
 		const events = (t.db().prepare("SELECT actor, summary FROM run_events WHERE run_id = ? AND kind = 'run_status' ORDER BY id DESC LIMIT 1").get(t.runId()) as { actor: string; summary: string });
 		assert.equal(events.actor, "system");
 		assert.match(events.summary, /^run paused: the model API failed for the worker of intent #\d+: 429 rate_limit_error/);
@@ -1526,7 +1777,7 @@ test("a model API error in a worker pauses the run: its intent waits in its sess
 		assert.match(t.notes.at(-1)!, /run #\d+ paused: the model API failed for the worker of intent #\d+: 429 rate_limit_error.*\. 1 worker stopped, its session is kept\. \/security-review resume \[message\] continues it when the cause is gone\./);
 		// The interrupted worker reports; a second worker failing the same way while paused is held the same way.
 		await t.complete(rids[1]!, { success: false, state: "paused" });
-		assert.equal(t.pi.wakes().length, 0);
+		assert.equal(t.pi.delegations.length, roundsBefore);
 		// Nothing resumes by itself.
 		await sleep(80);
 		assert.ok(isPaused(getRun(t.db(), t.runId())));
@@ -1561,58 +1812,49 @@ test("workers that fail on the model API at the same moment are all held in thei
 		assert.equal(getNodeRow(t.db(), ids[0]!)!.body.hold.failure.cause, "provider_error");
 		const paused = t.db().prepare("SELECT COUNT(*) n FROM run_events WHERE run_id = ? AND summary LIKE 'run paused:%'").get(t.runId()) as { n: number };
 		assert.equal(paused.n, 1, "paused once");
-		assert.equal(t.pi.wakes().length, 0);
+		assert.equal(t.pi.delegations.length, 1, "no further planner round");
 	} finally {
 		await t.cleanup();
 	}
 });
 
-test("a model API error in the planner pauses the run once pi has given up; what it had not been told is told after resume", async () => {
+test("a model API error in a planner round pauses the run; what the round was told is told again after resume", async () => {
 	const t = await setup();
 	try {
 		const { ids, rids } = await t.activate();
-		await t.pi.fire("agent_start", {}, t.ctx);
-		// A worker finishes while the planner's request keeps failing.
-		await t.complete(rids[0]!);
-		await t.pi.fire("message_end", { message: { role: "assistant", stopReason: "error", errorMessage: "502 Bad Gateway", content: [] } }, t.ctx);
+		// A worker finishes; the round that is to be told fails on the model API.
+		t.pi.delegationFail = "502 Bad Gateway; model API: transient_other (the provider returned an error)";
 		t.pi.rpcCalls.length = 0;
-		assert.equal(await t.pi.fire("agent_before_settle", { outcome: "error", entries: [] }, t.ctx), undefined, "the failed run is not continued");
-		assert.ok(!isPaused(getRun(t.db(), t.runId())), "not before the run has settled");
-		await t.pi.fire("agent_settled", { aborted: false }, t.ctx);
+		await t.complete(rids[0]!);
+		await sleep(80);
 		assert.ok(isPaused(getRun(t.db(), t.runId())));
-		assert.equal(pauseReason(t.db(), t.runId())!.reason, "the model API failed for the planner: 502 Bad Gateway");
+		assert.equal(pauseReason(t.db(), t.runId())!.reason, "the model API failed for the planner: 502 Bad Gateway; model API: transient_other (the provider returned an error)");
 		assert.deepEqual(t.pi.rpcCalls.filter((c) => c.method === "interrupt").map((c) => c.params.id), [rids[1]], "the running worker stops");
-		assert.equal(t.aborted(), 0, "the planner had already ended");
-		assert.match(t.notes.at(-1)!, /paused: the model API failed for the planner: 502 Bad Gateway\. 1 worker stopped/);
+		assert.equal(t.aborted(), 0, "the front session is left alone");
+		assert.match(t.notes.at(-1)!, /paused: the model API failed for the planner: 502 Bad Gateway.*\. 1 worker stopped/);
+		assert.equal((t.db().prepare("SELECT outcome FROM planner_rounds WHERE run_id = ? AND round = 2").get(t.runId()) as { outcome: string }).outcome, "failed");
 		await sleep(60);
-		assert.equal(t.pi.wakes().length, 0, "nothing is sent while paused");
-		// Resume: the finished worker's result reaches the planner with the turn that follows.
+		assert.equal(t.pi.delegations.length, 2, "no round is tried while paused");
+		// Resume: the finished worker's result reaches the planner with the next round.
+		t.pi.delegationFail = undefined;
 		await t.command("resume");
 		assert.ok(!isPaused(getRun(t.db(), t.runId())));
-		const settle = (await t.pi.fire("agent_before_settle", { outcome: "completed", entries: [] }, t.ctx)) as { entries: Array<{ content: string }>; continue: boolean };
-		assert.equal(settle.continue, true);
-		assert.match(settle.entries.at(-1)!.content, new RegExp(`intent #${seqOf(t.db(), ids[0]!)} "Map the service" -> done`));
+		const round = await t.roundStarted();
+		assert.match(round, new RegExp(`intent #${seqOf(t.db(), ids[0]!)} "Map the service" -> done`));
+		assert.match(round, /- The run was paused and the user resumed it\./);
 	} finally {
 		await t.cleanup();
 	}
 });
 
-test("a planner reply that failed and was retried with success does not pause the run; nor does an error with pausing off", async () => {
+test("a failed reply of the front session does not pause the run", async () => {
 	const t = await setup();
 	try {
 		await t.activate();
 		await t.pi.fire("agent_start", {}, t.ctx);
 		await t.pi.fire("message_end", { message: { role: "assistant", stopReason: "error", errorMessage: "429", content: [] } }, t.ctx);
-		await t.pi.fire("message_end", { message: { role: "assistant", stopReason: "stop", content: [] } }, t.ctx);
-		await t.pi.fire("agent_before_settle", { outcome: "completed", entries: [] }, t.ctx);
 		await t.pi.fire("agent_settled", { aborted: false }, t.ctx);
-		assert.ok(!isPaused(getRun(t.db(), t.runId())), "the retry succeeded");
-		(t.controller as any).config.pauseOnProviderError = false;
-		await t.pi.fire("agent_start", {}, t.ctx);
-		await t.pi.fire("message_end", { message: { role: "assistant", stopReason: "error", errorMessage: "429", content: [] } }, t.ctx);
-		await t.pi.fire("agent_before_settle", { outcome: "error", entries: [] }, t.ctx);
-		await t.pi.fire("agent_settled", { aborted: false }, t.ctx);
-		assert.ok(!isPaused(getRun(t.db(), t.runId())), "off");
+		assert.ok(!isPaused(getRun(t.db(), t.runId())), "the planner and the workers do not depend on this session's turn");
 	} finally {
 		await t.cleanup();
 	}
@@ -1635,27 +1877,28 @@ test("a worker that cannot be interrupted is stopped, and a new worker takes its
 		assert.equal(spawned.length, 2);
 		assert.match(spawned[0]!.params.task, /its worker was stopped when the user paused the run\.\nWhat it recorded is in already_recorded/);
 		assert.match(getNodeRow(t.db(), ids[0]!)!.body.resumes.at(-1).message, /started again after a pause/);
-		const note = t.pi.sent.filter((m) => m.message.customType === "pi-security:resume").at(-1)!;
-		assert.match(note.message.content, /started again with a new worker, which reads what was already recorded/);
-		assert.equal(note.options.triggerTurn, true, "without a message the note starts the turn");
+		assert.match(await t.roundStarted(), /was started again with a new worker, which reads what was already recorded/);
+		assert.deepEqual(t.pi.sent.filter((m) => m.options?.triggerTurn), [], "the front session gets no turn for a resume");
 	} finally {
 		await t.cleanup();
 	}
 });
 
-test("workers stopped from outside pause the run once the planner is not in a turn, and resume continues them", async () => {
+test("workers stopped from outside pause the run once no planner round is in progress, and resume continues them", async () => {
 	const t = await setup();
 	try {
 		const { ids, rids } = await t.activate();
-		// pi-subagents' "stop all" while the planner is replying; the planner is then stopped with Esc.
-		await t.pi.fire("agent_start", {}, t.ctx);
+		// pi-subagents' "stop all" while a planner round is in progress.
+		t.controller.rounds.trigger({ force: true });
+		await t.roundStarted();
 		for (const rid of rids) await t.complete(rid, { success: false, state: "stopped", stopped: true });
 		await sleep(60);
 		for (const id of ids) assert.deepEqual([getNodeRow(t.db(), id)!.state, getNodeRow(t.db(), id)!.body.hold.mode], ["queued", "restart"], "held, not failed");
-		assert.equal(t.pi.wakes().length, 0, "the planner is not woken for a stop");
-		assert.ok(!isPaused(getRun(t.db(), t.runId())), "not while the planner is in a turn");
-		await t.pi.fire("agent_settled", { aborted: true }, t.ctx);
-		assert.ok(isPaused(getRun(t.db(), t.runId())), "paused once it settles");
+		assert.ok(!isPaused(getRun(t.db(), t.runId())), "not while a round is in progress");
+		await t.endRound();
+		assert.ok(isPaused(getRun(t.db(), t.runId())), "paused once the round has ended");
+		await sleep(60);
+		assert.equal(t.pi.delegations.length, 2, "no round is started for a stop");
 		assert.match(t.notes.at(-1)!, /paused: its workers were stopped/);
 		t.pi.rpcCalls.length = 0;
 		await t.command("resume");
@@ -1679,19 +1922,21 @@ test("pause also stops a worker that already reported its outcome; its intent en
 		await t.complete(rids[1]!, { success: false, state: "paused" });
 		assert.equal(getNodeRow(db, ids[1]!)!.state, "done", "ends with the outcome it reported");
 		await sleep(60);
-		assert.equal(t.pi.wakes().length, 0);
+		assert.equal(t.pi.delegations.length, 1, "no planner round while paused");
 	} finally {
 		await t.cleanup();
 	}
 });
 
-test("a stop the planner asked for (stop_intent) still cancels; a worker that finished its intent still completes", async () => {
+test("a stop the user or the planner asked for (stop_intent) still cancels; a worker that finished its intent still completes", async () => {
 	const t = await setup();
 	try {
 		const { ids, rids } = await t.activate();
 		await t.pi.tools.get("stop_intent").execute("s", { intent_id: seqOf(t.db(), ids[0]), reason: "not needed" });
 		await t.complete(rids[0]!, { success: false, state: "stopped", stopped: true });
 		assert.equal(getNodeRow(t.db(), ids[0]!)!.state, "cancelled");
+		// The planner is told that it was the user who stopped it.
+		assert.match(await t.roundStarted(), new RegExp(`- The user stopped intent #${seqOf(t.db(), ids[0]!)}: not needed\\. Do not dispatch the same work again unless the user asks\\.`));
 		assert.ok(!isPaused(getRun(t.db(), t.runId())));
 		await t.complete(rids[1]!);
 		assert.equal(getNodeRow(t.db(), ids[1]!)!.state, "done");
@@ -1707,7 +1952,7 @@ test("resume continues a run whose workers were stopped before pause existed", a
 		// How such a run was left: its intents failed with the stop, and the planner did not follow them up.
 		finalizeIntent(t.db(), ids[0]!, "failed", { completion: { success: false, state: "stopped", summary: "stopped" } }, "system", "stopped");
 		finalizeIntent(t.db(), ids[1]!, "failed", { completion: { success: false, state: "failed", summary: "the model API errored" } }, "system", "failed");
-		(t.controller as any).runToIntent.clear();
+		t.controller.engine.runToIntent.clear();
 		assert.ok(!isPaused(getRun(t.db(), t.runId())));
 		t.pi.rpcCalls.length = 0;
 		await t.command("resume");
@@ -1717,7 +1962,7 @@ test("resume continues a run whose workers were stopped before pause existed", a
 		assert.equal(getNodeRow(t.db(), ids[0]!)!.state, "running");
 		assert.equal(getNodeRow(t.db(), ids[1]!)!.state, "failed", "a real failure is left to the planner");
 		assert.equal(getNodeRow(t.db(), ids[0]!)!.body.resumes.at(-1).previous_run_id, rids[0]);
-		assert.ok(t.pi.sent.some((m) => m.message.customType === "pi-security:resume"));
+		assert.match(await t.roundStarted(), /- The run was taken up again in another pi session\./);
 	} finally {
 		await t.cleanup();
 	}
@@ -1773,7 +2018,7 @@ test("continue reopens the ended run with the user's instruction; stop before th
 		const { ids, rids } = await t.activate();
 		for (const rid of rids) await t.complete(rid);
 		for (const g of listGoals(t.db(), t.runId())) abandonGoal(t.db(), t.runId(), g.id, "test");
-		await (t.controller as any).finishRun("completed", "all goals resolved", false);
+		await t.controller.engine.finishRun("completed", "all goals resolved", false);
 		const run = getRun(t.db(), t.runId())!;
 		const reportFile = join(t.cwd, run.report_path!);
 		const report = readFileSync(reportFile, "utf8");
@@ -1785,19 +2030,20 @@ test("continue reopens the ended run with the user's instruction; stop before th
 		assert.equal(getRun(t.db(), run.id)!.status, "scoping");
 		// Every earlier goal is resolved, and the run does not end again before the user confirmed what it adds.
 		const notes = t.notes.length;
-		await (t.controller as any).checkCompletion();
+		await t.controller.engine.checkCompletion();
 		await t.pi.fire("tool_execution_end", { toolName: `${MCP_TOOL_PREFIX}run_overview`, isError: false });
 		await sleep(20);
 		assert.equal(getRun(t.db(), run.id)!.status, "scoping", "not completed again");
 		assert.equal(t.notes.length, notes);
-		assert.match(t.notes.at(-1)!, /run #\d+ \(completed\) continued in this session\. The planner drafts what your message adds and asks you to confirm it; \/security-review stop before then leaves the run as it was\./);
+		assert.match(t.notes.at(-1)!, /run #\d+ \(completed\) continued in this session\. What your message adds is drafted and shown to you for confirmation; \/security-review stop before then leaves the run as it was\./);
 		const note = t.pi.sent.slice(sent).find((s) => s.message.customType === "pi-security:continue")!;
 		assert.equal(note.options.triggerTurn, false, "the user's message starts the turn");
 		assert.match(note.message.content, /Run #\d+ was completed and the user continued it\.[\s\S]*Continued by the user \(1x; last from completed\)[\s\S]*The user's message follows/);
 		assert.equal(t.pi.userMessages.at(-1), "Also check the admin API, using finding #3 of run #9");
 		const { opts } = await t.startTurn();
 		assert.match(opts.sections.security_review_planner!, /## Continuing an ended run \(current phase\)/);
-		assert.ok(SCOPING_TOOLS.every((n) => opts.selectedTools.includes(n)) && !opts.selectedTools.includes("dispatch_intents"), "nothing runs before the user confirms");
+		assert.ok(SCOPING_TOOLS.every((n) => opts.selectedTools.includes(n)) && !opts.selectedTools.includes("add_hint"), "the tools of scoping");
+		assert.equal(t.pi.delegations.length, 1, "no planner round before the user confirms");
 		// A second run cannot start, and resume is for live runs.
 		await t.command("Another review");
 		assert.match(t.notes.at(-1)!, /still scoping/);
@@ -1806,19 +2052,19 @@ test("continue reopens the ended run with the user's instruction; stop before th
 		assert.deepEqual([back.status, back.ended_at, back.report_path], ["completed", run.ended_at, run.report_path]);
 		assert.equal(readFileSync(reportFile, "utf8"), report, "the report is unchanged");
 		assert.match(t.notes.at(-1)!, /run #\d+ is completed again, as it was before \/security-review continue\. Its report is unchanged\./);
-		assert.ok(!(await t.startTurn()).opts.selectedTools.some((n) => n.startsWith(MCP_TOOL_PREFIX)), "planner mode ends");
+		assert.ok(!(await t.startTurn()).opts.selectedTools.some((n) => n.startsWith(MCP_TOOL_PREFIX)), "the review tools are gone");
 		assert.equal(getNodeRow(t.db(), ids[0]!)!.state, "done");
 	} finally {
 		await t.cleanup();
 	}
 });
 
-test("a continued run adds the confirmed goals, starts its execution phase, and ends with a report that tells about it", async () => {
+test("a continued run adds the confirmed goals, starts the planner's rounds again, and ends with a report that tells about it", async () => {
 	const t = await setup();
 	try {
 		const { rids } = await t.activate();
 		for (const rid of rids) await t.complete(rid);
-		await (t.controller as any).finishRun("completed", "all goals resolved", false);
+		await t.controller.engine.finishRun("completed", "all goals resolved", false);
 		const runId = t.runId();
 		await t.command("continue Also check the admin API");
 		await t.startTurn();
@@ -1827,12 +2073,12 @@ test("a continued run adds the confirmed goals, starts its execution phase, and 
 		defineRun(t.db(), runId, { goals: [{ text: "Admin API authorization", success_criteria: "each admin endpoint reviewed" }] });
 		await t.pi.fire("tool_execution_end", { toolName: `${MCP_TOOL_PREFIX}define_run`, isError: false });
 		await t.pi.fire("agent_settled");
-		const phase = t.pi.sent.filter((s) => s.message.customType === "pi-security:phase");
-		assert.equal(phase.length, 1, "the execution phase starts although earlier intents are done");
-		assert.match(phase[0]!.message.content, /Run #\d+ is active again/);
-		const next = await t.startTurn({ messageType: "custom", message: phase[0]!.message });
-		assert.match(next.opts.sections.security_review_planner!, /## Execution \(current phase\)/);
-		await (t.controller as any).finishRun("completed", "all goals resolved", false);
+		const round = await t.roundStarted();
+		assert.match(round, /\nThe run is active again: what the user confirmed is recorded\. Create intents for the new goals, dispatch them, and end the round\./);
+		assert.match(round, /Admin API authorization/);
+		const next = await t.startTurn();
+		assert.match(next.opts.sections.security_review_planner!, /## While the review runs \(current phase\)/);
+		await t.controller.engine.finishRun("completed", "all goals resolved", false);
 		const report = readFileSync(join(t.cwd, getRun(t.db(), runId)!.report_path!), "utf8");
 		assert.match(report, /### Continuations[\s\S]*\| completed \([^)]+\) \| Also check the admin API \| Goal #\d+ \|/);
 	} finally {
@@ -1845,7 +2091,7 @@ test("continue is for ended runs: it names the live run, reopens the run chosen 
 	try {
 		await t.activate();
 		const first = t.runId();
-		await (t.controller as any).finishRun("completed", "all goals resolved", false);
+		await t.controller.engine.finishRun("completed", "all goals resolved", false);
 		await t.command("Second review");
 		const second = t.runId();
 		await t.command("continue more");
@@ -1875,9 +2121,10 @@ test("continue is for ended runs: it names the live run, reopens the run chosen 
 		assert.equal(getRun(t.db(), third.id)!.pi_session_id, (t.controller as any).sessionId, "this session takes it over");
 		const note = t.pi.sent.slice(sent).find((s) => s.message.customType === "pi-security:continue")!;
 		assert.equal(note.options.triggerTurn, true);
-		assert.match(note.message.content, /Run #\d+ was aborted and the user continued it\.[\s\S]*continue toward the open goals/);
+		assert.match(note.message.content, /Run #\d+ was aborted and the user continued it\.[\s\S]*the planner continues toward the open goals\. Tell the user so in one sentence\./);
+		assert.match(await t.roundStarted(), /- The user continued this run after it was stopped\. Intents the stop cancelled are not restarted: dispatch again what is still needed\./);
 		const { opts } = await t.startTurn();
-		assert.ok(opts.selectedTools.includes("dispatch_intents"));
+		assert.ok(opts.selectedTools.includes("add_hint"));
 	} finally {
 		await t.cleanup();
 	}
@@ -1931,7 +2178,7 @@ test("ida.use: checked and tested before the dialog, shown with what it means, a
 		assert.match(on.opts.sections.security_review_planner!, /Workers can analyze compiled binaries with IDA Pro/);
 
 		const { ids } = addIntents(t.db(), t.runId(), [{ title: "Decompile the license check", objective: "o", done_when: "d", method: "source_review" }]);
-		await t.pi.tools.get("dispatch_intents").execute("d1", { intent_ids: seqsOf(t.db(), ids) });
+		await t.dispatch(ids);
 		const spawn = t.pi.rpcCalls.filter((c) => c.method === "spawn").at(-1)!;
 		assert.equal(spawn.params.agent, "security-worker-ida");
 		assert.deepEqual(spawn.params.extensionBindings["pi-security/1"].ida, { server: IDA_READY.server, uv: IDA_READY.uv, root: join(t.cwd, ".pi-security", "ida"), executeTimeoutSeconds: 120 });
@@ -1948,7 +2195,7 @@ test("ida.use: checked and tested before the dialog, shown with what it means, a
 		// With the browser allowed too, the worker gets both.
 		await tool.execute("i5", { rules: [...rules, { effect: "allow", action: "browser.use" }], reason: "and a browser" }, undefined, undefined, t.ctx);
 		const { ids: more } = addIntents(t.db(), t.runId(), [{ title: "Both", objective: "o", done_when: "d", method: "source_review" }]);
-		await t.pi.tools.get("dispatch_intents").execute("d2", { intent_ids: seqsOf(t.db(), more) });
+		await t.dispatch(more);
 		const both = t.pi.rpcCalls.filter((c) => c.method === "spawn").at(-1)!;
 		assert.equal(both.params.agent, "security-worker-browser-ida");
 		assert.ok(both.params.extensionBindings["pi-security/1"].browser && both.params.extensionBindings["pi-security/1"].ida);
@@ -2065,7 +2312,7 @@ test("IDA is reaped after workers were stopped from outside, and what an earlier
 	try {
 		const { rids } = await t.activate();
 		const scheduled: Array<[number, string]> = [];
-		(t.controller as any).scheduleIdaReap = (ms: number, reason: string) => scheduled.push([ms, reason]);
+		t.controller.engine.scheduleIdaReap = (ms: number, reason: string) => scheduled.push([ms, reason]);
 		// pi-subagents' stop from outside: the intents are held, and IDA is reaped once no worker runs.
 		t.pi.events.emit("subagent:async-complete", { id: rids[0], success: false, state: "stopped", stopped: true });
 		await sleep(30);
@@ -2109,7 +2356,7 @@ test("IDA left running after the last worker is ended and recorded; a process th
 		pids.push(ida.pid!);
 		writeFileSync(join(instances, `${ida.pid}-a.json`), JSON.stringify({ pid: ida.pid, idb_path: join(root, "store", "x", "x.i64") }));
 		await sleep(200);
-		await (t.controller as any).reapIda(t.runId(), "after the last worker ended");
+		await t.controller.engine.reapIda(t.runId(), "after the last worker ended");
 		const alive = (pid: number) => {
 			try {
 				process.kill(pid, 0);

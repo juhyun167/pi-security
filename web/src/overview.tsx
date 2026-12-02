@@ -373,9 +373,9 @@ function useGrowth(value: number): { delta: number; key: number } {
 	return shown;
 }
 
-/** The planner, then running workers (their counts move), then the rest most expensive first. */
+/** The planner and the front session, then running workers (their counts move), then the rest most expensive first. */
 function order(shares: Overview["usage"]["shares"]) {
-	const rank = (s: Overview["usage"]["shares"][number]) => (s.actor === "planner" ? 0 : s.live ? 1 : 2);
+	const rank = (s: Overview["usage"]["shares"][number]) => (s.actor === "planner" ? 0 : s.actor === "front" ? 1 : s.live ? 2 : 3);
 	return [...shares].sort((a, b) => rank(a) - rank(b) || b.cost - a.cost);
 }
 
@@ -464,9 +464,11 @@ function UsageCard({ o, now }: { o: Overview; now: number }) {
 								)}
 							</div>
 							<Split
-								label={`Planner ${dollars(u.planner.cost)}, workers ${dollars(u.workers.cost)}`}
+								label={`Planner ${dollars(u.planner.cost)}, ${u.front?.turns ? `front session ${dollars(u.front.cost)}, ` : ""}workers ${dollars(u.workers.cost)}`}
 								parts={[
 									{ n: u.planner.cost, name: "Planner", value: dollars(u.planner.cost), tone: "a" },
+									// The user's pi session; runs from before planner rounds have none.
+									...(u.front?.turns ? [{ n: u.front.cost, name: "Front session", value: dollars(u.front.cost), tone: "c" as const }] : []),
 									{ n: u.workers.cost, name: "Workers", value: dollars(u.workers.cost), tone: "b" },
 								]}
 							/>
@@ -527,17 +529,18 @@ function UsageCard({ o, now }: { o: Overview; now: number }) {
 								<span>Tokens</span>
 								<span>Cost</span>
 							</div>
-							<ul class="use__rows" tabIndex={0} aria-label="Usage by planner and worker">
+							<ul class="use__rows" tabIndex={0} aria-label="Usage by planner, front session, and worker">
 								{order(u.shares).map((s) => {
 									const i = s.intent_id === null ? undefined : byId.get(s.intent_id);
-									const time = s.actor === "planner" ? runTime(o.run, now) : i?.started_at ? duration(i.started_at, i.ended_at, now) : "";
+									const session = s.actor !== "worker";
+									const time = session ? runTime(o.run, now) : i?.started_at ? duration(i.started_at, i.ended_at, now) : "";
 									const t = s.input + s.output + s.cacheRead + s.cacheWrite;
 									return (
-										<li key={s.intent_id ?? "planner"} class={`use__cols use__row${s.actor === "planner" ? " use__row--planner" : ""}${s.live ? " use__row--live" : ""}`}>
+										<li key={s.intent_id ?? s.actor} class={`use__cols use__row${session ? " use__row--planner" : ""}${s.live ? " use__row--live" : ""}`}>
 											<span class="use__who">
 												{s.live && <Spinner title="Running: counted after each reply" />}
-												<b>{s.actor === "planner" ? "Planner" : `Worker #${s.intent_id}`}</b>
-												<span>{s.actor === "planner" ? plural(s.turns, "reply", "replies") : (s.title ?? "")}</span>
+												<b>{s.actor === "planner" ? "Planner" : s.actor === "front" ? "Front session" : `Worker #${s.intent_id}`}</b>
+												<span>{session ? plural(s.turns, "reply", "replies") : (s.title ?? "")}</span>
 											</span>
 											<span class="use__bar" aria-hidden="true">
 												<i style={{ width: `${Math.max(s.cost ? 2 : 0, (s.cost / max) * 100)}%` }} />

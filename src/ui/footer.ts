@@ -11,7 +11,8 @@ interface ThemeLike {
 	bold(text: string): string;
 }
 
-export function footerText(db: Db, runId: number, opts: { phase: Phase; maxWorkers: number; shortcut: string; theme?: ThemeLike; continueHint?: boolean }): string {
+/** opts.round: the planner round in progress, with phase "planner". */
+export function footerText(db: Db, runId: number, opts: { phase: Phase; maxWorkers: number; shortcut: string; theme?: ThemeLike; continueHint?: boolean; round?: number }): string {
 	const run = getRun(db, runId) as RunRow | undefined;
 	if (!run) return "";
 	const t = opts.theme;
@@ -58,7 +59,7 @@ export function footerText(db: Db, runId: number, opts: { phase: Phase; maxWorke
 	let phase: string;
 	if (opts.phase === "awaiting_user") phase = color("warning", "awaiting your answer");
 	else if (run.status === "needs_attention") phase = color("error", `needs attention · no work in progress, ${goals.length - resolved} goal(s) open`);
-	else if (opts.phase === "planner") phase = "planner thinking";
+	else if (opts.phase === "planner") phase = opts.round ? `planner round ${opts.round}` : "planner thinking";
 	else if (run.status === "scoping") phase = "scoping";
 	else if (counts.running || counts.queued) phase = "waiting for workers";
 	else phase = "idle";

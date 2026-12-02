@@ -294,7 +294,7 @@ export const PLANNER_TOOLS: ToolDef[] = [
 		name: "run_overview",
 		readOnly: true,
 		description:
-			"Current state of the live review run: status, confirmed scope, goals with state, plan steps, intents grouped by state (open, queued, running, recently finished with outcome), the 20 most recent facts, finding counts by severity, component counts, related prior runs, and the rules of engagement (approved policy rules and advisories, sandbox state, recently refused accesses). Call this at the start of scoping and whenever the wake message is not enough.",
+			"Current state of the live review run: status, confirmed scope, goals with state, plan steps, intents grouped by state (open, queued, running, recently finished with outcome), the 20 most recent facts, finding counts by severity, component counts, related prior runs, and the rules of engagement (approved policy rules and advisories, sandbox state, recently refused accesses). Call this at the start of scoping and whenever what you were told about the run is not enough.",
 		input: {},
 		handler: (ctx) => runOverview(ctx.db, liveRunId(ctx), runDirOf(ctx, liveRunId(ctx))),
 	},
@@ -320,7 +320,7 @@ export const PLANNER_TOOLS: ToolDef[] = [
 	{
 		name: "update_plan",
 		description:
-			"Replace the plan's step list. Each step has text and status (pending, in_progress, done, dropped) and may list the intent ids that carry it out. Use it to keep dependent work in order across wakes.",
+			"Replace the plan's step list. Each step has text and status (pending, in_progress, done, dropped) and may list the intent ids that carry it out. Use it to keep dependent work in order across rounds.",
 		input: { steps: z.array(planStepSchema) },
 		handler: (ctx, a) => {
 			updatePlan(ctx.db, liveRunId(ctx), planSteps(ctx, a.steps));
@@ -397,7 +397,7 @@ export const PLANNER_TOOLS: ToolDef[] = [
 	{
 		name: "abandon_goal",
 		description:
-			"Mark an open goal as abandoned with a reason. Use only after the user has agreed through ask_user_question. When the last open goal is resolved, the run completes.",
+			"Mark an open goal as abandoned with a reason. The planner calls it with request_id, the number of a request_user_decision request about this goal that the user answered in favor of abandoning it. When the last open goal is resolved, the run completes.",
 		input: { goal_id: num(), reason: z.string() },
 		handler: (ctx, a) => withCompletionNote(abandonGoal(ctx.db, liveRunId(ctx), one(ctx, a.goal_id, "goal", "goal_id"), a.reason)),
 	},

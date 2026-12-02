@@ -1,0 +1,163 @@
+{
+ "elapsedSec": 170,
+ "stats": {
+  "wakes": 2,
+  "stalls": 0,
+  "finals": 1,
+  "asks": 1,
+  "toolCalls": {
+   "bash": 1,
+   "mcp__pi_security__list_runs": 1,
+   "ask_user_question": 1,
+   "request_policy_approval": 1,
+   "mcp__pi_security__define_run": 1,
+   "mcp__pi_security__add_intents": 1,
+   "dispatch_intents": 1,
+   "mcp__pi_security__prove_goal": 2
+  },
+  "notifies": [
+   "pi-security web UI started: http://127.0.0.1:47568/#c=VDVTaQZURYLr_ukF7zTStA\nThe link works once, within 2 minutes. /security-review web gives a new one.",
+   "1 background subagent run is still active · /subagents-stop",
+   "pi-security: run #1 completed. Report: .pi-security/runs/1/report.md"
+  ],
+  "errors": [],
+  "runs": [
+   {
+    "run": 1,
+    "ended": "completed",
+    "toolErrors": 0,
+    "toolNotFound": 0
+   }
+  ]
+ },
+ "run": {
+  "id": 1,
+  "status": "completed",
+  "end_reason": "all goals resolved",
+  "confirmed": 1,
+  "report_path": ".pi-security/runs/1/report.md"
+ },
+ "goals": [
+  {
+   "id": 1,
+   "state": "met",
+   "title": "인증 메커니즘(로그인, 토큰/세션, 비밀번호 저장, 비밀값 관리)의 약점 여부를 판단합니다."
+  },
+  {
+   "id": 2,
+   "state": "met",
+   "title": "주문 관련 모든 엔드포인트에서 인가와 소유권 검사(IDOR, 역할 검사)가 적용되는지 판단합니다."
+  }
+ ],
+ "intents": [
+  {
+   "id": 3,
+   "state": "done",
+   "title": "인증 메커니즘 소스 검토",
+   "outcome": "done",
+   "worker": "e6f374a5-96d6-4265-ac48-1530e83fb428",
+   "resumes": null,
+   "cause": null
+  },
+  {
+   "id": 4,
+   "state": "done",
+   "title": "주문 엔드포인트 인가 및 소유권 검토",
+   "outcome": "done",
+   "worker": "16bbb1c4-4b7a-4b61-bed2-859eb4ac769c",
+   "resumes": null,
+   "cause": null
+  }
+ ],
+ "findings": [
+  {
+   "id": 12,
+   "severity": "high",
+   "verification_status": "confirmed",
+   "title": "GET /orders/:id에서 주문 소유권 검사 누락 (IDOR)"
+  },
+  {
+   "id": 13,
+   "severity": "critical",
+   "verification_status": "confirmed",
+   "title": "세션 토큰이 서명 없이 Base64 인코딩된 사용자 ID와 시각이라 위조할 수 있습니다"
+  },
+  {
+   "id": 14,
+   "severity": "high",
+   "verification_status": "confirmed",
+   "title": "비밀번호를 솔트 없이 SHA-256으로 저장하고 검증합니다"
+  },
+  {
+   "id": 15,
+   "severity": "medium",
+   "verification_status": "likely",
+   "title": "로그인 엔드포인트에 시도 횟수 제한과 지연이 없습니다"
+  }
+ ],
+ "facts": 7,
+ "components": [],
+ "events": 31,
+ "tokens": {
+  "planner": {
+   "requests": 15,
+   "firstPrompt": 12327,
+   "prompt": 290080,
+   "output": 4416,
+   "cost": 0.146879,
+   "cacheRead": 259360,
+   "cacheWrite": 30686,
+   "cacheWriteShare": 0.106,
+   "rewrites": 0,
+   "rewritesAfterWake": 0,
+   "rewrittenTokens": 0,
+   "expired": 0,
+   "expiredTokens": 0
+  },
+  "workers": {
+   "requests": 21,
+   "firstPrompt": [
+    12468,
+    12456
+   ],
+   "prompt": 527411,
+   "output": 22986,
+   "cost": 0.02430927
+  }
+ },
+ "policies": [
+  {
+   "run_id": 1,
+   "version": 1,
+   "policy": {
+    "rules": [],
+    "advisories": [
+     "소스 파일을 수정하지 않습니다.",
+     "intent는 총 3개를 넘기지 않습니다."
+    ],
+    "advisories_off": []
+   },
+   "reason": "소스 코드 전용 검토이므로 네트워크 접근을 허용하지 않습니다."
+  }
+ ],
+ "enforcement": [
+  {
+   "run_id": 1,
+   "sandbox": "enforced",
+   "reason": null,
+   "decided_at": "2026-12-02T14:12:44.578Z",
+   "upstream": null
+  }
+ ],
+ "refused": [],
+ "workerSandbox": [
+  {
+   "intent": 3,
+   "kind": "worker_sandbox_ready"
+  },
+  {
+   "intent": 4,
+   "kind": "worker_sandbox_ready"
+  }
+ ]
+}

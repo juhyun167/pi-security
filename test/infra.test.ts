@@ -8,7 +8,7 @@ import { test } from "node:test";
 import { capBashTimeout, readBinding } from "../src/child/worker-ext.ts";
 import { loadConfig } from "../src/config.ts";
 import { controlEventOf, isWorkerNotice } from "../src/orchestrator/context-guard.ts";
-import { matchesWorkerRun, plannerToolsReady, selectTools, subagentControlTarget, WakeQueue } from "../src/orchestrator/policy.ts";
+import { matchesWorkerRun, plannerToolsReady, selectTools, subagentControlTarget } from "../src/orchestrator/policy.ts";
 import { diagnoseWorker, failureWords, isInfrastructureFailure, isModelApiFailure } from "../src/orchestrator/worker-diagnosis.ts";
 
 const at = (min: number, sec = 0) => new Date(Date.UTC(2026, 0, 1, 0, min, sec)).toISOString();
@@ -133,17 +133,6 @@ test("selectTools adds pi-security tools in planner mode and removes them otherw
 	const off = selectTools({ ...base, selected: on.selected, planner: false, removed: on.removed });
 	assert.deepEqual(off.selected, ["read", "ask_user_question", "edit", "write"]);
 	assert.deepEqual(off.removed, []);
-});
-
-test("WakeQueue accumulates changes until taken", () => {
-	const q = new WakeQueue();
-	assert.equal(q.pending, false);
-	q.add(3);
-	q.add(3, [5]);
-	q.add(undefined, [5, 6]);
-	assert.equal(q.pending, true);
-	assert.deepEqual(q.take(), { ids: [3], started: [5, 6] });
-	assert.equal(q.pending, false);
 });
 
 test("worker notices include pi-subagents attention notices for security workers", () => {

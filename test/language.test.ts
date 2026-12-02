@@ -6,7 +6,7 @@ import { baseLanguage, detectLanguageName, languageIssues, languageName, notInLa
 import { renderReport } from "../src/core/report.ts";
 import { completeIntent, createRun, defineRun, getRunLanguage, reportFinding, setPendingConfirmation, setRunStatus } from "../src/core/store.ts";
 import { invokeTool, MAX_LANGUAGE_REFUSALS, PLANNER_TOOLS, type ToolContext, WORKER_TOOLS } from "../src/mcp/tools.ts";
-import { KOREAN_RECORD_STYLE, outputLanguageDirective, plannerPrompt, workerPrompt, workerTask } from "../src/prompts.ts";
+import { frontPrompt, KOREAN_RECORD_STYLE, outputLanguageDirective, plannerPrompt, workerPrompt, workerTask } from "../src/prompts.ts";
 import { collectReport } from "../src/report/collect.ts";
 import { consolidate, sentenceProblems } from "../src/report/consolidate.ts";
 import { builtInLabels, englishLabels, ensureLabels, labelPack } from "../src/report/label-pack.ts";
@@ -139,13 +139,14 @@ test("records in the wrong language are refused, then accepted and marked; runs 
 	}
 });
 
-test("prompts name the language: the planner follows the user until define_run, the worker reads it in its task", () => {
+test("prompts name the language: the front session follows the user until define_run, the planner is told it, the worker reads it in its task", () => {
 	const auto = outputLanguageDirective(undefined);
 	assert.match(auto, /in the language the user writes in, and pass that language's English name as language to define_run/);
 	assert.match(outputLanguageDirective("Japanese"), /in Japanese, whatever language other text is in/);
 	assert.match(outputLanguageDirective("English"), /in English/, "English runs are told too; before, they were told nothing");
-	assert.ok(plannerPrompt(undefined, "scoping").endsWith(auto));
-	assert.match(plannerPrompt("Korean", "active"), /fields \(titles[^)]*\) in Korean/);
+	assert.ok(frontPrompt(undefined, "scoping").endsWith(auto));
+	assert.match(frontPrompt("Korean", "attending"), /fields \(titles[^)]*\) in Korean/);
+	assert.match(plannerPrompt("Korean"), /fields \(titles[^)]*\) in Korean/);
 	// The worker's system prompt is the same for every run; the language comes with the task.
 	assert.doesNotMatch(workerPrompt(), /Korean|English|Japanese/);
 	assert.match(workerPrompt(), /in the output language your task names/);
@@ -156,21 +157,22 @@ test("prompts name the language: the planner follows the user until define_run, 
 	assert.match(ptoolText, /"language"/);
 });
 
-test("Korean runs get the formal polite style rules in the planner prompt and the worker task, other runs do not", () => {
+test("Korean runs get the formal polite style rules in the front and planner prompts and the worker task, other runs do not", () => {
 	const style = /Korean style: [\s\S]*합쇼체[\s\S]*Titles may be short noun phrases/;
 	for (const lang of ["Korean", "ko"]) {
 		assert.ok(outputLanguageDirective(lang).endsWith(KOREAN_RECORD_STYLE), lang);
-		assert.match(plannerPrompt(lang, "active"), style);
-		assert.match(plannerPrompt(lang, "scoping"), style, "a fixed language applies in scoping too");
+		assert.match(plannerPrompt(lang), style);
+		assert.match(frontPrompt(lang, "attending"), style);
+		assert.match(frontPrompt(lang, "scoping"), style, "a fixed language applies in scoping too");
 	}
 	// Scoping with outputLanguage "auto": the language is not named yet, but a Korean request selects the rules.
-	const scoping = plannerPrompt(undefined, "scoping", 8, { available: true }, false, "Korean");
+	const scoping = frontPrompt(undefined, "scoping", { available: true }, false, "Korean");
 	assert.match(scoping, /in the language the user writes in/);
 	assert.match(scoping, style);
-	assert.doesNotMatch(plannerPrompt(undefined, "scoping", 8, { available: true }, false, "English"), /Korean style/);
-	assert.doesNotMatch(plannerPrompt(undefined, "scoping"), /Korean style/);
+	assert.doesNotMatch(frontPrompt(undefined, "scoping", { available: true }, false, "English"), /Korean style/);
+	assert.doesNotMatch(frontPrompt(undefined, "scoping"), /Korean style/);
 	// A named language wins over the detected one.
-	assert.doesNotMatch(plannerPrompt("English", "active", 8, { available: true }, false, "Korean"), /Korean style/);
+	assert.doesNotMatch(frontPrompt("English", "attending", { available: true }, false, "Korean"), /Korean style/);
 	for (const lang of ["English", "Japanese"]) assert.doesNotMatch(outputLanguageDirective(lang), /Korean style/, lang);
 	// Workers read the rules in their task; the system prompt stays the same for every run.
 	const task = workerTask({ runId: 1, intentId: 2, title: "t", objective: "o", method: "source_review", goals: "#1", language: "Korean" });

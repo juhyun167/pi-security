@@ -1,5 +1,6 @@
-// Situation views rendered from the DB: run_overview (planner), get_assignment (worker),
-// the wake message, and the compaction checkpoint. All are deterministic.
+// Situation views rendered from the DB: run_overview, get_assignment (worker), the run state and the
+// changes of a planner round's message, and the compaction checkpoint. All are deterministic.
+import { listNotes } from "./rounds.ts";
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { activeAdvisories, browserAllowed, idaAllowed, needsInspection, ruleLine } from "../policy/policy.ts";
@@ -111,7 +112,7 @@ export function renderRoeLines(db: Db, runId: number): string[] {
 
 /**
  * Records with a contradiction the planner has not judged, with what to weigh (docs/DESIGN.md §27).
- * Shown on every wake until each is settled.
+ * Shown in every planner round until each is settled.
  */
 export function disputeLines(db: Db, runId: number): string[] {
 	const lines: string[] = [];
@@ -212,6 +213,7 @@ export function runOverview(db: Db, runId: number, runDir?: string): Row {
 		.slice(0, 10);
 	const scope = getScope(db, runId);
 	const prior = listRuns(db, { limit: 5 }).filter((r) => r.id !== runId);
+	const hints = listNotes(db, runId).filter((n) => n.kind === "hint");
 	return {
 		run: { id: run.id, status: run.status, ...requestView(run.request, runDir), created_at: run.created_at, scope_confirmed_at: run.scope_confirmed_at },
 		scope: scope ? { targets: scope.targets, modes: scope.modes, in_scope: scope.in_scope, out_of_scope: scope.out_of_scope, assumptions: scope.assumptions } : null,
@@ -219,6 +221,8 @@ export function runOverview(db: Db, runId: number, runDir?: string): Row {
 		...continuationView(db, runId),
 		goals: listGoals(db, runId).map((g) => goalView(db, g)),
 		plan: planOf(db, runId),
+		// The user's directions in force (add_hint); retire_hint takes their numbers.
+		...(hints.length ? { user_hints: hints.map((h) => ({ id: h.id, text: h.text })) } : {}),
 		intents: {
 			counts: intentCounts(db, runId),
 			running: by(["running"]).map((i) => intentBrief(db, i)),
@@ -311,72 +315,6 @@ export function renderOverviewText(db: Db, runId: number): string {
 	return overviewSections(db, runId)
 		.flatMap((s) => s.lines)
 		.join("\n");
-}
-
-/**
- * What the planner was last shown of the run state: each section's text and the newest fact. A wake
- * message repeats only the sections that differ from it (docs/DESIGN.md §8.4).
- */
-export interface OverviewBaseline {
-	sections: Record<string, string>;
-	/** Internal id of the newest fact of the run at that time (0: none). */
-	factId: number;
-}
-
-function newestFactId(db: Db, runId: number): number {
-	return (listFacts(db, { runId, limit: 1 }).facts[0]?.id as number | undefined) ?? 0;
-}
-
-/** The baseline a message that shows the whole run state (renderOverviewText) leaves behind. */
-export function overviewBaseline(db: Db, runId: number): OverviewBaseline {
-	const sections: Record<string, string> = {};
-	for (const s of overviewSections(db, runId)) if (s.key !== FACTS_KEY) sections[s.key] = s.lines.join("\n");
-	return { sections, factId: newestFactId(db, runId) };
-}
-
-export interface OverviewDelta {
-	text: string;
-	/** The whole state was rendered (no baseline). */
-	full: boolean;
-	/** Keys of the sections whose text is in `text`. */
-	shown: string[];
-	/** What the planner has been shown once this text is delivered. */
-	baseline: OverviewBaseline;
-}
-
-/**
- * The run state for a wake message. Without a baseline: all of it. With one: the sections whose text
- * differs from the baseline, the facts recorded since, and the names of the sections left out, which
- * the planner still has in the latest earlier message that shows them. The text of a message never
- * changes after it is sent, so earlier messages stay valid as the place to read those sections.
- */
-export function renderOverviewDelta(db: Db, runId: number, base?: OverviewBaseline): OverviewDelta {
-	const sections = overviewSections(db, runId);
-	const baseline = overviewBaseline(db, runId);
-	if (!base) return { text: sections.flatMap((s) => s.lines).join("\n"), full: true, shown: sections.filter((s) => s.lines.length).map((s) => s.key), baseline };
-	const lines: string[] = [];
-	const shown: string[] = [];
-	const unchanged: string[] = [];
-	for (const s of sections) {
-		if (s.key === FACTS_KEY) {
-			const fresh = listFacts(db, { runId, limit: 100 }).facts.filter((f) => (f.id as number) > base.factId);
-			if (!fresh.length) continue;
-			shown.push(s.key);
-			lines.push("New facts:", ...fresh.slice(0, MAX_WAKE_FACTS).map((f) => factLine(presentFact(db, f))));
-			if (fresh.length > MAX_WAKE_FACTS) lines.push(`  (+${fresh.length - MAX_WAKE_FACTS} more new facts: list_facts)`);
-			continue;
-		}
-		const text = s.lines.join("\n");
-		const before = base.sections[s.key] ?? "";
-		if (text === before) {
-			if (text) unchanged.push(s.title);
-			continue;
-		}
-		shown.push(s.key);
-		lines.push(...(s.lines.length ? s.lines : [`${s.title}: none now`]));
-	}
-	if (unchanged.length) lines.push(`Unchanged since the latest earlier message that shows them: ${unchanged.join(", ")}`);
-	return { text: lines.join("\n"), full: false, shown, baseline };
 }
 
 /** Characters of a run's request given to the model inline; a longer one is cut and its file named. */
@@ -606,6 +544,29 @@ export function renderWakeChanges(db: Db, intentIds: number[], autoStarted: numb
 		}
 	}
 	if (autoStarted.length) lines.push(`- Started from queue: ${labelsOf(db, autoStarted).join(", ")}`);
+	return lines.join("\n");
+}
+
+/**
+ * What an ended run came to, for the front session's closing summary: the front session is not told
+ * what the planner and the workers did while the run was in progress, so it reads the outcome here.
+ */
+export function renderRunResult(db: Db, runId: number): string {
+	const goals = listGoals(db, runId);
+	const counts = intentCounts(db, runId) as Record<string, number>;
+	const findings = db
+		.prepare(
+			"SELECT n.seq, n.title, fa.severity, fa.verification_status FROM nodes n JOIN finding_attrs fa ON fa.node_id = n.id WHERE n.run_id = ? AND n.kind = 'finding' AND n.state = 'reported' ORDER BY CASE fa.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, n.id",
+		)
+		.all(runId) as Row[];
+	const MAX = 30;
+	const lines = ["Goals:", ...goals.map((g) => `  ${nodeLabel(g)} [${g.state}] ${truncate(g.title, 160)}${g.body.resolution?.reason ? ` | ${truncate(String(g.body.resolution.reason), 200)}` : ""}`)];
+	lines.push(findings.length ? `Findings (${findings.length}, most severe first):` : "Findings: none reported");
+	for (const f of findings.slice(0, MAX)) lines.push(`  finding #${f.seq} ${f.severity} (${f.verification_status}) ${truncate(f.title, 140)}`);
+	if (findings.length > MAX) lines.push(`  (+${findings.length - MAX} more in the report)`);
+	const ended = ["done", "blocked", "exhausted", "failed", "cancelled"].filter((s) => counts[s]).map((s) => `${counts[s]} ${s}`);
+	lines.push(`Intents: ${ended.join(", ") || "none"}`);
+	lines.push(...disputeLines(db, runId));
 	return lines.join("\n");
 }
 

@@ -14,14 +14,14 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { BINDING_NAMESPACE, recordFiles, type WorkerBinding } from "../child/worker-ext.ts";
-import { loadConfig, type PiSecurityConfig } from "../config.ts";
+import { loadConfig, type PiSecurityConfig, PLANNER_THINKING_LEVELS } from "../config.ts";
 import { ActivityRecorder } from "../core/activity.ts";
 import { type Db, nowIso, openDb } from "../core/db.ts";
-import { blockCursor, getEnforcement, getPolicy, listBlocks, savePolicy, setEnforcement } from "../core/policy-store.ts";
+import { blockCursor, getEnforcement, getPolicy, savePolicy, setEnforcement } from "../core/policy-store.ts";
 import { PolicyEnforcer, toolWritePath } from "../policy/enforcer.ts";
 import { browserAllowed, sshBlockedByHttpRules, diffPolicy, idaAllowed, isCatchAllDeny, needsInspection, type Policy, PolicyError, type PolicyRule, renderPolicy, ruleLine, validatePolicy } from "../policy/policy.ts";
 import { describeIda, type IdaAvailability, idaAvailability, piPackageDirs } from "../ida/install.ts";
-import { endIda, ownedIda } from "../ida/processes.ts";
+import { ownedIda } from "../ida/processes.ts";
 import { idaSelfTest } from "../ida/selftest.ts";
 import { formatBytes, IDA_DIR_NAME, removeStore, storeSummary } from "../ida/store.ts";
 import { IDA_TOOL_NAMES, isForeignIdaTool } from "../ida/tool.ts";
@@ -31,59 +31,35 @@ import { browserSelfTest } from "../browser/selftest.ts";
 import { loginsDir } from "../core/overview.ts";
 import { type BashMode, sandboxedBashTool } from "../sandbox/bash.ts";
 import { attributionPatched, chooseBwrapPath, type CommandSandbox, createSandbox, explainSandboxFailure, resolveUpstream, tunnelPatched, type UpstreamProxy, upstreamInspectionPatched } from "../sandbox/runtime.ts";
-import { type OverviewBaseline, overviewBaseline, renderCheckpoint, renderOverviewDelta, renderOverviewText, renderWakeChanges, requestFile } from "../core/overview.ts";
-import { renderReport } from "../core/report.ts";
-import { intentDirName, labelOf, nodeLabel, numberedSince, resolveRefs, seqOf, seqsOf } from "../core/refs.ts";
-import { addPlannerUsage, deleteRun, deletionPreview, messageModel, messageUsage, removePaths, sessionModel, sessionUsage, setWorkerUsage, workerPaths } from "../core/runs.ts";
+import { renderCheckpoint, renderOverviewText, renderRunResult, requestFile } from "../core/overview.ts";
+import { nodeLabel, numberedSince, resolveRefs, seqOf } from "../core/refs.ts";
+import { addFrontUsage, deleteRun, deletionPreview, messageModel, messageUsage, removePaths, workerPaths } from "../core/runs.ts";
 import {
 	addEvent,
-	claimNextQueued,
-	countOpenGoals,
 	createRun,
-	finalizeIntent,
-	findIntentBySubagentRun,
 	getLiveRun,
 	getNodeRow,
 	getRun,
 	getRunLanguage,
 	getScope,
-	intentSubagentRunIds,
-	type IntentState,
 	intentCounts,
-	continueHeldIntent,
-	heldIntents,
 	holdIntent,
 	isLive,
 	isPaused,
-	MODEL_API_PAUSE,
-	listGoals,
 	listIntents,
-	markIntentResumed,
 	maxEventId,
 	type NodeRow,
-	queueIntents,
-	recordAttention,
-	recordSteer,
-	requestCancel,
-	requireResumable,
 	ReviewError,
 	type RunRow,
-	type RunStatus,
-	setIntentSubagent,
 	setPendingConfirmation,
-	setReportPath,
 	setRunSession,
-	setHoldMode,
-	setRunPaused,
 	setRunResumed,
-	setRunStatus,
 	strandedIntents,
 	truncate,
 	releaseHeld,
 	cancelContinuation,
 	continueRun,
 	latestEndedRun,
-	listContinuations,
 	pendingContinuation,
 } from "../core/store.ts";
 import { nodeBinary, serverLaunch } from "../mcp/launch.ts";
@@ -99,53 +75,54 @@ export const CONSOLIDATED_REPORT_FILE = "security-review.md";
 export const REPORT_DEBUG_FILE = "report-debug.json";
 import { PLANNER_TOOLS, WORKER_TOOLS } from "../mcp/tools.ts";
 import {
-	activeMessage,
+	attentionMessage,
 	finalMessage,
+	type FrontPhase,
+	frontPrompt,
 	kickoffMessage,
 	PLANNER_SECTION_KEY,
-	type PlannerPhase,
 	plannerPrompt,
-	RESTART_NOTE,
-	resumeMessage,
 	type BrowserState,
 	type IdaState,
-	stallMessage,
-	noChangeMessage,
-	endedWorkerMessage,
 	SUMMARY_INSTRUCTIONS,
-	wakeMessage,
+	workerNoticeMessage,
 	workerPrompt,
-	workerTask,
 	continueMessage,
 } from "../prompts.ts";
 import { footerText, type Phase } from "../ui/footer.ts";
 import { type DialogResult, type DialogSpec, SecurityDialog, YES_NO } from "../ui/dialog.ts";
 import { policyApprovalSections } from "../ui/policy-view.ts";
 import { SecurityPanel, type PanelTab, type WebEntry } from "../ui/panel.ts";
-import { CONTROL_NOTICE_TYPE, controlEventOf, guardContext, isWorkerNotice, WAKE_TYPE, WORKER_AGENT, WORKER_AGENT_PREFIX, WORKER_BROWSER_AGENT, workerAgentName } from "./context-guard.ts";
-import { detectWebTools, matchesWorkerRun, plannerToolsReady, selectTools, subagentControlTarget, type ToolInfoLike, WakeQueue } from "./policy.ts";
+import { CONTROL_NOTICE_TYPE, guardContext, isWorkerNotice, WORKER_AGENT, WORKER_BROWSER_AGENT, workerAgentName } from "./context-guard.ts";
+import { detectWebTools, matchesWorkerRun, plannerToolsReady, selectTools, subagentControlTarget, type ToolInfoLike } from "./policy.ts";
 import { WEB_FETCH_TOOLS, WEB_TOOLS, webToolRefusal } from "../policy/web-guard.ts";
-import { diagnoseWorker, failureWords, isModelApiFailure } from "./worker-diagnosis.ts";
 import { type AsyncCompletePayload, ASYNC_COMPLETE_EVENT, registerRuntimeAgent, SubagentsClient } from "./subagents.ts";
+import { Engine, type EngineHost } from "./engine.ts";
+import { DelegationRunner, PLANNER_AGENT } from "./delegation.ts";
+import { type PlannerBridge, setPlannerBridge } from "./planner-bridge.ts";
+import { callPlannerTool, type PlannerCallContext, plannerToolDeclarations, POLICY_RULES_HELP } from "./planner-tools.ts";
+import { PlannerRounds, type RoundRunner } from "./rounds.ts";
+import { addNote, answerRequest, cancelRequest, createRequest, getRequest, HINT_MAX_CHARS, markApplied, pendingRequests, retireNote, type UserRequest } from "../core/rounds.ts";
 
 export const MCP_SERVER_NAME = "pi-security";
 export const MCP_TOOL_PREFIX = "mcp__pi_security__";
+/** Every tool of the record's MCP server, as pi names them. The front session declares only those of its phase. */
 export const PLANNER_TOOL_NAMES = PLANNER_TOOLS.map((t) => `${MCP_TOOL_PREFIX}${t.name}`);
-export const CONTROL_TOOLS = ["dispatch_intents", "stop_intent", "steer_intent", "resume_intent", "request_policy_approval", "request_user_login"];
+/** Tools pi-security registers in the front session, besides the record's MCP tools. */
+export const CONTROL_TOOLS = ["request_policy_approval", "add_hint", "retire_hint", "steer_intent", "stop_intent", "request_user_login"];
 /** Declared only while the policy allows the browser (docs/DESIGN.md §26.7). */
 export const BROWSER_CONTROL_TOOLS = ["request_user_login"];
+const READ_TOOLS = ["run_overview", "list_runs", "get_run_overview", "search_history", "get_node", "list_facts", "list_findings", "list_components", "get_component"].map((t) => `${MCP_TOOL_PREFIX}${t}`);
 /**
- * Tools declared while the run is scoping: reading the record and prior runs, the policy dialog, and
- * define_run. Every planner and control tool is declared once the run is active (docs/DESIGN.md §18).
+ * Tools the front session declares while the run is scoping (or a reopened run waits for what the
+ * user's instruction adds): reading the record and prior runs, the policy dialog, and define_run.
  */
-export const SCOPING_TOOLS = [
-	...["run_overview", "list_runs", "get_run_overview", "search_history", "get_node", "list_facts", "list_findings", "list_components", "get_component", "define_run"].map(
-		(t) => `${MCP_TOOL_PREFIX}${t}`,
-	),
-	"request_policy_approval",
-];
-/** Refusals by one worker that make pi-security flag the intent for the planner. */
-const REFUSAL_ATTENTION_THRESHOLD = 5;
+export const SCOPING_TOOLS = [...READ_TOOLS, `${MCP_TOOL_PREFIX}define_run`, "request_policy_approval"];
+/**
+ * Tools the front session declares while the planner's rounds run: reading the record, passing the
+ * user's directions on, and correcting or stopping a worker. Planning tools belong to the rounds.
+ */
+export const ATTENDING_TOOLS = [...READ_TOOLS, `${MCP_TOOL_PREFIX}get_worker_report`, ...CONTROL_TOOLS];
 /** Answers to "Open the login window?" when the window's connections can be told apart. */
 const LOGIN_CHOICES = ["Yes, and let other hosts through for this login", "Yes, with the policy's rules only", "No"] as const;
 
@@ -154,7 +131,7 @@ export function sandboxWarning(reason: string): string {
 	return [
 		`Sandbox unavailable: ${reason}`,
 		"",
-		"Bash commands run by this security review (planner and workers) will NOT be restricted by the approved policy. Its network rules will reach those commands only as instructions to the model.",
+		"Bash commands run by this security review (this session and the workers) will NOT be restricted by the approved policy. Its network rules will reach those commands only as instructions to the model.",
 		"",
 		`To enable it: ${sandboxHelp(reason)}`,
 	].join("\n");
@@ -175,14 +152,11 @@ export const SANDBOX_SETTING_OFF = 'turned off by the setting "sandbox": false i
 /** pi-subagents attention signals (needs_attention) for async runs. */
 const CONTROL_EVENT = "subagent:control-event";
 const PLANNER_TOOLS_TIMEOUT_MS = 10_000;
-/** Every this many wakes the wake message carries the whole run state again (docs/DESIGN.md §8.4). */
-export const FULL_WAKE_EVERY = 20;
 const STATUS_KEY = "pi-security";
 /** Review records live in a hidden directory so they stay out of the target's tree and out of default searches. */
 export const DATA_DIR_NAME = ".pi-security";
 /** Location used by earlier development builds; only detected to point users at the new one. */
 const LEGACY_DATA_DIR_NAME = "pi-security";
-const STALL_TYPE = "pi-security:stall";
 import { restoreEscapes } from "../core/input.ts";
 import { withThinkingFrame } from "../ui/style.ts";
 import { currentWebServer, keepFor, onSessionShutdown, startWeb, stopWeb } from "../web/host.ts";
@@ -192,17 +166,16 @@ import { builtInLabels, type CompleteFn, ensureLabels, labelPack } from "../repo
 
 const FINAL_TYPE = "pi-security:final";
 const NOTICE_TYPE = "pi-security:notice";
-/** Starts the first turn of the execution phase after define_run (docs/DESIGN.md §18). */
-const PHASE_TYPE = "pi-security:phase";
-const RESUME_TYPE = "pi-security:resume";
-/** The planner's first message in a run reopened with /security-review continue (docs/DESIGN.md §32). */
+/** The run needs the user: told to the front session. */
+const ATTENTION_TYPE = "pi-security:attention";
+/** The front session's first message in a run reopened with /security-review continue (docs/DESIGN.md §32). */
 const CONTINUE_TYPE = "pi-security:continue";
 const ASK_TOOL = "ask_user_question";
 const ASK_BLOCKED_EVENT = "rpiv:ask-user:blocked";
-const MAX_STALL_INTERVENTIONS = 2;
 
 export class SecurityReviewController {
-	private readonly subagents: SubagentsClient;
+	/** Worker pump, worker completion, pause, refusals, and the end of a run (src/orchestrator/engine.ts). */
+	readonly engine: Engine;
 	private config: PiSecurityConfig;
 	private ctx: ExtensionContext | undefined;
 	private cwd = process.cwd();
@@ -225,7 +198,6 @@ export class SecurityReviewController {
 	private idaPackages: string[] = [];
 	/** Servers that passed the self-test in this session (by description), so re-approvals do not test again. */
 	private idaTested = new Set<string>();
-	private idaReapTimer: ReturnType<typeof setTimeout> | undefined;
 	private readonly browserLogin: typeof userLogin | undefined;
 	private agentError: string | undefined;
 	private unsubs: Array<() => void> = [];
@@ -235,14 +207,14 @@ export class SecurityReviewController {
 	private plannerBusy = false;
 	/** The run whose activity this agent turn belongs to: kept until the turn ends, so the reply that closes a run is recorded too. */
 	private activityRun: number | undefined;
-	/** The planner's tool calls and messages (docs/DESIGN.md §30). */
+	/** The front session's tool calls and messages, and what the user typed (docs/DESIGN.md §30). */
 	private readonly activity = new ActivityRecorder({
 		db: () => this.db,
 		runId: () => {
 			if (this.plannerMode()) this.activityRun = this.runId;
 			return this.activityRun;
 		},
-		actor: "planner",
+		actor: "front",
 		level: () => this.config.activityLog,
 	});
 	/** Languages whose report texts are being translated right now. */
@@ -250,42 +222,21 @@ export class SecurityReviewController {
 	/** The worker notice that started the current agent run; before_agent_start already answered it. */
 	private startingNotice: unknown;
 	private askOpen = new Set<string>();
-	private wakes = new WakeQueue();
-	/** User-made policy changes the planner has not been told about yet. */
-	private policyNotices: string[] = [];
-	private wakeTimer: ReturnType<typeof setTimeout> | undefined;
-	private lastWakeCursor = 0;
-	/**
-	 * The run state the planner was last shown, which the next wake is compared with (docs/DESIGN.md §8.4).
-	 * Undefined whenever that message may no longer be in the planner's context: the next wake then
-	 * carries the whole state.
-	 */
-	private overviewBaseline: OverviewBaseline | undefined;
-	/** Wakes sent since the last one that carried the whole run state. */
-	private wakesSinceFull = 0;
 	/** Notes the context guard added to misnamed tool calls, kept so those results never change again. */
 	private readonly toolNotes = new Map<string, string>();
-	private stallCount = 0;
-	private stallCursor = -1;
-	private runToIntent = new Map<string, number>();
-	private pumpChain: Promise<number[]> = Promise.resolve([]);
-	private finishing = false;
-	/** /security-review pause is stopping the workers (docs/DESIGN.md §31). */
-	private pausing = false;
-	/** The error of the planner's latest reply, when that reply failed; cleared by a reply that did not. */
-	private plannerError: string | undefined;
-	/** Set when the planner's run ended in an error: the run pauses once it has settled (docs/DESIGN.md §35). */
-	private plannerFailed: string | undefined;
-	/** Changes the planner had not been told when the model API's failure paused the run; told after resume. */
-	private pausedWakes: { ids: number[]; started: number[] } | undefined;
-	/** resume is sorting out what continues; the queue waits so held intents go first. */
-	private resuming = false;
+	/** The planner's rounds (src/orchestrator/rounds.ts). */
+	readonly rounds: PlannerRounds;
+	/** Starts a round's agent run: pi-subagents' delegation, or what a test puts in its place. */
+	private runner: RoundRunner;
+	private readonly delegation: DelegationRunner;
+	/** The tool calls and replies of planner rounds (docs/DESIGN.md §30). */
+	private readonly roundActivity = new ActivityRecorder({ db: () => this.db, runId: () => (this.rounds.busy() ? this.runId : undefined), actor: "planner", level: () => this.config.activityLog });
+	/** Requests of the planner that wait to be shown to the user, one dialog at a time. */
+	private requestChain: Promise<void> = Promise.resolve();
 	/** Run chosen in the control panel's Runs tab; /security-review continue reopens it (docs/DESIGN.md §32). */
 	private chosenRunId: number | undefined;
-	/** Planner phase whose instructions the current agent run started with. */
-	private promptPhase: PlannerPhase | undefined;
-	/** define_run activated the run during this agent run; the next run starts the execution phase. */
-	private phaseSwitch = false;
+	/** Phase whose instructions the front session's current agent run started with. */
+	private promptPhase: FrontPhase | undefined;
 	private adopted = false;
 	private ticks = 0;
 	private panelOpen: (() => void) | undefined;
@@ -298,8 +249,6 @@ export class SecurityReviewController {
 	private upstream: UpstreamProxy | undefined;
 	private upstreamDescription: string | undefined;
 	private bashRegistered = false;
-	private lastBlockId = 0;
-	private refusalFlagged = new Set<number>();
 	private enforcer: PolicyEnforcer | undefined;
 	private enforcerCwd = "";
 
@@ -318,10 +267,29 @@ export class SecurityReviewController {
 			browser?: { availability?: () => BrowserAvailability; selfTest?: (sandbox: CommandSandbox | undefined, inspect: boolean) => Promise<string | undefined>; login?: typeof userLogin };
 			/** Tests: whether IDA and ida-mcp are installed, and their self-test (docs/DESIGN.md §34.3). */
 			ida?: { availability?: () => IdaAvailability; selfTest?: (a: Extract<IdaAvailability, { ok: true }>, root: string) => Promise<string | undefined> };
+			/** Tests: what runs a planner round instead of pi-subagents' delegation. */
+			runner?: RoundRunner;
 		} = {},
 	) {
 		this.pi = pi;
-		this.subagents = new SubagentsClient(pi);
+		this.engine = new Engine(this.engineHost(), new SubagentsClient(pi));
+		this.delegation = new DelegationRunner(pi, {
+			cwd: () => this.cwd,
+			definition: () => this.plannerAgentDefinition(),
+			model: () => this.config.plannerModel,
+			thinking: () => this.config.plannerThinking ?? this.sessionThinking(),
+		});
+		this.runner = opts.runner ?? this.delegation;
+		this.rounds = new PlannerRounds({
+			db: () => this.db,
+			runId: () => this.runId,
+			config: () => this.config,
+			engine: () => this.engine,
+			runner: () => this.runner,
+			refresh: (force) => this.refresh(force),
+			attention: (runId, open, reason, detail) => this.tellAttention(runId, open, reason === "rounds_failed" ? (detail ?? "unknown error") : undefined),
+			notify: (text, level) => this.ctx?.ui.notify(text, level),
+		});
 		this.config = loadConfig(getAgentDir(), undefined).config;
 		this.sandboxFactory = opts.sandboxFactory ?? createSandbox;
 		this.browserAvailable = opts.browser?.availability ?? browserAvailability;
@@ -363,10 +331,6 @@ export class SecurityReviewController {
 	/** pi-security's IDA directory, shared by every run of this directory (docs/DESIGN.md §34.4). */
 	private get idaRoot(): string {
 		return join(this.baseDir, IDA_DIR_NAME);
-	}
-	/** runs/<run>/intents/<intent number> (docs/DESIGN.md §33). */
-	private artifactDir(intent: NodeRow): string {
-		return join(this.runDir(intent.run_id), "intents", intentDirName(this.db!, intent));
 	}
 
 	/** Intents named in a planner tool's input, as internal ids of the live run (docs/DESIGN.md §33). */
@@ -418,6 +382,73 @@ export class SecurityReviewController {
 		return this.mcpRegistered && isLive(run) && !isPaused(run);
 	}
 
+	// ── engine ────────────────────────────────────────────────────
+
+	private engineHost(): EngineHost {
+		return {
+			db: () => this.db,
+			runId: () => this.runId,
+			sessionId: () => this.sessionId,
+			active: () => this.plannerMode(),
+			plannerBusy: () => this.rounds.busy(),
+			config: () => this.config,
+			cwd: () => this.cwd,
+			runDir: (runId) => this.runDir(runId),
+			idaRoot: () => this.idaRoot,
+			workerLaunch: (run, intent, artifactDir) => this.workerLaunch(run, intent, artifactDir),
+			changed: (change) => this.rounds.trigger(change),
+			pausing: () => this.rounds.stop(false),
+			ending: (final) => (final ? this.rounds.finished() : this.rounds.stop(true)),
+			abortFront: () => {
+				const ctx = this.ctx;
+				if (ctx && !ctx.isIdle()) ctx.abort();
+			},
+			refresh: (force) => this.refresh(force),
+			notify: (text, level) => this.ctx?.ui.notify(text, level),
+			finished: (r) => {
+				// Nobody answers the planner's open questions any more.
+				if (this.db) for (const req of pendingRequests(this.db, r.runId)) cancelRequest(this.db, req.id, `the run is ${r.status}`);
+				// The MCP server stays registered; the front session's next agent run no longer declares its tools.
+				this.exitMode();
+				if (r.discard) return;
+				if (r.final)
+					this.pi.sendMessage(
+						{ customType: FINAL_TYPE, content: finalMessage(r.runId, r.status, r.reportPath, this.db ? renderRunResult(this.db, r.runId) : ""), display: true, details: { runId: r.runId } },
+						{ triggerTurn: true, deliverAs: "followUp" },
+					);
+				this.ctx?.ui.notify(`pi-security: run #${r.runId} ${r.status}. Report: ${r.reportPath}`, "info");
+			},
+		};
+	}
+
+	/** The worker agent and binding for an intent: the browser and IDA when the policy allows them and they are installed. */
+	private workerLaunch(run: RunRow, intent: NodeRow, artifactDir: string): { agent: string; extensionBindings: Record<string, unknown> } {
+		const db = this.db!;
+		const binding: WorkerBinding = {
+			runId: run.id,
+			intentId: intent.id,
+			db: this.dbPath,
+			cwd: this.cwd,
+			artifactDir,
+			bashTimeoutSeconds: this.config.workerBashTimeoutSeconds,
+			sandbox: getEnforcement(db, run.id)?.sandbox === "disabled" ? "disabled" : "enforced",
+			...(this.upstream ? { upstreamProxy: this.upstream } : {}),
+			...(chooseBwrapPath(this.config.sandboxBwrapPath) ? { bwrapPath: chooseBwrapPath(this.config.sandboxBwrapPath) } : {}),
+			...(this.config.targetCaCerts.length ? { targetCaCerts: this.config.targetCaCerts } : {}),
+			activity: this.config.activityLog,
+		};
+		// The browser agent while the policy allows the browser and it is installed (docs/DESIGN.md §26.6).
+		const browser = browserAllowed(getPolicy(db, run.id)?.policy) && this.browserReady().ok;
+		if (this.webTools?.tools.length) binding.web = this.webTools.tools;
+		if (browser) binding.browser = { commandTimeoutSeconds: this.config.browserCommandTimeoutSeconds, idleTimeoutSeconds: this.config.browserIdleTimeoutSeconds };
+		// IDA agents while the policy allows IDA and it is installed (docs/DESIGN.md §34.5).
+		const idaState = idaAllowed(getPolicy(db, run.id)?.policy) ? this.idaReady() : undefined;
+		const ida = !!idaState?.ok && this.idaAgentRegistrations.has(workerAgentName({ browser, ida: true }));
+		if (ida && idaState?.ok)
+			binding.ida = { server: idaState.server, uv: idaState.uv, ...(idaState.uvx ? { uvx: idaState.uvx } : {}), root: this.idaRoot, executeTimeoutSeconds: this.config.idaExecuteTimeoutSeconds };
+		return { agent: workerAgentName({ browser, ida }), extensionBindings: { [BINDING_NAMESPACE]: binding } };
+	}
+
 	// ── installation ──────────────────────────────────────────────
 
 	install(): void {
@@ -432,27 +463,34 @@ export class SecurityReviewController {
 		});
 
 		pi.registerTool({
-			name: "dispatch_intents",
-			label: "Dispatch intents",
+			name: "add_hint",
+			label: "Add hint",
+			description: `Record a direction of the user for the planner of the live security review run (what to focus on, what to leave out, priorities, how to read the request). The planner reads every active hint at the start of each round and follows it; it cannot withdraw one. Write it in the user's words, complete enough to be understood without this conversation (at most ${HINT_MAX_CHARS} characters).`,
+			defaultActive: false,
+			parameters: { type: "object", properties: { text: { type: "string", minLength: 3 } }, required: ["text"], additionalProperties: false } as never,
+			execute: async (_id, input: any) => {
+				const params = restoreEscapes(input);
+				const result = this.addHint(String(params?.text ?? ""));
+				return { content: [{ type: "text", text: JSON.stringify(result) }], details: result };
+			},
+		});
+
+		pi.registerTool({
+			name: "retire_hint",
+			label: "Retire hint",
 			description:
-				"Start workers for open intents of the live security review run. Each intent runs in its own background worker. At most 4 workers run at once; the rest are queued and start automatically when a slot frees. Returns started, queued, running count, and capacity. After dispatching, end your turn; a pi-security wake message starts your next turn when workers finish.",
+				"Withdraw a direction the user gave earlier (a hint of add_hint), when the user says it no longer applies or replaces it. Only the user decides this: do not withdraw a hint on your own judgment. For a changed direction, withdraw the old hint and record the new one with add_hint. run_overview lists the active hints with their numbers.",
 			defaultActive: false,
 			parameters: {
 				type: "object",
-				properties: { intent_ids: { type: "array", items: { type: "integer" }, minItems: 1, description: "Ids of open intents to start" } },
-				required: ["intent_ids"],
+				properties: { hint_id: { type: "integer" }, reason: { type: "string", minLength: 3, description: "What the user said, in a few words" } },
+				required: ["hint_id", "reason"],
 				additionalProperties: false,
 			} as never,
 			execute: async (_id, input: any) => {
 				const params = restoreEscapes(input);
-				let ids: number[] = [];
-				try {
-					if (Array.isArray(params?.intent_ids) && params.intent_ids.length) ids = this.intentRefs(params.intent_ids, "intent_ids");
-				} catch (error) {
-					throw error instanceof ReviewError && this.db && this.runId ? new ReviewError(`${error.message}. ${this.openIntentsNote(this.runId)}`) : error;
-				}
-				const result = this.shownDispatch(await this.dispatchIntents(ids));
-				return { content: [{ type: "text", text: JSON.stringify(result, null, 1) }], details: result };
+				const result = this.retireHint(Number(params?.hint_id), String(params?.reason ?? ""));
+				return { content: [{ type: "text", text: JSON.stringify(result) }], details: result };
 			},
 		});
 
@@ -460,7 +498,7 @@ export class SecurityReviewController {
 			name: "stop_intent",
 			label: "Stop intent",
 			description:
-				"Cancel a queued intent or stop the worker of a running intent in the live security review run, with a reason. Use it when an intent is off scope, duplicated, or no longer needed. Results the worker already recorded are kept.",
+				"On the user's word, cancel a queued intent or stop the worker of a running intent in the live security review run, with the reason. Results the worker already recorded are kept, and the planner is told.",
 			defaultActive: false,
 			parameters: {
 				type: "object",
@@ -470,7 +508,8 @@ export class SecurityReviewController {
 			} as never,
 			execute: async (_id, input: any) => {
 				const params = restoreEscapes(input);
-				const result = this.shownIntent(await this.stopIntent(this.intentRef(params.intent_id), String(params.reason)));
+				const result = this.shownIntent(await this.engine.stopIntent(this.intentRef(params.intent_id), String(params.reason)));
+				this.rounds.trigger({ notice: `The user stopped intent #${result.intent_id}: ${truncate(String(params.reason), 300)}. Do not dispatch the same work again unless the user asks.` });
 				return { content: [{ type: "text", text: JSON.stringify(result) }], details: result };
 			},
 		});
@@ -479,7 +518,7 @@ export class SecurityReviewController {
 			name: "steer_intent",
 			label: "Steer intent",
 			description:
-				"Send a message to the worker of a running intent in the live security review run, for example to stop a long wait, narrow its next step, or ask it to record what it has and complete. The worker reads the message after its current tool call finishes; a running command is not interrupted.",
+				"On the user's word, send a message to the worker of a running intent in the live security review run, for example to narrow its next step or to ask it to record what it has and complete. The worker reads the message after its current tool call finishes; a running command is not interrupted.",
 			defaultActive: false,
 			parameters: {
 				type: "object",
@@ -489,26 +528,7 @@ export class SecurityReviewController {
 			} as never,
 			execute: async (_id, input: any) => {
 				const params = restoreEscapes(input);
-				const result = this.shownIntent(await this.steerIntent(this.intentRef(params.intent_id), String(params.message)));
-				return { content: [{ type: "text", text: JSON.stringify(result) }], details: result };
-			},
-		});
-
-		pi.registerTool({
-			name: "resume_intent",
-			label: "Resume intent",
-			description:
-				"Continue a failed or exhausted intent of the live security review run in its retained worker session, with an instruction for the worker. The worker keeps its earlier context, so nothing it learned is lost. Use it after an infrastructure failure (model API stall or error, a tool call that never returned) or when an exhausted worker was close to done, instead of re-creating the intent from scratch. It needs a free worker slot.",
-			defaultActive: false,
-			parameters: {
-				type: "object",
-				properties: { intent_id: { type: "integer" }, message: { type: "string", minLength: 3 } },
-				required: ["intent_id", "message"],
-				additionalProperties: false,
-			} as never,
-			execute: async (_id, input: any) => {
-				const params = restoreEscapes(input);
-				const result = this.shownIntent(await this.resumeIntent(this.intentRef(params.intent_id), String(params.message)));
+				const result = this.shownIntent(await this.engine.steerIntent(this.intentRef(params.intent_id), String(params.message), "user"));
 				return { content: [{ type: "text", text: JSON.stringify(result) }], details: result };
 			},
 		});
@@ -516,8 +536,7 @@ export class SecurityReviewController {
 		pi.registerTool({
 			name: "request_policy_approval",
 			label: "Request policy approval",
-			description:
-				"Show a network policy (rules of engagement) for the live security review run to the user and ask for approval. It is the only way to allow network access for review commands. Each approval creates a new version that is enforced at once on every bash command of the planner and the workers. Returns approved true with the version, or approved false with the user's feedback.\nWrite the rules from concrete hosts, ports, and ranges in the user's request and never widen them on your own: allow the in-scope targets and anything else the review needs (for example a package registry to build or decompile the target; ask the user when unsure), and deny what the request excludes (production hosts, other subnets, other ports).\n- net.connect (host or cidr, optional ports) decides whole connections; http.request (the same plus methods and/or paths) decides single HTTP(S) requests. A matching deny wins over any allow, and what no rule allows is already denied: never add a catch-all deny (such as host \"*\"), which would also block the allowed targets.\n- In paths, * is one segment and a trailing ** is the path itself and everything below (\"/b/**\" covers /b, /b/x, /b/x/y); a user's \"/b/*\" normally means \"/b/**\". \"Only /b on a.com\" is one allow http.request rule with paths [\"/b/**\"]; \"a.com except /b\" is allow net.connect a.com plus deny http.request a.com paths [\"/b/**\"].\n- Write http.request rules only when the user limits methods or paths (\"read-only\", \"GET only\", \"stay out of /admin\"): any such rule turns on HTTP inspection for the whole run, which stops non-HTTP protocols, WebSocket, gRPC, Java clients, and TRACE for every host (the dialog tells the user). When the review must send manipulated paths (path traversal checks) to a host, prefer allowing the host and denying only the excluded paths, and confirm that with the user. Query strings, headers, and bodies cannot be restricted.\n- browser.use (effect allow, no other fields) gives workers a headless browser; its traffic follows the other rules.\n- ida.use (effect allow, no other fields) gives workers IDA Pro for compiled binaries; its Python runs outside the sandbox.\n- Requirements that rules cannot express (low request rates, no account lockout, testing windows, file handling, not modifying other users' data) go in advisories: shown to the model, not enforced.",
+			description: `Show a network policy (rules of engagement) for the live security review run to the user and ask for approval. It is the only way to allow network access for review commands. Each approval creates a new version that is enforced at once on every bash command of this session and the workers. Returns approved true with the version, or approved false with the user's feedback.\n${POLICY_RULES_HELP}`,
 			defaultActive: false,
 			parameters: {
 				type: "object",
@@ -582,7 +601,7 @@ export class SecurityReviewController {
 			handler: async (ctx) => this.togglePanel(ctx),
 		});
 
-		for (const type of [WAKE_TYPE, STALL_TYPE, FINAL_TYPE, PHASE_TYPE, NOTICE_TYPE, RESUME_TYPE]) {
+		for (const type of [ATTENTION_TYPE, FINAL_TYPE, NOTICE_TYPE, CONTINUE_TYPE]) {
 			pi.registerMessageRenderer(type, (message, options, theme) => {
 				const text = typeof message.content === "string" ? message.content : "";
 				const first = text.split("\n")[0] ?? "";
@@ -594,63 +613,60 @@ export class SecurityReviewController {
 		pi.on("session_start", async (_event, ctx) => this.onSessionStart(ctx));
 		pi.on("session_shutdown", async (event) => {
 			this.activity.close();
+			this.roundActivity.close();
 			this.onShutdown();
 			await onSessionShutdown((event as { reason?: string } | undefined)?.reason);
 		});
 		pi.on("before_agent_start", async (event, ctx) => {
-			const notice =
-				event.messageType === "custom" && this.config.hideWorkerNotifications && isWorkerNotice(event.message as any, this.workerRunIds());
-			if (notice) {
-				this.absorbNotice(event.message);
-				// This notice is answered here (wake or abort), not by the message_end replacement.
-				this.startingNotice = event.message;
-			}
-			// A paused run starts no turn for its workers' notices, whatever the notice setting (docs/DESIGN.md §31).
-			if (!notice && event.messageType === "custom" && isPaused(this.run()) && isWorkerNotice(event.message as any, this.workerRunIds())) {
-				ctx.abort();
-				return undefined;
-			}
-			const planner = this.plannerMode();
+			const front = this.plannerMode();
 			// Prompt section and tool selection are applied on every run, including runs that end up aborted,
 			// so the declared prompt never flips between runs (which would also break the provider cache).
-			if (planner && !this.plannerReady()) await this.waitForPlannerTools(PLANNER_TOOLS_TIMEOUT_MS);
-			this.applyPromptState(event.systemPromptOptions, planner);
-			if (!notice) return undefined;
-			// A run started by a pi-subagents notice about our workers becomes the wake turn: the wake
-			// message carries the same information rendered from the DB at this moment.
-			if (planner) {
-				const wake = this.takeWake(false);
-				if (wake) return { message: wake };
+			if (front && !this.plannerReady()) await this.waitForPlannerTools(PLANNER_TOOLS_TIMEOUT_MS);
+			this.applyPromptState(event.systemPromptOptions, front);
+			// pi-subagents' notices about security workers start no turn here: the planner's rounds are told
+			// what the workers did, from the record (docs/DESIGN.md §22).
+			if (event.messageType === "custom" && isWorkerNotice(event.message as any, this.engine.workerRunIds())) {
+				this.absorbNotice(event.message);
+				this.startingNotice = event.message;
+				ctx.abort();
 			}
-			ctx.abort();
 			return undefined;
 		});
 		pi.on("tool_call", async (event) => {
-			// The planner's web tools also run outside the sandbox: the same refusals as for workers.
-			if (this.plannerMode() && this.db && this.runId && [...WEB_TOOLS, ...WEB_FETCH_TOOLS].includes(event.toolName as never)) {
+			const front = this.plannerMode();
+			// The record's planning tools belong to the planner's rounds. The front session declares only the
+			// tools of its phase, and a call to another one is refused here whatever the model was shown.
+			if (front && event.toolName.startsWith(MCP_TOOL_PREFIX) && this.declaredTools && !this.declaredTools.has(event.toolName))
+				return {
+					block: true,
+					reason: `pi-security: ${event.toolName} is not a tool of this session ${this.promptPhase === "attending" ? "while the planner runs the review: record the user's direction with add_hint, and the planner acts on it" : "in this phase"}.`,
+				};
+			// This session's web tools also run outside the sandbox: the same refusals as for workers.
+			if (front && this.db && this.runId && [...WEB_TOOLS, ...WEB_FETCH_TOOLS].includes(event.toolName as never)) {
 				const reason = await webToolRefusal(event.toolName, event.input, { policy: getPolicy(this.db, this.runId)?.policy, scope: getScope(this.db, this.runId) });
 				if (reason) return { block: true, reason };
 			}
 			// IDA set up outside pi-security runs outside the sandbox and outside ida.use (docs/DESIGN.md §34.7).
-			if (this.plannerMode() && isForeignIdaTool(event.toolName))
+			if (front && isForeignIdaTool(event.toolName))
 				return {
 					block: true,
-					reason: `pi-security: during a security review run, binaries are analyzed by workers, not by you: IDA would run outside the sandbox and the approved rules. ${this.idaReady().ok ? "Have the user approve an allow ida.use rule, then dispatch an intent that names the binary; its worker gets the ida_* tools." : `IDA is not available to workers here (${(this.idaReady() as { reason: string }).reason}).`}`,
+					reason: `pi-security: during a security review run, binaries are analyzed by workers, not by you: IDA would run outside the sandbox and the approved rules. ${this.idaReady().ok ? "Have the user approve an allow ida.use rule; the planner then dispatches an intent that names the binary, and its worker gets the ida_* tools." : `IDA is not available to workers here (${(this.idaReady() as { reason: string }).reason}).`}`,
 				};
-			if (this.plannerMode()) {
+			if (front) {
 				const path = toolWritePath(event.toolName, event.input);
 				const reason = path ? this.planner().checkRecordWrite(path) : undefined;
 				if (reason) return { block: true, reason: `pi-security: ${reason}. Use the pi-security tools to change the review record.` };
 			}
 			if (event.toolName !== "subagent") return;
 			const input = event.input ?? {};
-			if (this.plannerMode() && JSON.stringify(input).includes(WORKER_AGENT) && !subagentControlTarget(input))
-				return { block: true, reason: "Use dispatch_intents to start pi-security workers; it enforces the concurrency limit and binds each worker to its intent." };
+			const text = JSON.stringify(input);
+			if (front && (text.includes(WORKER_AGENT) || text.includes(PLANNER_AGENT)) && !subagentControlTarget(input))
+				return { block: true, reason: "pi-security starts its planner and workers itself: the planner's rounds dispatch intents, with the concurrency limit and each worker bound to its intent. Record what the user wants with add_hint." };
 			const control = subagentControlTarget(input);
-			if (control && matchesWorkerRun(control.id, this.workerRunIds()))
+			if (control && matchesWorkerRun(control.id, this.engine.workerRunIds()))
 				return {
 					block: true,
-					reason: `Run ${control.id} is a pi-security worker. Control it through pi-security so the review record stays consistent: steer_intent to message a running worker, resume_intent to continue a failed or exhausted one, stop_intent to stop one. subagent status is still allowed.`,
+					reason: `Run ${control.id} is a pi-security worker. Control it through pi-security so the review record stays consistent: steer_intent to message a running worker, stop_intent to stop one. subagent status is still allowed.`,
 				};
 			return undefined;
 		});
@@ -662,23 +678,23 @@ export class SecurityReviewController {
 		pi.on("tool_execution_end", async (event) => {
 			this.activity.toolEnd(event.toolCallId, event.toolName, event.result, event.isError, event.durationMs);
 			if (!this.plannerMode() || event.isError) return;
-			if (event.toolName === `${MCP_TOOL_PREFIX}prove_goal` || event.toolName === `${MCP_TOOL_PREFIX}abandon_goal`) await this.checkCompletion();
-			else if (event.toolName.startsWith(MCP_TOOL_PREFIX)) this.refresh(true);
-			if (event.toolName === `${MCP_TOOL_PREFIX}define_run`) void this.prepareLabels();
-			if (event.toolName === `${MCP_TOOL_PREFIX}define_run` && (this.promptPhase === "scoping" || this.promptPhase === "continuing") && this.plannerPhase() === "active") this.startPhaseSwitch();
+			if (event.toolName.startsWith(MCP_TOOL_PREFIX)) this.refresh(true);
+			if (event.toolName !== `${MCP_TOOL_PREFIX}define_run`) return;
+			void this.prepareLabels();
+			// The scope is confirmed and recorded: the planner's first round starts. The front session's
+			// instructions change to "attending" with its next agent run.
+			if (this.run()?.status === "active") this.rounds.onDefined();
 		});
 		pi.on("message_end", async (event) => this.replaceNotice((event as { message?: unknown }).message) as never);
 		pi.on("message_end", async (event) => {
 			this.activity.message((event as { message?: unknown }).message);
-			const reply = (event as { message?: { role?: string; stopReason?: string; errorMessage?: string } }).message;
-			if (reply?.role === "assistant") this.plannerError = reply.stopReason === "error" ? reply.errorMessage || "unknown error" : undefined;
-			// Planner tokens and cost, per reply, while a run is live in this session (docs/DESIGN.md §19.2).
+			// The front session's tokens and cost, per reply, while a run is live in this session (docs/DESIGN.md §19.2).
 			const usage = messageUsage((event as { message?: unknown }).message);
 			if (usage && this.db && this.runId && this.plannerMode()) {
 				try {
-					addPlannerUsage(this.db, this.runId, usage, messageModel((event as { message?: unknown }).message));
+					addFrontUsage(this.db, this.runId, usage, messageModel((event as { message?: unknown }).message));
 				} catch {
-					// usage is informational; never disturb the planner
+					// usage is informational; never disturb the session
 				}
 			}
 		});
@@ -688,38 +704,25 @@ export class SecurityReviewController {
 		});
 		pi.on("agent_settled", async () => {
 			this.plannerBusy = false;
-			// The planner's run ended in a model API error: the run pauses, now that pi has given up retrying.
-			const failed = this.plannerFailed;
-			this.plannerFailed = undefined;
-			if (failed !== undefined) await this.pauseForFailure(`${MODEL_API_PAUSE} for the planner: ${failed}`);
-			// Workers stopped from outside while the planner was busy: the run pauses once it settles.
-			this.pauseIfStranded();
 			this.activityRun = undefined;
 			this.startingNotice = undefined;
-			if (this.phaseSwitch) this.finishPhaseSwitch();
-			// Changes that arrived while the planner was busy are delivered now, rendered fresh.
-			if (this.wakes.pending || this.policyNotices.length) this.scheduleWake();
 			this.refresh(true);
 		});
-		pi.on("agent_before_settle", async (event) => this.onBeforeSettle(event));
 		// context_with_system, not context: pi gives context handlers the conversation without its system
 		// messages, and when one returns a changed list it puts a single merged system message in front
 		// instead of the original ones. The request then begins differently from the previous one and
-		// nothing is read from the provider cache (measured on the first wake of every run, docs/DESIGN.md
-		// §8.4). Here the system messages pass through untouched, in place.
+		// nothing is read from the provider cache (docs/DESIGN.md §8.4). Here the system messages pass
+		// through untouched, in place.
 		pi.on("context_with_system" as never, (async (event: { messages: unknown[] }) => {
 			const messages = guardContext(event.messages as any[], {
 				hideWorkerNotifications: this.config.hideWorkerNotifications,
-				workerRunIds: new Set(this.runToIntent.keys()),
+				workerRunIds: this.engine.workerRunIds(),
 				...(this.declaredTools ? { declaredTools: this.declaredTools } : {}),
 				toolNotes: this.toolNotes,
 			});
 			return messages ? { messages: messages as any } : undefined;
 		}) as never);
 		pi.on("session_before_compact", async (event, ctx) => this.onBeforeCompact(event, ctx));
-		// The messages that showed the run state may be gone from the context (summarized, or on another
-		// branch): the next wake carries the whole state again.
-		for (const event of ["session_compact", "session_tree"] as const) pi.on(event as never, (async () => this.forgetOverview()) as never);
 	}
 
 	// ── session lifecycle ─────────────────────────────────────────
@@ -740,9 +743,11 @@ export class SecurityReviewController {
 
 		// A web UI kept across a session replacement serves this directory only (docs/web-ui/ARCHITECTURE.md §3.4).
 		await keepFor(ctx.cwd);
+		// Planner rounds run as agents inside this process and reach this session through the bridge.
+		setPlannerBridge(this.bridge());
 		this.registerWorkerAgent();
-		this.unsubs.push(this.pi.events.on(ASYNC_COMPLETE_EVENT, (payload) => void this.onWorkerComplete(payload as AsyncCompletePayload)));
-		this.unsubs.push(this.pi.events.on(CONTROL_EVENT, (payload) => this.onControlEvent(payload)));
+		this.unsubs.push(this.pi.events.on(ASYNC_COMPLETE_EVENT, (payload) => void this.engine.onWorkerComplete(payload as AsyncCompletePayload)));
+		this.unsubs.push(this.pi.events.on(CONTROL_EVENT, (payload) => this.engine.onControlEvent(payload)));
 		this.unsubs.push(
 			this.pi.events.on(ASK_BLOCKED_EVENT, (payload) => {
 				const p = payload as { active?: boolean; toolCallId?: string };
@@ -763,7 +768,7 @@ export class SecurityReviewController {
 		const live = getLiveRun(this.db!);
 		// IDA an earlier pi session left running (it quit or crashed with a call in flight, docs/DESIGN.md §34.6).
 		// Not while another session's run may have workers using it.
-		if (!live || isPaused(live) || (live.pi_session_id === this.sessionId && intentCounts(this.db!, live.id).running === 0)) void this.reapIda(live?.id, "by an earlier pi session");
+		if (!live || isPaused(live) || (live.pi_session_id === this.sessionId && intentCounts(this.db!, live.id).running === 0)) void this.engine.reapIda(live?.id, "by an earlier pi session");
 		if (!live) return;
 		if (isPaused(live)) {
 			// Nothing runs while paused; the footer says so and resume picks it up (docs/DESIGN.md §31).
@@ -772,7 +777,9 @@ export class SecurityReviewController {
 			ctx.ui.notify(`pi-security: run #${live.id} is paused. /security-review resume [message] continues it.`, "info");
 		} else if (live.pi_session_id === this.sessionId) {
 			await this.enterMode(live);
-			await this.reconcileWorkers();
+			await this.engine.reconcileWorkers();
+			// The run went on without this session for a while: a round reads where it stands.
+			if (live.status !== "scoping") this.rounds.trigger({ notice: "pi was started again while the run was in progress. Read the run state: intents may have ended meanwhile.", force: true });
 		} else {
 			ctx.ui.notify(`pi-security: run #${live.id} is ${live.status} in another session. Use /security-review resume to continue it here.`, "info");
 		}
@@ -784,9 +791,11 @@ export class SecurityReviewController {
 		this.sandboxStarted = false;
 		this.bashRegistered = false;
 		if (this.poller) clearInterval(this.poller);
-		if (this.wakeTimer) clearTimeout(this.wakeTimer);
 		if (this.footerClear) clearTimeout(this.footerClear);
-		this.poller = this.wakeTimer = this.footerClear = undefined;
+		this.poller = this.footerClear = undefined;
+		this.rounds.shutdown();
+		this.delegation.dispose();
+		setPlannerBridge(undefined);
 		for (const u of this.unsubs.splice(0)) u();
 		this.agentRegistration?.dispose();
 		this.agentRegistration = undefined;
@@ -794,8 +803,7 @@ export class SecurityReviewController {
 		this.browserAgentRegistration = undefined;
 		for (const r of this.idaAgentRegistrations.values()) r.dispose();
 		this.idaAgentRegistrations.clear();
-		if (this.idaReapTimer) clearTimeout(this.idaReapTimer);
-		this.idaReapTimer = undefined;
+		this.engine.shutdown();
 		this.panelOpen?.();
 		try {
 			this.db?.close();
@@ -805,7 +813,6 @@ export class SecurityReviewController {
 		this.db = undefined;
 		this.runId = undefined;
 		this.mcpRegistered = false;
-		this.runToIntent.clear();
 	}
 
 	private registerWorkerAgent(): void {
@@ -891,18 +898,10 @@ export class SecurityReviewController {
 
 	private async enterMode(run: RunRow): Promise<void> {
 		this.runId = run.id;
-		this.finishing = false;
-		this.phaseSwitch = false;
-		this.stallCount = 0;
-		this.wakes.clear();
-		this.lastWakeCursor = maxEventId(this.db!, run.id);
-		this.forgetOverview();
+		this.engine.enter(run, blockCursor(this.db!, run.id).maxId);
+		this.rounds.enter(run);
 		this.ensureRequestFile(run);
 		if (this.footerClear) clearTimeout(this.footerClear);
-		this.runToIntent.clear();
-		for (const i of listIntents(this.db!, run.id)) for (const rid of intentSubagentRunIds(i)) this.runToIntent.set(rid, i.id);
-		this.lastBlockId = blockCursor(this.db!, run.id).maxId;
-		this.refusalFlagged.clear();
 		this.ensureMcpServer();
 		this.ensureBash();
 		if (getEnforcement(this.db!, run.id)?.sandbox !== "disabled") {
@@ -916,6 +915,8 @@ export class SecurityReviewController {
 		await this.waitForPlannerTools(PLANNER_TOOLS_TIMEOUT_MS);
 		if (!this.poller) this.poller = setInterval(() => this.tick(), 1000);
 		this.refresh(true);
+		// Requests of the planner an earlier pi session did not get to show.
+		for (const req of pendingRequests(this.db!, run.id)) if (req.asked_by === "planner") this.announceRequest(req);
 		// A run in this session starts the web UI too (docs/web-ui/ARCHITECTURE.md §3.2).
 		await this.openWeb("run");
 	}
@@ -1020,11 +1021,21 @@ export class SecurityReviewController {
 		return { kind: "sandbox", sandbox: this.sandbox, fs: this.planner().sandboxFs(), upstream: !!this.upstream, inspect: this.planner().wantsInspection() };
 	}
 
+	/** The front session's request_policy_approval: check the draft, ask the user, and store what was approved. */
 	async requestPolicyApproval(params: { rules?: unknown; advisories?: unknown; reason?: unknown }, ctx: ExtensionContext): Promise<Record<string, unknown>> {
+		if (!ctx?.hasUI) throw new ReviewError("policy approval needs an interactive session");
+		const result = await this.decidePolicy(await this.preparePolicy(params), ctx);
+		const run = this.run();
+		if (result.approved === true && run && run.status !== "scoping")
+			this.rounds.trigger({ notice: `The user approved policy v${result.version} (requested through the user's session). It is in force for every worker; tell running workers with steer_intent if it matters to their work.` });
+		return result;
+	}
+
+	/** Check a policy draft against the run and this machine, and render what the user is to decide on. Throws when the draft cannot be approved. */
+	private async preparePolicy(params: { rules?: unknown; advisories?: unknown; reason?: unknown }) {
 		const db = this.db;
 		const run = this.run();
 		if (!db || !run || !isLive(run)) throw new ReviewError("there is no live security review run in this session");
-		if (!ctx?.hasUI) throw new ReviewError("policy approval needs an interactive session");
 		const reason = String(params?.reason ?? "").trim();
 		if (reason.length < 3) throw new ReviewError("reason is required");
 		let policy;
@@ -1076,7 +1087,13 @@ export class SecurityReviewController {
 			"",
 			...full,
 		].join("\n");
-		const question = "Approve this policy? It takes effect immediately for the planner and every worker of this run.";
+		return { db, run, reason, policy, previous, version, body, proxyNote, browserNote, idaNote, tunnelNotes };
+	}
+
+	/** Show a prepared policy to the user and store it when approved. */
+	private async decidePolicy(prepared: Awaited<ReturnType<SecurityReviewController["preparePolicy"]>>, ctx: ExtensionContext): Promise<Record<string, unknown>> {
+		const { db, run, reason, policy, previous, version, body, proxyNote, browserNote, idaNote, tunnelNotes } = prepared;
+		const question = "Approve this policy? It takes effect immediately for this session and every worker of this run.";
 		const key = `policy-${version}`;
 		this.askOpen.add(key);
 		this.refresh(true);
@@ -1114,6 +1131,8 @@ export class SecurityReviewController {
 				next: "Nothing changed. Revise the rules with the user's feedback and call request_policy_approval again, or ask the user what they want.",
 			};
 		}
+		// The run ended while the dialog was open: there is nothing left to enforce the policy on.
+		if (!isLive(getRun(db, run.id))) return { approved: false, feedback: "the run has ended", in_force: "none", next: "Nothing changed." };
 		const saved = savePolicy(db, run.id, policy, reason, { method: "ui.confirm", at: nowIso(), digest: createHash("sha256").update(`${body}\n\n${question}`).digest("hex") });
 		// Which IDA and ida-mcp the workers use, for the record (docs/DESIGN.md §34.3).
 		if (idaNote) addEvent(db, run.id, "ida_allowed", "system", idaNote.replace(/^Note: /, ""));
@@ -1126,7 +1145,7 @@ export class SecurityReviewController {
 			next:
 				run.status === "scoping"
 					? "Call define_run once the scope and goals are confirmed. Bash commands now follow this policy."
-					: "The new policy is in force for the planner and every worker. Tell running workers about changes that matter to them with steer_intent.",
+					: "The new policy is in force for every worker, and the planner is told in its next round.",
 		};
 	}
 
@@ -1340,47 +1359,10 @@ export class SecurityReviewController {
 		const reason = `User change in the control panel: ${lines.join("; ")}`;
 		const version = savePolicy(db, run.id, policy, reason, { method: "panel", at: nowIso(), digest: createHash("sha256").update(renderPolicy(policy)).digest("hex") });
 		addEvent(db, run.id, "policy_changed_by_user", "user", `policy v${version}: ${lines.join("; ")}`);
-		this.policyNotices.push(`The user changed the rules of engagement in the control panel (now policy v${version}): ${lines.join("; ")}. The change is already in force for you and every worker. Tell running workers with steer_intent if it matters to their work.`);
-		this.queueWake(undefined);
+		if (run.status !== "scoping")
+			this.rounds.trigger({ notice: `The user changed the rules of engagement in the control panel (now policy v${version}): ${lines.join("; ")}. The change is already in force for every worker. Tell running workers with steer_intent if it matters to their work.` });
 		this.refresh(true);
 		return { version };
-	}
-
-	/** Flag sandbox failures and workers that keep hitting the policy, so the planner sees them. */
-	private checkRefusals(): void {
-		const db = this.db;
-		const run = this.run();
-		if (!db || !run || !this.plannerMode()) return;
-		const fresh = listBlocks(db, run.id, { afterId: this.lastBlockId });
-		if (fresh.length) this.lastBlockId = fresh[fresh.length - 1]!.id;
-		for (const b of fresh) {
-			if (b.action !== "sandbox" || !b.intent_id) continue;
-			this.ctx?.ui.notify(`pi-security: the sandbox failed in the worker of ${labelOf(db, b.intent_id)}: ${b.reason}. Its commands are refused.`, "warning");
-			this.queueWake(b.intent_id);
-		}
-		const heavy = db
-			.prepare(
-				"SELECT intent_id, SUM(count) c FROM policy_blocks WHERE run_id = ? AND intent_id > 0 AND action <> 'sandbox' GROUP BY intent_id HAVING c >= ?",
-			)
-			.all(run.id, REFUSAL_ATTENTION_THRESHOLD) as Array<{ intent_id: number; c: number }>;
-		for (const h of heavy) {
-			if (this.refusalFlagged.has(h.intent_id)) continue;
-			this.refusalFlagged.add(h.intent_id);
-			const node = getNodeRow(db, h.intent_id);
-			if (!node || node.state !== "running") continue;
-			const targets = listBlocks(db, run.id, { intentId: h.intent_id })
-				.slice(-3)
-				.map((b) => `${b.action} ${b.target}`)
-				.join(", ");
-			if (
-				recordAttention(db, h.intent_id, {
-					reason: "policy_refusals",
-					message: `the policy refused ${h.c} accesses by this worker (${targets}); it may be working outside the approved scope`,
-					at: nowIso(),
-				})
-			)
-				this.queueWake(h.intent_id);
-		}
 	}
 
 	/**
@@ -1407,17 +1389,16 @@ export class SecurityReviewController {
 	private exitMode(): void {
 		if (this.poller) clearInterval(this.poller);
 		this.poller = undefined;
-		this.wakes.clear();
 		this.refresh(true);
 		// A run chosen in the control panel stays in the footer: it is what /security-review continue reopens.
 		if (this.chosenRunId === undefined) this.footerClear = setTimeout(() => this.ctx?.ui.setStatus(STATUS_KEY, undefined), 30_000);
 	}
 
 	/**
-	 * The language the planner prompt names. With outputLanguage "auto" the scoping phase names none:
-	 * the planner follows the user and declares the language in define_run.
+	 * The language the front session's prompt names. With outputLanguage "auto" the scoping phase names
+	 * none: the session follows the user and declares the language in define_run.
 	 */
-	private plannerLanguage(phase: PlannerPhase): string | undefined {
+	private plannerLanguage(phase: FrontPhase): string | undefined {
 		if (this.config.outputLanguage !== "auto") return this.config.outputLanguage;
 		const run = this.run();
 		return phase === "scoping" || !this.db || !run ? undefined : getRunLanguage(this.db, run.id)?.name;
@@ -1482,25 +1463,25 @@ export class SecurityReviewController {
 		return a.ok ? { available: true } : { available: false, reason: a.reason };
 	}
 
-	/** Planner section and tool selection for one agent run (see before_agent_start). */
+	/** The front session's prompt section and tool selection for one agent run (see before_agent_start). */
 	private applyPromptState(opts: { sections: Record<string, string | undefined>; selectedTools: string[] }, planner: boolean): void {
 		const phase = planner ? this.plannerPhase() : undefined;
 		this.promptPhase = phase;
 		if (phase)
-			opts.sections[PLANNER_SECTION_KEY] = plannerPrompt(this.plannerLanguage(phase), phase, this.config.maxWorkers, this.browserState(), !!this.webTools?.tools.length, this.detectedLanguage(), this.idaState());
+			opts.sections[PLANNER_SECTION_KEY] = frontPrompt(this.plannerLanguage(phase), phase, this.browserState(), !!this.webTools?.tools.length, this.detectedLanguage(), this.idaState());
 		else if (opts.sections[PLANNER_SECTION_KEY] !== undefined) delete opts.sections[PLANNER_SECTION_KEY];
 		const ownTools = [...PLANNER_TOOL_NAMES, ...CONTROL_TOOLS];
 		// request_user_login only while the policy allows the browser.
 		const db = this.db;
 		const run = this.run();
 		const browser = !!db && !!run && browserAllowed(getPolicy(db, run.id)?.policy);
-		const activeTools = browser ? ownTools : ownTools.filter((t) => !BROWSER_CONTROL_TOOLS.includes(t));
+		const attending = browser ? ATTENDING_TOOLS : ATTENDING_TOOLS.filter((t) => !BROWSER_CONTROL_TOOLS.includes(t));
 		const { selected, removed } = selectTools({
 			selected: opts.selectedTools,
 			planner,
 			tools: this.pi.getAllTools() as never,
 			ownTools,
-			phaseTools: phase === "scoping" || phase === "continuing" ? SCOPING_TOOLS : activeTools,
+			phaseTools: phase === "attending" ? attending : SCOPING_TOOLS,
 			ownPrefix: MCP_TOOL_PREFIX,
 			extraPlannerTools: [ASK_TOOL],
 			// IDA tools of other extensions or MCP servers are taken away while the run is live (docs/DESIGN.md §34.7).
@@ -1512,44 +1493,13 @@ export class SecurityReviewController {
 		this.declaredTools = planner ? new Set(selected) : undefined;
 	}
 
-	/** The live run's planner phase: scoping until define_run records the confirmed scope. */
-	private plannerPhase(): PlannerPhase {
+	/** The front session's phase in the live run: scoping until define_run records the confirmed scope, then attending. */
+	private plannerPhase(): FrontPhase {
 		const run = this.run();
-		if (run?.status !== "scoping") return "active";
+		if (run?.status !== "scoping") return "attending";
 		// A reopened run that was scoped before only adds to its scope and goals (docs/DESIGN.md §32).
 		return run.scope_confirmed_at && this.db && pendingContinuation(this.db, run.id) ? "continuing" : "scoping";
 	}
-
-	/**
-	 * define_run activated the run. The execution instructions and tools replace the scoping ones
-	 * together when the next agent run starts (prompt sections change only at that point; tools
-	 * added in the middle of a run were called with wrong names in end-to-end runs).
-	 */
-	private startPhaseSwitch(): void {
-		this.phaseSwitch = true;
-	}
-
-	/**
-	 * After the agent run that called define_run: start the first execution-phase run, unless the
-	 * planner already dispatched intents (the next wake then starts it).
-	 */
-	private finishPhaseSwitch(): void {
-		this.phaseSwitch = false;
-		const db = this.db;
-		const run = this.run();
-		if (!db || !run || !this.plannerMode() || this.finishing || run.status !== "active") return;
-		// In a reopened run only the intents since the user confirmed what it adds count (docs/DESIGN.md §32).
-		const since = listContinuations(db, run.id).at(-1)?.confirmed_at ?? "";
-		if (listIntents(db, run.id).some((i) => i.state !== "open" && i.created_at >= since)) return;
-		this.pi.sendMessage({ customType: PHASE_TYPE, content: activeMessage(run.id, !!since), display: true, details: { runId: run.id } }, { triggerTurn: true, deliverAs: "followUp" });
-	}
-
-	/** Every worker run id known for the current run, including runs replaced by resume_intent. */
-	private workerRunIds(): Set<string> {
-		return new Set(this.runToIntent.keys());
-	}
-
-	// ── command ───────────────────────────────────────────────────
 
 	private async onCommand(args: string, ctx: ExtensionCommandContext): Promise<void> {
 		this.ctx = ctx;
@@ -1668,7 +1618,7 @@ export class SecurityReviewController {
 	/** What a run needs before the planner starts: the user, pi-subagents, the worker agent, and ask_user_question. */
 	private async checkPrerequisites(ctx: ExtensionCommandContext): Promise<void> {
 		if (!ctx.hasUI) throw new Error("/security-review needs an interactive session (scope confirmation requires the user)");
-		if (!(await this.subagents.available())) throw new Error("pi-subagents is not available. Install it with: pi install npm:pi-subagents");
+		if (!(await this.engine.subagents.available())) throw new Error("pi-subagents is not available. Install it with: pi install npm:pi-subagents");
 		if (!this.agentRegistration) this.registerWorkerAgent();
 		if (!this.agentRegistration) throw new Error(`cannot register the security-worker agent: ${this.agentError}`);
 		if (!this.pi.getAllTools().some((t) => t.name === ASK_TOOL))
@@ -1720,14 +1670,15 @@ export class SecurityReviewController {
 		ctx.ui.notify(
 			`pi-security: run #${run.id} (${target.status}) continued in this session.${
 				status === "scoping" && target.scope_confirmed_at
-					? " The planner drafts what your message adds and asks you to confirm it; /security-review stop before then leaves the run as it was."
+					? " What your message adds is drafted and shown to you for confirmation; /security-review stop before then leaves the run as it was."
 					: ""
 			}`,
 			"info",
 		);
 		const content = this.numberingNote(run.id) + continueMessage({ runId: run.id, previous: target.status, withMessage: !!message, scoped: !!target.scope_confirmed_at, overview: renderOverviewText(db, run.id) });
-		this.lastWakeCursor = maxEventId(db, run.id);
-		this.rememberOverview(run.id);
+		// A stopped run continued without an instruction goes straight back to work: the planner's next round starts.
+		if (status === "active")
+			this.rounds.trigger({ notice: "The user continued this run after it was stopped. Intents the stop cancelled are not restarted: dispatch again what is still needed.", force: true });
 		this.pi.sendMessage({ customType: CONTINUE_TYPE, content, display: true, details: { runId: run.id } }, { triggerTurn: !message, deliverAs: "followUp" });
 		if (message) this.pi.sendUserMessage(message, { deliverAs: "followUp" });
 	}
@@ -1814,16 +1765,16 @@ export class SecurityReviewController {
 		if (this.runId !== live.id) {
 			this.runId = live.id;
 		}
-		// Stop means now: no further wake starts a turn, and the planner's turn in progress is aborted
+		// Stop means now: no further round starts, and the round and the turn in progress are stopped
 		// instead of being left to finish. finishRun stops every worker at once.
-		this.finishing = true;
-		this.wakes.clear();
+		this.engine.finishing = true;
+		this.rounds.stop(true);
 		if (!ctx.isIdle()) ctx.abort();
 		if (choice === keep) {
-			await this.finishRun("aborted", "stopped by user", false);
+			await this.engine.finishRun("aborted", "stopped by user", false);
 			return;
 		}
-		await this.finishRun("aborted", "stopped and deleted by user", false, { discard: true });
+		await this.engine.finishRun("aborted", "stopped and deleted by user", false, { discard: true });
 		ctx.ui.notify(this.removeRun(live.id), "info");
 	}
 
@@ -1837,8 +1788,8 @@ export class SecurityReviewController {
 		const choice = options[(await this.ask(ctx, { title: `Stop security review run #${runId}?`, body: "", choices: options, vertical: true, cancel: 1 })).choice ?? 1];
 		if (choice !== back) return;
 		this.runId = runId;
-		this.finishing = true;
-		this.wakes.clear();
+		this.engine.finishing = true;
+		this.rounds.stop(true);
 		if (!ctx.isIdle()) ctx.abort();
 		cancelContinuation(this.db!, runId);
 		this.exitMode();
@@ -1965,106 +1916,8 @@ export class SecurityReviewController {
 		}
 		if (live.pi_session_id !== this.sessionId || this.runId !== live.id || !this.plannerMode())
 			throw new Error(`run #${live.id} runs in another pi session; pause it there, or /security-review resume here first`);
-		const { running, kept } = await this.pauseLive(live.id, "user", "by the user", false);
-		ctx.ui.notify(`pi-security: run #${live.id} paused.${this.stoppedWords(running, kept)} /security-review resume [message] continues it.`, "info");
-	}
-
-	/** " 2 workers stopped, their sessions are kept." for a pause's notice; "" when no worker ran. */
-	private stoppedWords(running: number, kept: number): string {
-		if (!running) return "";
-		const sessions = kept < running ? ` (${kept} keep${kept === 1 ? "s its" : " their"} session)` : running === 1 ? ", its session is kept" : ", their sessions are kept";
-		return ` ${plural(running, "worker")} stopped${sessions}.`;
-	}
-
-	/**
-	 * Pause the live run of this session: the record first, then the planner's turn and every worker.
-	 * `keepWakes`: what the planner had not been told yet is kept for after resume (a pause the user
-	 * did not ask for); a pause by the user drops it, as the user's message leads the next turn.
-	 */
-	private async pauseLive(runId: number, actor: string, reason: string, keepWakes: boolean): Promise<{ running: number; kept: number }> {
-		const db = this.ensureDb();
-		this.pausing = true;
-		try {
-			if (this.wakeTimer) clearTimeout(this.wakeTimer);
-			this.wakeTimer = undefined;
-			if (keepWakes && this.wakes.pending) {
-				const taken = this.wakes.take();
-				this.pausedWakes = { ids: [...(this.pausedWakes?.ids ?? []), ...taken.ids], started: [...(this.pausedWakes?.started ?? []), ...taken.started] };
-			}
-			this.wakes.clear();
-			// The record first: a worker that ends while it is being paused is then read as paused, not failed.
-			setRunPaused(db, runId, actor, reason);
-			const ctx = this.ctx;
-			if (ctx && !ctx.isIdle()) ctx.abort();
-			// Every worker stops. One that already called complete_intent may still be writing its last
-			// reply; it is stopped too, and its intent then ends with the outcome it reported, not held.
-			const all = listIntents(db, runId, ["running"]);
-			const finished = all.filter((i) => i.body.outcome?.outcome);
-			const running = all.filter((i) => !i.body.outcome?.outcome);
-			for (const i of running) holdIntent(db, i.id, "session", "with the run");
-			await Promise.all(
-				finished.map(async (i) => {
-					const rid = i.body.subagent?.runId as string | undefined;
-					if (rid && !(await this.subagents.interrupt(rid)).success) await this.subagents.stop(rid);
-				}),
-			);
-			const results = await Promise.all(
-				running.map(async (i) => {
-					const rid = i.body.subagent?.runId as string | undefined;
-					if (!rid) {
-						setHoldMode(db, i.id, "restart");
-						return "restart";
-					}
-					const reply = await this.subagents.interrupt(rid);
-					if (reply.success) return "session";
-					// A worker that cannot be interrupted is stopped; a new worker takes its intent over on resume.
-					await this.subagents.stop(rid);
-					setHoldMode(db, i.id, "restart");
-					return "restart";
-				}),
-			);
-			// Paused workers reopen their databases on resume; IDA is not kept running in between.
-			this.scheduleIdaReap(5000, `when run #${runId} was paused`);
-			this.refresh(true);
-			return { running: running.length, kept: results.filter((r) => r === "session").length };
-		} finally {
-			this.pausing = false;
-		}
-	}
-
-	/**
-	 * The model API failed for the planner or a worker after pi's own retries (docs/DESIGN.md §35): the
-	 * run pauses as with /security-review pause, so nothing keeps failing or spends tokens on it, and the
-	 * user continues with /security-review resume once the cause is gone. Nothing resumes by itself.
-	 */
-	private async pauseForFailure(reason: string): Promise<void> {
-		const db = this.db;
-		const run = this.run();
-		if (!db || !run || !isLive(run) || isPaused(run) || this.finishing || this.pausing || run.pi_session_id !== this.sessionId) return;
-		try {
-			const { running, kept } = await this.pauseLive(run.id, "system", reason, true);
-			this.ctx?.ui.notify(`pi-security: run #${run.id} paused: ${reason}.${this.stoppedWords(running, kept)} /security-review resume [message] continues it when the cause is gone.`, "warning");
-		} catch (error) {
-			this.ctx?.ui.notify(`pi-security: run #${run.id} could not be paused after a model API failure: ${error instanceof Error ? error.message : String(error)}`, "error");
-		}
-	}
-
-	/**
-	 * Workers stopped outside pi-security (pi-subagents' stop) leave their intents held; once none runs
-	 * and the planner is not in a turn, the run is paused like /security-review pause (docs/DESIGN.md §31).
-	 */
-	private pauseIfStranded(): void {
-		const db = this.db;
-		const run = this.run();
-		if (!db || !run || !isLive(run) || isPaused(run) || this.finishing || this.pausing || this.plannerBusy) return;
-		if (intentCounts(db, run.id).running > 0) return;
-		if (!heldIntents(db, run.id).some((i) => !i.body.hold?.released)) return;
-		if (this.wakeTimer) clearTimeout(this.wakeTimer);
-		this.wakeTimer = undefined;
-		this.wakes.clear();
-		setRunPaused(db, run.id, "user", "its workers were stopped");
-		this.refresh(true);
-		this.ctx?.ui.notify(`pi-security: run #${run.id} paused: its workers were stopped. /security-review resume [message] continues it.`, "info");
+		const { running, kept } = await this.engine.pauseLive(live.id, "user", "by the user");
+		ctx.ui.notify(`pi-security: run #${live.id} paused.${this.engine.stoppedWords(running, kept)} /security-review resume [message] continues it.`, "info");
 	}
 
 	/**
@@ -2082,11 +1935,11 @@ export class SecurityReviewController {
 		}
 		const wasPaused = isPaused(live);
 		let held: NodeRow[];
-		this.resuming = true;
+		this.engine.resuming = true;
 		try {
 			if (wasPaused) setRunResumed(db, live.id, "user", message ? "by the user, with a message" : "by the user");
 			await this.enterMode(getRun(db, live.id)!);
-			await this.reconcileWorkers();
+			await this.engine.reconcileWorkers();
 			// Workers stopped before pause existed: their intents failed only because of the stop.
 			if (!wasPaused && intentCounts(db, live.id).running === 0) {
 				const stranded = strandedIntents(db, live.id);
@@ -2094,413 +1947,44 @@ export class SecurityReviewController {
 				if (stranded.length) addEvent(db, live.id, "run_status", "user", "run resumed: by the user; its stopped workers continue");
 			}
 			held = releaseHeld(db, live.id);
-			// What the planner had not been told when a model API failure paused the run: told with its next wake.
-			if (this.pausedWakes) {
-				for (const id of this.pausedWakes.ids) this.wakes.add(id);
-				this.wakes.add(undefined, this.pausedWakes.started);
-				this.pausedWakes = undefined;
-			}
 		} finally {
-			this.resuming = false;
+			this.engine.resuming = false;
 		}
 		await ctx.waitForIdle();
-		await this.pump();
+		await this.engine.pump();
 		this.refresh(true);
 		ctx.ui.notify(`pi-security: run #${live.id} resumed in this session.${held.length ? ` ${plural(held.length, "intent")} continue${held.length === 1 ? "s" : ""}.` : ""}`, "info");
-		if (!wasPaused && !held.length) {
-			// A run taken over from another session: the planner reads the current state.
-			this.sendWake(true);
+		const run = getRun(db, live.id)!;
+		if (run.status === "scoping") {
+			// The scope is not confirmed yet: this session goes on with it.
 			if (message) this.pi.sendUserMessage(message, { deliverAs: "followUp" });
+			else
+				this.pi.sendMessage(
+					{ customType: NOTICE_TYPE, content: `[pi-security] Run #${run.id} was resumed in this session. Read run_overview and continue where the scoping stopped.`, display: true, details: { runId: run.id } },
+					{ triggerTurn: true, deliverAs: "followUp" },
+				);
 			return;
 		}
-		const note = this.resumeNote(live.id, held.map((h) => h.id), !!message);
-		this.lastWakeCursor = maxEventId(db, live.id);
-		this.rememberOverview(live.id);
-		this.pi.sendMessage({ customType: RESUME_TYPE, content: note, display: true, details: { runId: live.id } }, { triggerTurn: !message, deliverAs: "followUp" });
-		if (message) this.pi.sendUserMessage(message, { deliverAs: "followUp" });
-	}
-
-	/** What the planner reads first after a pause: which intents continue and how. */
-	private resumeNote(runId: number, heldIds: number[], withMessage: boolean): string {
-		const db = this.db!;
-		const continuing = heldIds.map((id) => {
-			const n = getNodeRow(db, id)!;
+		// What the user says with resume is a direction for the planner, kept like every other one.
+		const hint = message ? addNote(db, run.id, "hint", "user", message) : undefined;
+		const lines = held.map((h) => {
+			const n = getNodeRow(db, h.id)!;
 			const last = (n.body.resumes as Array<{ message?: string }> | undefined)?.at(-1)?.message ?? "";
-			const how = n.state !== "running" ? ("waiting" as const) : /^continued/.test(last) ? ("session" as const) : ("restart" as const);
-			return { id: n.seq, title: n.title, how };
+			const how = n.state !== "running" ? "waits for a free worker slot" : /^continued/.test(last) ? "continues in its worker's session" : "was started again with a new worker, which reads what was already recorded";
+			return `${nodeLabel(n)} "${truncate(n.title, 80)}" ${how}`;
 		});
-		return this.numberingNote(runId) + resumeMessage({ runId, continuing, withMessage, overview: renderOverviewText(db, runId) });
-	}
-
-	// ── dispatch ──────────────────────────────────────────────────
-
-	async dispatchIntents(ids: number[]): Promise<Record<string, unknown>> {
-		const run = this.run();
-		if (!this.db || !run || !isLive(run)) throw new ReviewError("there is no live security review run in this session");
-		if (!Array.isArray(ids) || ids.length === 0) throw new ReviewError("intent_ids must list at least one intent");
-		let result: ReturnType<typeof queueIntents>;
-		try {
-			result = queueIntents(this.db, run.id, ids);
-		} catch (error) {
-			// Usually ids guessed before add_intents returned: name the intents that can be dispatched.
-			if (error instanceof ReviewError) throw new ReviewError(`${error.message}. ${this.openIntentsNote(run.id)}`);
-			throw error;
-		}
-		const { queued, skipped } = result;
-		const started = await this.pump();
-		const counts = intentCounts(this.db, run.id);
-		this.refresh(true);
-		return {
-			started,
-			queued_waiting: listIntents(this.db, run.id, ["queued"]).map((i) => i.id),
-			newly_queued: queued,
-			skipped,
-			running: counts.running,
-			capacity: this.config.maxWorkers,
-			next: "End your turn now. A pi-security wake message will start your next turn when workers finish.",
-		};
-	}
-
-	/** Usually numbers guessed before add_intents returned: name the intents that can be dispatched. */
-	private openIntentsNote(runId: number): string {
-		const open = listIntents(this.db!, runId, ["open"]).map((i) => nodeLabel(i));
-		return `Open intents: ${open.join(", ") || "none"}. Use the numbers add_intents returned, after it has returned.`;
-	}
-
-	/** dispatch_intents' result with intent numbers instead of internal ids. */
-	private shownDispatch(r: Record<string, unknown>): Record<string, unknown> {
-		const db = this.db!;
-		const nums = (v: unknown) => seqsOf(db, v as number[]);
-		return {
-			...r,
-			started: nums(r.started),
-			queued_waiting: nums(r.queued_waiting),
-			newly_queued: nums(r.newly_queued),
-			skipped: Object.fromEntries(Object.entries((r.skipped ?? {}) as Record<string, string>).map(([k, v]) => [String(seqOf(db, Number(k)) ?? k), v])),
-		};
-	}
-
-	private pump(): Promise<number[]> {
-		const next = this.pumpChain.then(() => this.pumpOnce()).catch(() => [] as number[]);
-		this.pumpChain = next;
-		return next;
-	}
-
-	private async pumpOnce(): Promise<number[]> {
-		const db = this.db;
-		const run = this.run();
-		if (!db || !run || !isLive(run) || isPaused(run) || this.finishing || this.resuming) return [];
-		const started: number[] = [];
-		while (intentCounts(db, run.id).running < this.config.maxWorkers) {
-			const intent = claimNextQueued(db, run.id);
-			if (!intent) break;
-			if (await this.spawnWorker(run, intent)) started.push(intent.id);
-		}
-		return started;
-	}
-
-	private async spawnWorker(run: RunRow, intent: NodeRow): Promise<boolean> {
-		const db = this.db!;
-		const goals = (db.prepare("SELECT n.seq, n.title FROM edges e JOIN nodes n ON n.id = e.dst WHERE e.src = ? AND e.rel = 'serves'").all(intent.id) as Array<{
-			seq: number;
-			title: string;
-		}>)
-			.map((g) => `goal #${g.seq} ${g.title}`)
-			.join("; ");
-		const artifactDir = this.artifactDir(intent);
-		mkdirSync(artifactDir, { recursive: true });
-		const binding: WorkerBinding = {
-			runId: run.id,
-			intentId: intent.id,
-			db: this.dbPath,
-			cwd: this.cwd,
-			artifactDir,
-			bashTimeoutSeconds: this.config.workerBashTimeoutSeconds,
-			sandbox: getEnforcement(db, run.id)?.sandbox === "disabled" ? "disabled" : "enforced",
-			...(this.upstream ? { upstreamProxy: this.upstream } : {}),
-			...(chooseBwrapPath(this.config.sandboxBwrapPath) ? { bwrapPath: chooseBwrapPath(this.config.sandboxBwrapPath) } : {}),
-			...(this.config.targetCaCerts.length ? { targetCaCerts: this.config.targetCaCerts } : {}),
-			activity: this.config.activityLog,
-		};
-		// The browser agent while the policy allows the browser and it is installed (docs/DESIGN.md §26.6).
-		const browser = browserAllowed(getPolicy(db, run.id)?.policy) && this.browserReady().ok;
-		if (this.webTools?.tools.length) binding.web = this.webTools.tools;
-		if (browser) binding.browser = { commandTimeoutSeconds: this.config.browserCommandTimeoutSeconds, idleTimeoutSeconds: this.config.browserIdleTimeoutSeconds };
-		// IDA agents while the policy allows IDA and it is installed (docs/DESIGN.md §34.5).
-		const idaState = idaAllowed(getPolicy(db, run.id)?.policy) ? this.idaReady() : undefined;
-		const ida = !!idaState?.ok && this.idaAgentRegistrations.has(workerAgentName({ browser, ida: true }));
-		if (ida && idaState?.ok)
-			binding.ida = { server: idaState.server, uv: idaState.uv, ...(idaState.uvx ? { uvx: idaState.uvx } : {}), root: this.idaRoot, executeTimeoutSeconds: this.config.idaExecuteTimeoutSeconds };
-		// An intent held by a pause (docs/DESIGN.md §31): its interrupted worker's session is revived when it
-		// can be; otherwise a new worker takes it over.
-		const hold = intent.body.hold as { mode?: string; run_id?: string | null; failure?: unknown } | undefined;
-		if (hold?.mode === "session" && hold.run_id) {
-			const why = hold.failure ? "The review run was paused because the model API failed, and the user has resumed it" : "The user paused the review run and has resumed it";
-			const revived = await this.subagents.resume(
-				hold.run_id,
-				`[pi-security] ${why}. Continue ${nodeLabel(intent)} where you stopped: finish what you were doing, record what you learn, and end with complete_intent.`,
-			);
-			if (revived.ok) {
-				this.runToIntent.set(revived.runId, intent.id);
-				continueHeldIntent(db, intent.id, { runId: revived.runId, asyncDir: revived.asyncDir }, "session");
-				return true;
-			}
-		}
-		const task = workerTask({ runId: run.id, intentId: intent.seq, title: intent.title, objective: intent.body.objective, doneWhen: intent.body.done_when, method: intent.body.method, goals, language: getRunLanguage(db, run.id)?.name });
-		const result = await this.subagents.spawn({
-			agent: workerAgentName({ browser, ida }),
-			task: hold ? `${task}\n\n${RESTART_NOTE}` : task,
-			cwd: this.cwd,
-			timeoutMs: this.config.workerTimeoutMinutes * 60_000,
-			extensionBindings: { [BINDING_NAMESPACE]: binding },
+		this.rounds.trigger({
+			force: true,
+			notice: `The run was ${wasPaused ? "paused and the user resumed it" : "taken up again in another pi session"}.${
+				lines.length ? ` These intents were held, not failed; they continue as they were, do not re-plan, split, or resume them: ${lines.join("; ")}.` : ""
+			}${hint ? ` The user gave a direction with it (hint #${hint}): ${truncate(message, 600)}` : ""}`,
 		});
-		if (!result.ok) {
-			finalizeIntent(db, intent.id, "failed", { completion: { success: false, summary: `worker could not be started: ${result.error}` } }, "system", "spawn failed");
-			this.queueWake(intent.id);
-			return false;
-		}
-		this.runToIntent.set(result.runId, intent.id);
-		if (hold) continueHeldIntent(db, intent.id, { runId: result.runId, asyncDir: result.asyncDir }, "restart");
-		else setIntentSubagent(db, intent.id, { runId: result.runId, asyncDir: result.asyncDir });
-		return true;
-	}
-
-	async stopIntent(intentId: number, reason: string): Promise<Record<string, unknown>> {
-		const run = this.run();
-		if (!this.db || !run || !isLive(run)) throw new ReviewError("there is no live security review run in this session");
-		const node = requestCancel(this.db, run.id, intentId, reason);
-		if (node.state === "running") {
-			const rid = node.body.subagent?.runId as string | undefined;
-			if (rid) {
-				const reply = await this.subagents.stop(rid);
-				if (!reply.success) return { intent_id: intentId, state: "running", note: `stop request failed: ${reply.error?.message ?? "unknown"}` };
-			}
-			return { intent_id: intentId, state: "stopping", note: "The worker is being stopped; recorded results are kept." };
-		}
-		this.refresh(true);
-		return { intent_id: intentId, state: node.state };
-	}
-
-	async steerIntent(intentId: number, message: string): Promise<Record<string, unknown>> {
-		const run = this.run();
-		if (!this.db || !run || !isLive(run)) throw new ReviewError("there is no live security review run in this session");
-		const node = getNodeRow(this.db, intentId);
-		if (!node || node.run_id !== run.id || node.kind !== "intent") throw new ReviewError(`the intent does not exist in run #${run.id}`);
-		const name = nodeLabel(node);
-		if (node.state !== "running") throw new ReviewError(`${name} is ${node.state}; only running intents can be steered${["failed", "exhausted"].includes(node.state) ? " (use resume_intent)" : ""}`);
-		const rid = node.body.subagent?.runId as string | undefined;
-		if (!rid) throw new ReviewError(`${name} has no worker yet`);
-		const reply = await this.subagents.steer(rid, `[pi-security planner, ${name}] ${message}`);
-		if (!reply.ok) throw new ReviewError(`the message could not be delivered: ${reply.error}`);
-		recordSteer(this.db, intentId, message, reply.delivery);
-		this.refresh(true);
-		return {
-			intent_id: intentId,
-			delivery: reply.delivery,
-			note: "The worker reads the message after its current tool call finishes; a running command is not interrupted.",
-		};
-	}
-
-	async resumeIntent(intentId: number, message: string): Promise<Record<string, unknown>> {
-		const run = this.run();
-		if (!this.db || !run || !isLive(run)) throw new ReviewError("there is no live security review run in this session");
-		const { node, subagentRunId } = requireResumable(this.db, run.id, intentId);
-		const name = nodeLabel(node);
-		const running = intentCounts(this.db, run.id).running;
-		if (running >= this.config.maxWorkers)
-			throw new ReviewError(`all ${this.config.maxWorkers} worker slots are busy; end your turn and resume after a wake, or stop an intent first`);
-		const text = `[pi-security planner] Continue ${name} in this session. ${message}
-First record anything you already learned with record_facts, then continue until done_when, and finish with complete_intent.`;
-		const reply = await this.subagents.resume(subagentRunId, text);
-		if (!reply.ok)
-			throw new ReviewError(
-				`the worker session could not be resumed (${reply.error}). Create a new intent with parent_ids ["${name}"] instead; it can read this intent's artifact directory.`,
-			);
-		markIntentResumed(this.db, intentId, { runId: reply.runId, asyncDir: reply.asyncDir }, message);
-		this.runToIntent.set(reply.runId, intentId);
-		this.refresh(true);
-		return { intent_id: intentId, state: "running", next: "End your turn now. A pi-security wake message will start your next turn when the worker finishes." };
 	}
 
 	/** A pi-subagents notice reached before_agent_start: keep its attention signal (the event may have been missed). */
 	private absorbNotice(message: unknown): void {
 		const m = message as { customType?: string; details?: unknown } | undefined;
-		if (m?.customType === CONTROL_NOTICE_TYPE) this.onControlEvent(m.details);
-	}
-
-	/** A worker needs attention (a tool open for long, no activity): record it and tell the planner. */
-	private onControlEvent(payload: unknown): void {
-		const db = this.db;
-		const e = controlEventOf(payload);
-		if (!db || !e?.runId || !this.plannerMode()) return;
-		const intentId = this.runToIntent.get(e.runId) ?? findIntentBySubagentRun(db, e.runId)?.id;
-		if (!intentId) return;
-		const node = getNodeRow(db, intentId);
-		if (!node || node.state !== "running" || node.body.subagent?.runId !== e.runId) return;
-		const at = new Date(Number.isFinite(e.ts) ? Number(e.ts) : Date.now()).toISOString();
-		if (node.body.attention?.at === at && node.body.attention?.reason === e.reason) return;
-		const recorded = recordAttention(db, intentId, {
-			reason: String(e.reason ?? "attention"),
-			message: String(e.message ?? "the worker needs attention").replace(WORKER_AGENT_PREFIX, ""),
-			at,
-			...(e.currentTool ? { tool: e.currentTool } : {}),
-			...(e.currentToolDurationMs ? { tool_seconds: Math.round(e.currentToolDurationMs / 1000) } : {}),
-			...(e.elapsedMs ? { idle_seconds: Math.round(e.elapsedMs / 1000) } : {}),
-			...(e.currentPath ? { path: e.currentPath } : {}),
-		});
-		if (recorded) {
-			this.queueWake(intentId);
-			this.refresh(true);
-		}
-	}
-
-	private async onWorkerComplete(payload: AsyncCompletePayload): Promise<void> {
-		const db = this.db;
-		if (!db || !payload?.id) return;
-		let intentId = this.runToIntent.get(payload.id);
-		if (!intentId) {
-			await new Promise((r) => setTimeout(r, 500));
-			intentId = this.runToIntent.get(payload.id) ?? findIntentBySubagentRun(db, payload.id)?.id;
-		}
-		if (!intentId) return;
-		const node = getNodeRow(db, intentId);
-		this.recordWorkerUsage(node, payload.results?.[0]?.sessionFile);
-		if (!node || node.state !== "running") return;
-		// A late event from a worker session that resume_intent already replaced.
-		if (node.body.subagent?.runId && node.body.subagent.runId !== payload.id) return;
-		// Stopped from outside (pi-subagents' stop or interrupt), or ended while the run pauses: the
-		// intent waits for resume instead of failing, and the planner is not woken (docs/DESIGN.md §31).
-		const first0 = payload.results?.[0] as { stopped?: boolean; interrupted?: boolean; state?: string } | undefined;
-		const interrupted = payload.state === "paused" || first0?.interrupted === true || first0?.state === "paused";
-		const stopped = payload.stopped === true || payload.state === "stopped" || first0?.stopped === true || first0?.state === "stopped";
-		// The model API failed for this worker (docs/DESIGN.md §35): its intent waits in its session instead
-		// of failing, the planner is not woken, and the whole run pauses, as the others would meet the same.
-		// A worker that fails the same way while the run pauses, or after, is held the same way.
-		if (this.config.pauseOnProviderError && !node.body.cancel && !node.body.outcome?.outcome && !this.finishing && !interrupted && !stopped && payload.success !== true) {
-			const first = payload.results?.[0];
-			const diagnosis = diagnoseWorker(first?.sessionFile, { summary: String(payload.summary ?? ""), error: first?.error });
-			if (isModelApiFailure(diagnosis.cause)) {
-				const words = failureWords(diagnosis);
-				holdIntent(db, intentId, "session", `${MODEL_API_PAUSE}: ${words}`, diagnosis);
-				this.refresh(true);
-				await this.pauseForFailure(`${MODEL_API_PAUSE} for the worker of ${nodeLabel(node)}: ${words}`);
-				return;
-			}
-		}
-		if (!node.body.cancel && !node.body.outcome?.outcome && !this.finishing && (interrupted || stopped || this.pausing || isPaused(this.run()))) {
-			holdIntent(db, intentId, interrupted ? "session" : "restart", interrupted ? "its worker was interrupted" : "its worker was stopped");
-			// A worker stopped from outside may have been killed in the middle of an IDA call (docs/DESIGN.md §34.6).
-			if (this.runId && intentCounts(db, this.runId).running === 0) this.scheduleIdaReap(5000, "after its workers were stopped");
-			this.refresh(true);
-			this.pauseIfStranded();
-			return;
-		}
-		let state: IntentState;
-		if (node.body.cancel) state = "cancelled";
-		else if (node.body.outcome?.outcome) state = node.body.outcome.outcome as IntentState;
-		else state = payload.success ? "done" : "failed";
-		const first = payload.results?.[0];
-		const completion = {
-			success: payload.success === true,
-			state: payload.state,
-			summary: truncate(String(payload.summary ?? first?.output ?? "").replace(WORKER_AGENT_PREFIX, ""), 2000),
-			...(first?.error ? { error: truncate(first.error, 500) } : {}),
-			...(first?.sessionFile ? { session_file: first.sessionFile } : {}),
-			...(!node.body.outcome && state === "done" ? { note: "worker ended without complete_intent" } : {}),
-			...(state === "failed" ? { diagnosis: diagnoseWorker(first?.sessionFile, { summary: String(payload.summary ?? ""), error: first?.error }) } : {}),
-		};
-		finalizeIntent(db, intentId, state, { completion, attention: null }, "system", completion.summary.slice(0, 120));
-		this.queueWake(intentId);
-		const started = await this.pump();
-		if (started.length) this.queueWake(undefined, started);
-		if (this.runId && intentCounts(db, this.runId).running === 0) this.scheduleIdaReap(15_000, "after the last worker ended");
-		this.refresh(true);
-	}
-
-	/**
-	 * IDA processes of this directory that no running worker needs any more (docs/DESIGN.md §34.6). IDA
-	 * exits by itself when its last lease goes; one still running `delayMs` later with no worker running
-	 * is held by a call that never ended (a worker killed in the middle of it). It is told to save and
-	 * exit, and killed if it does not.
-	 */
-	private scheduleIdaReap(delayMs: number, reason: string): void {
-		if (this.idaReapTimer) clearTimeout(this.idaReapTimer);
-		const runId = this.runId;
-		this.idaReapTimer = setTimeout(() => {
-			this.idaReapTimer = undefined;
-			const db = this.db;
-			const run = runId && db ? getRun(db, runId) : undefined;
-			if (db && run && isLive(run) && intentCounts(db, run.id).running > 0) return;
-			void this.reapIda(runId, reason);
-		}, delayMs);
-		this.idaReapTimer.unref?.();
-	}
-
-	private async reapIda(runId: number | undefined, reason: string): Promise<void> {
-		const root = this.idaRoot;
-		try {
-			const left = ownedIda(root);
-			if (!left.length) return;
-			const r = await endIda(left, root, 5000);
-			if (this.db && runId && (r.terminated.length || r.killed.length))
-				addEvent(
-					this.db,
-					runId,
-					"ida_ended",
-					"system",
-					`IDA left running ${reason}: ${r.terminated.length ? `process ${r.terminated.join(", ")} saved and exited` : ""}${r.terminated.length && r.killed.length ? "; " : ""}${r.killed.length ? `process ${r.killed.join(", ")} was killed (changes since its last save are lost)` : ""}`,
-				);
-		} catch {
-			// best effort: a process left here is found again at the next reap
-		}
-	}
-
-	/** Worker tokens and cost from its session file, replaced in full each time it ends (docs/DESIGN.md §19.2). */
-	private recordWorkerUsage(node: NodeRow | undefined, sessionFile: string | undefined): void {
-		if (!this.db || !node || !sessionFile) return;
-		try {
-			const usage = sessionUsage(sessionFile);
-			if (usage) setWorkerUsage(this.db, node.run_id, node.id, sessionFile, usage, sessionModel(sessionFile));
-		} catch {
-			// informational only
-		}
-	}
-
-	private async reconcileWorkers(): Promise<void> {
-		const db = this.db;
-		const run = this.run();
-		if (!db || !run) return;
-		for (const intent of listIntents(db, run.id, ["running"])) {
-			const rid = intent.body.subagent?.runId as string | undefined;
-			if (!rid) {
-				finalizeIntent(db, intent.id, "failed", { completion: { success: false, summary: "worker was never started (session ended during dispatch)" } }, "system", "lost");
-				this.queueWake(intent.id);
-				continue;
-			}
-			const reply = await this.subagents.status(rid);
-			const snapshot = (reply.data?.asyncSnapshot?.runs as Array<{ id: string; state: string }> | undefined)?.find((r) => r.id === rid);
-			const state = snapshot?.state ?? reply.data?.details?.state;
-			if (!reply.success && !snapshot) {
-				await this.onWorkerComplete({ id: rid, success: false, state: "lost", summary: `worker status unavailable: ${reply.error?.message ?? "unknown"}` });
-			} else if (state && !["queued", "running", "paused"].includes(state)) {
-				await this.onWorkerComplete({ id: rid, success: state === "complete", state, summary: reply.data?.text ?? "" });
-			}
-		}
-		await this.pump();
-	}
-
-	// ── wake, stall, completion ───────────────────────────────────
-
-	/** The planner may no longer have the last run state in its context: the next wake carries all of it. */
-	private forgetOverview(): void {
-		this.overviewBaseline = undefined;
-		this.wakesSinceFull = 0;
-	}
-
-	/** A message with the whole run state (resume, continue) is being sent: later wakes are compared with it. */
-	private rememberOverview(runId: number): void {
-		this.overviewBaseline = overviewBaseline(this.db!, runId);
-		this.wakesSinceFull = 0;
+		if (m?.customType === CONTROL_NOTICE_TYPE) this.engine.onControlEvent(m.details);
 	}
 
 	/**
@@ -2518,190 +2002,205 @@ First record anything you already learned with record_facts, then continue until
 		}
 	}
 
-	/** Remember a change for the next wake. Nothing is sent while the planner is busy. */
-	private queueWake(intentId: number | undefined, started: number[] = []): void {
-		this.wakes.add(intentId, started);
-		if (!this.plannerBusy) this.scheduleWake();
-	}
-
-	private scheduleWake(): void {
-		if (this.wakeTimer) clearTimeout(this.wakeTimer);
-		this.wakeTimer = setTimeout(() => this.sendWake(false), this.config.wakeDebounceMs);
-	}
-
 	/**
-	 * Render the wake message from the DB now and consume the pending changes. Returns undefined when
-	 * there is nothing to report or the run is no longer live, so a finished run never gets a wake.
-	 */
-	/**
-	 * A pi-subagents notice about our workers that joins a planner run in progress is replaced, as it
-	 * enters the conversation, by a wake rendered from the DB at that moment (docs/DESIGN.md §22). The
-	 * planner then sees the results before its next step, and no request is sent with nothing new in it,
-	 * which the provider rejects.
+	 * A pi-subagents notice about security workers that joins a turn of this session is replaced, as it
+	 * enters the conversation, by one neutral line (docs/DESIGN.md §22): workers report to the planner's
+	 * rounds, and pi-subagents' generic recovery hints must not reach this session's model.
 	 */
 	private replaceNotice(message: unknown): { message: Record<string, unknown> } | undefined {
 		const m = message as Record<string, any> | undefined;
-		if (!m || m.role !== "custom" || !this.config.hideWorkerNotifications || !isWorkerNotice(m, this.workerRunIds())) return undefined;
+		if (!m || m.role !== "custom" || !this.config.hideWorkerNotifications || !isWorkerNotice(m, this.engine.workerRunIds())) return undefined;
 		if (m === this.startingNotice) {
 			this.startingNotice = undefined;
 			return undefined;
 		}
 		this.absorbNotice(m);
-		const run = this.run();
-		const live = !!run && this.plannerMode() && !this.finishing;
-		const wake = live ? this.takeWake(false, true) : undefined;
-		if (wake) this.stallCount = 0;
-		const replacement = wake ?? {
-			customType: NOTICE_TYPE,
-			content: live ? noChangeMessage(run!.id) : endedWorkerMessage(),
-			display: false,
-			details: live ? { runId: run!.id } : {},
-		};
-		return { message: { role: "custom", timestamp: m.timestamp ?? Date.now(), ...replacement } };
+		return { message: { role: "custom", timestamp: m.timestamp ?? Date.now(), customType: NOTICE_TYPE, content: workerNoticeMessage(), display: false, details: {} } };
 	}
 
-	private takeWake(force: boolean, joining = false): { customType: string; content: string; display: true; details: Record<string, unknown> } | undefined {
+	// ── planner rounds ────────────────────────────────────────────
+
+	/** The agent a planner round runs as. Registered anew for every round, so its instructions follow the run. */
+	private plannerAgentDefinition() {
 		const db = this.db;
 		const run = this.run();
-		if (!db || !run || !this.plannerMode() || this.finishing) {
-			this.wakes.clear();
-			this.policyNotices = [];
-			return undefined;
-		}
-		if (!force && !this.wakes.pending && !this.policyNotices.length) return undefined;
-		if (countOpenGoals(db, run.id) === 0 && listGoals(db, run.id).length > 0) {
-			this.wakes.clear();
-			this.policyNotices = [];
-			return undefined;
-		}
-		if (this.wakeTimer) clearTimeout(this.wakeTimer);
-		this.wakeTimer = undefined;
-		const { ids, started } = this.wakes.take();
-		// Kept in the changes, which a superseded wake keeps too.
-		const numbering = this.numberingNote(run.id).replace(/^\[pi-security\] /, "- ").trim();
-		const changes = [numbering, ...this.policyNotices.splice(0).map((n) => `- ${n}`), renderWakeChanges(db, ids, started)].filter(Boolean).join("\n");
-		const toEvent = maxEventId(db, run.id);
-		const fromEvent = this.lastWakeCursor + 1;
-		this.lastWakeCursor = toEvent;
-		// A wake that joins a run in progress names the intents created but not started, which the planner
-		// may have planned without the changes this wake reports.
-		const undispatched = joining ? listIntents(db, run.id, ["open"]).map((i) => i.seq) : [];
-		// Only the sections that differ from what the planner was last shown; the whole state when that
-		// is unknown, and again after FULL_WAKE_EVERY wakes so a missed case cannot last.
-		const state = renderOverviewDelta(db, run.id, this.wakesSinceFull >= FULL_WAKE_EVERY - 1 ? undefined : this.overviewBaseline);
-		this.overviewBaseline = state.baseline;
-		this.wakesSinceFull = state.full ? 0 : this.wakesSinceFull + 1;
+		const language = this.config.outputLanguage !== "auto" ? this.config.outputLanguage : db && run ? getRunLanguage(db, run.id)?.name : undefined;
 		return {
-			customType: WAKE_TYPE,
-			content: wakeMessage({ runId: run.id, time: new Date().toLocaleTimeString(), fromEvent, toEvent, changes, overview: state.text, full: state.full, undispatched }),
-			display: true,
-			details: { runId: run.id, changes, fromEvent, toEvent, full: state.full, sections: state.shown },
+			description: "Plans one round of a pi-security review run: reads the review record, dispatches intents, and judges goals. Started by pi-security only.",
+			systemPrompt: plannerPrompt(language, this.config.maxWorkers, this.browserState(), !!this.webTools?.tools.length, this.idaState()),
+			systemPromptMode: "replace" as const,
+			tools: ["read", "grep", "find", "ls", ...plannerToolDeclarations().map((t) => t.name)],
+			subagentOnlyExtensions: [join(new URL("..", import.meta.url).pathname, "child", "planner-ext.ts")],
+			defaultContext: "fresh" as const,
+			defaultTimeoutMs: (this.config.plannerTimeoutMinutes + 1) * 60_000,
+			inheritProjectContext: false,
+			inheritGlobalContext: false,
+			inheritSkills: false,
+			// Without plannerModel a round uses the model of this session.
+			model: this.config.plannerModel ?? "inherit",
 		};
 	}
 
-	private sendWake(force: boolean): void {
-		this.wakeTimer = undefined;
-		// The planner became busy after the timer was set: deliver after it settles instead.
-		if (this.plannerBusy) return;
-		const wake = this.takeWake(force);
-		if (wake) this.pi.sendMessage(wake, { triggerTurn: true, deliverAs: "followUp" });
+	/** This session's thinking level, when a planner round can be started with it. */
+	private sessionThinking(): string | undefined {
+		try {
+			const level = String(this.pi.getThinkingLevel());
+			return (PLANNER_THINKING_LEVELS as readonly string[]).includes(level) ? level : undefined;
+		} catch {
+			return undefined;
+		}
 	}
 
-	private onBeforeSettle(event: { entries: any[]; outcome: string }): { entries: any[]; continue: boolean } | undefined {
+	/** What a planner round's tools work on. */
+	private plannerCallContext(): PlannerCallContext {
+		return {
+			db: this.db!,
+			role: "planner",
+			cwd: this.cwd,
+			dataDir: this.baseDir,
+			engine: this.engine,
+			announce: (request) => this.announceRequest(request),
+			draftPolicy: (params) => this.draftPolicy(params),
+			endingSoon: () => this.rounds.endingSoon(),
+			changed: async (tool) => {
+				if (tool === "prove_goal" || tool === "abandon_goal") await this.engine.checkCompletion();
+				this.refresh(true);
+			},
+		};
+	}
+
+	/** How planner rounds, which run as agents inside this process, reach this session (src/orchestrator/planner-bridge.ts). */
+	private bridge(): PlannerBridge {
+		return {
+			tools: () => plannerToolDeclarations(),
+			call: async (name, args) => {
+				// Tools are served to the round in progress only: an agent run that someone else started gets nothing.
+				if (!this.db || !this.rounds.current() || !this.plannerMode()) throw new Error("pi-security: no planner round is in progress; this tool was not run. Stop now.");
+				return callPlannerTool(name, this.plannerCallContext(), args);
+			},
+			toolStart: (id, name, input) => this.roundActivity.toolStart(id, name, input),
+			toolEnd: (id, name, result, isError, durationMs) => this.roundActivity.toolEnd(id, name, result, isError, durationMs),
+			message: (message) => this.roundActivity.message(message),
+			refuseWrite: (toolName, input) => {
+				const path = toolWritePath(toolName, input);
+				const reason = path ? this.planner().checkRecordWrite(path) : undefined;
+				return reason ? `pi-security: ${reason}. Use the pi-security tools to change the review record.` : undefined;
+			},
+		};
+	}
+
+	/** The run waits for the user: said in the status line, as a notification, and to the front session's model. */
+	private tellAttention(runId: number, openGoals: number, failure?: string): void {
+		this.ctx?.ui.notify(
+			failure
+				? `pi-security: run #${runId} needs your attention: its planner rounds failed several times in a row (${truncate(failure, 300)}). No further round is tried until you give a direction; /security-review pause holds the run.`
+				: `pi-security: run #${runId} needs your attention: no work is in progress and ${openGoals} goal(s) are open.`,
+			failure ? "error" : "warning",
+		);
+		this.pi.sendMessage({ customType: ATTENTION_TYPE, content: attentionMessage(runId, openGoals, failure ? truncate(failure, 300) : undefined), display: true, details: { runId } }, { triggerTurn: true, deliverAs: "followUp" });
+	}
+
+	/** add_hint of the front session. */
+	private addHint(text: string): Record<string, unknown> {
 		const db = this.db;
 		const run = this.run();
-		if (!db || !run || !this.plannerMode() || this.finishing) return undefined;
-		// The run ends in an error after pi's own retries: it pauses once it has settled (docs/DESIGN.md §35).
-		if (event.outcome === "error" && this.config.pauseOnProviderError) this.plannerFailed = failureWords({ cause: "model_error", last_error: this.plannerError });
-		if (event.outcome !== "completed") return undefined;
-		// define_run was just called: let the run settle so the next one starts with the execution
-		// instructions (finishPhaseSwitch) instead of nudging the planner under the scoping ones.
-		if (this.phaseSwitch) return undefined;
-		// Worker changes that arrived during this run: continue the run with a fresh wake instead of
-		// settling, so the planner never decides on state it has not seen.
-		if (this.wakes.pending || this.policyNotices.length) {
-			const wake = this.takeWake(false);
-			if (wake) {
-				this.stallCount = 0;
-				return { entries: [...event.entries, { type: "custom_message", ...wake }], continue: true };
+		if (!db || !run || !isLive(run) || run.status === "scoping") throw new ReviewError("there is no active security review run in this session");
+		const id = addNote(db, run.id, "hint", "user", text);
+		this.rounds.trigger({ notice: `The user gave a direction (hint #${id}): ${truncate(text, 600)}` });
+		this.refresh(true);
+		return { hint_id: id, next: isPaused(run) ? "The run is paused; the planner reads it in its first round after /security-review resume." : "The planner reads it in its next round, which starts now." };
+	}
+
+	/** retire_hint of the front session. */
+	private retireHint(hintId: number, reason: string): Record<string, unknown> {
+		const db = this.db;
+		const run = this.run();
+		if (!db || !run || !isLive(run)) throw new ReviewError("there is no live security review run in this session");
+		const hint = retireNote(db, run.id, hintId, "hint", "user", reason);
+		this.rounds.trigger({ notice: `The user withdrew the direction hint #${hint.id} ("${truncate(hint.text, 300)}"): ${truncate(reason, 300)}. It no longer applies; work already dispatched for it may need to be stopped or steered.` });
+		this.refresh(true);
+		return { retired: hint.id, next: "The planner is told in its next round." };
+	}
+
+	// ── requests of the planner to the user ───────────────────────
+
+	/** request_policy_approval of a planner round: the draft is checked now and decided by the user later. */
+	private async draftPolicy(params: { rules?: unknown; advisories?: unknown; reason?: unknown }): Promise<UserRequest> {
+		const prepared = await this.preparePolicy(params);
+		const request = createRequest(prepared.db, {
+			runId: prepared.run.id,
+			kind: "policy",
+			askedBy: "planner",
+			title: `policy version ${prepared.version}: ${truncate(prepared.reason, 100)}`,
+			body: prepared.body,
+			payload: { params: { rules: params.rules, advisories: params.advisories, reason: params.reason } },
+		});
+		this.announceRequest(request);
+		return request;
+	}
+
+	/** Show a request of the planner to the user, after the ones already waiting. A later round is told the answer. */
+	private announceRequest(request: UserRequest): void {
+		this.requestChain = this.requestChain
+			.then(() => this.showRequest(request.id))
+			.catch((error) => {
+				this.ctx?.ui.notify(`pi-security: request #${request.id} of the planner could not be shown: ${(error as Error).message}`, "error");
+			});
+	}
+
+	private async showRequest(id: number): Promise<void> {
+		const db = this.db;
+		const ctx = this.ctx;
+		const request = db ? getRequest(db, id) : undefined;
+		// Without a user interface the request stays pending; the next session that takes up the run shows it.
+		if (!db || !ctx?.hasUI || !request || request.state !== "pending") return;
+		const run = getRun(db, request.run_id);
+		if (!run || !isLive(run) || this.runId !== run.id) return void cancelRequest(db, id, "the run is not live in this session");
+		const key = `request-${id}`;
+		this.askOpen.add(key);
+		this.refresh(true);
+		let notice: string;
+		try {
+			if (request.kind === "policy") {
+				let result: Record<string, unknown>;
+				try {
+					result = await this.decidePolicy(await this.preparePolicy(request.payload.params ?? {}), ctx);
+				} catch (error) {
+					cancelRequest(db, id, `the draft can no longer be approved: ${(error as Error).message}`);
+					this.rounds.trigger({ notice: `Your policy request #${id} was not shown to the user: ${truncate((error as Error).message, 300)}. Nothing changed.` });
+					return;
+				}
+				if (!answerRequest(db, id, { approved: result.approved === true, ...(result.version ? { version: result.version } : {}), ...(result.feedback ? { feedback: result.feedback } : {}) }, "dialog")) return;
+				notice =
+					result.approved === true
+						? `The user approved your policy request #${id}: policy v${result.version} is in force. Tell running workers with steer_intent if it matters to their work.`
+						: `The user rejected your policy request #${id}${result.feedback && result.feedback !== "(no feedback given)" ? ` with this feedback: ${truncate(String(result.feedback), 300)}` : ""}. Nothing changed; do not propose the same rules again.`;
+			} else {
+				const options = (request.payload.options ?? []) as string[];
+				const descriptions = (request.payload.descriptions ?? []) as string[];
+				const other = "Other (type an answer)";
+				const answer = await this.ask(ctx, {
+					title: `pi-security: the planner of run #${run.id} asks`,
+					body: [String(request.payload.question ?? request.body), "", ...options.map((o, i) => `- ${o}${descriptions[i] ? `: ${descriptions[i]}` : ""}`)].join("\n"),
+					choices: [...options, other],
+					vertical: true,
+					feedback: { choice: options.length, prompt: "Your answer:" },
+				});
+				if (answer.choice === undefined || (answer.choice === options.length && !answer.feedback)) {
+					if (!cancelRequest(db, id, "the user closed the question without an answer")) return;
+					notice = `Your request #${id} ("${truncate(request.title, 120)}") was closed by the user without an answer. Do not ask the same again; go on with what the record supports.`;
+				} else {
+					const choice = answer.choice === options.length ? String(answer.feedback) : options[answer.choice]!;
+					if (!answerRequest(db, id, { choice, ...(answer.choice === options.length ? { typed: true } : {}) }, "dialog")) return;
+					notice = `The user answered your request #${id} ("${truncate(request.title, 120)}"): ${truncate(choice, 300)}.`;
+				}
 			}
-		}
-		if (run.status !== "active") return undefined;
-		const open = countOpenGoals(db, run.id);
-		const counts = intentCounts(db, run.id);
-		if (open === 0 || counts.running + counts.queued > 0) {
-			this.stallCount = 0;
-			return undefined;
-		}
-		const cursor = maxEventId(db, run.id);
-		if (cursor !== this.stallCursor) this.stallCount = 0;
-		if (this.stallCount >= MAX_STALL_INTERVENTIONS) {
-			setRunStatus(db, run.id, "needs_attention", "system", "no work in progress while goals remain open");
-			this.stallCount = 0;
-			this.ctx?.ui.notify(`pi-security: run #${run.id} needs your attention: no work is in progress and ${open} goal(s) are open.`, "warning");
+		} finally {
+			this.askOpen.delete(key);
 			this.refresh(true);
-			return undefined;
 		}
-		this.stallCount++;
-		this.stallCursor = cursor;
-		return {
-			entries: [...event.entries, { type: "custom_message", customType: STALL_TYPE, content: stallMessage(run.id, open), display: true, details: { runId: run.id } }],
-			continue: true,
-		};
-	}
-
-	private async checkCompletion(): Promise<void> {
-		const db = this.db;
-		const run = this.run();
-		if (!db || !run || !isLive(run) || this.finishing) return;
-		// A run continued with an instruction is scoping with every earlier goal resolved: it ends only after
-		// the user confirmed what the instruction adds (docs/DESIGN.md §32).
-		if (run.status === "scoping") return this.refresh(false);
-		if (listGoals(db, run.id).length > 0 && countOpenGoals(db, run.id) === 0) await this.finishRun("completed", "all goals resolved", true);
-		else this.refresh(false);
-	}
-
-	/** End the run: stop workers, cancel pending intents, write the report, leave planner mode. */
-	private async finishRun(status: RunStatus, reason: string, final: boolean, opts: { discard?: boolean } = {}): Promise<string> {
-		const db = this.db!;
-		const runId = this.runId!;
-		this.finishing = true;
-		if (this.wakeTimer) clearTimeout(this.wakeTimer);
-		this.wakeTimer = undefined;
-		this.wakes.clear();
-		// The record is closed first, then every running worker is told to stop at the same time
-		// (pi-subagents signals the worker's process group), so one slow reply does not delay the others.
-		const stops: string[] = [];
-		for (const intent of listIntents(db, runId, ["running", "queued", "open"])) {
-			const rid = intent.body.subagent?.runId as string | undefined;
-			if (intent.state === "running" && rid) stops.push(rid);
-			finalizeIntent(db, intent.id, "cancelled", { cancel: { reason: `run ${status}: ${reason}` } }, "system", `run ${status}`);
-		}
-		setRunStatus(db, runId, status, status === "aborted" ? "user" : "system", reason);
-		await Promise.allSettled(stops.map((rid) => this.subagents.stop(rid)));
-		// Stopped workers close their IDA sessions; what is still running a few seconds later is ended.
-		this.scheduleIdaReap(5000, `when run #${runId} ended`);
-		if (opts.discard) {
-			// The caller deletes the run; no report is written.
-			this.exitMode();
-			return "";
-		}
-		const reportFile = join(this.runDir(runId), "report.md");
-		mkdirSync(this.runDir(runId), { recursive: true });
-		writeFileSync(reportFile, renderReport(db, runId, { runDir: this.runDir(runId), version: SERVER_VERSION, labels: labelPack(db, getRunLanguage(db, runId)?.name) }));
-		const shown = relative(this.cwd, reportFile);
-		setReportPath(db, runId, shown);
-		// The MCP server stays registered, so parallel sibling calls (e.g. two prove_goal) still complete;
-		// the next agent run no longer declares the pi-security tools.
-		this.exitMode();
-		if (final) {
-			this.pi.sendMessage(
-				{ customType: FINAL_TYPE, content: finalMessage(runId, status, shown), display: true, details: { runId } },
-				{ triggerTurn: true, deliverAs: "followUp" },
-			);
-		}
-		this.ctx?.ui.notify(`pi-security: run #${runId} ${status}. Report: ${shown}`, "info");
-		return shown;
+		markApplied(db, id);
+		this.rounds.trigger({ notice });
 	}
 
 	// ── confirmation and compaction ───────────────────────────────
@@ -2765,8 +2264,10 @@ First record anything you already learned with record_facts, then continue until
 	// ── UI ────────────────────────────────────────────────────────
 
 	private footerOpts() {
-		const phase: Phase = this.askOpen.size ? "awaiting_user" : this.plannerBusy ? "planner" : "idle";
-		return { phase, maxWorkers: this.config.maxWorkers, shortcut: this.config.panelShortcut, theme: this.ctx?.ui.theme, continueHint: !!this.db && !getLiveRun(this.db) };
+		// A planner round in progress shows with its number; while the run is scoping, this session does the planner's part.
+		const round = this.rounds.current()?.round;
+		const phase: Phase = this.askOpen.size ? "awaiting_user" : round || (this.plannerBusy && this.run()?.status === "scoping") ? "planner" : "idle";
+		return { phase, maxWorkers: this.config.maxWorkers, shortcut: this.config.panelShortcut, theme: this.ctx?.ui.theme, continueHint: !!this.db && !getLiveRun(this.db), ...(round ? { round } : {}) };
 	}
 
 	/** This session's run while it is live; otherwise the run chosen in the control panel, if any. */
@@ -2793,11 +2294,11 @@ First record anything you already learned with record_facts, then continue until
 	private tick(): void {
 		this.ticks++;
 		this.refresh(false);
-		if (this.ticks % 2 === 0) this.checkRefusals();
-		// Poll-based completion detection backs up the tool_execution_end hook.
-		if (this.ticks % 5 === 0) void this.checkCompletion();
+		if (this.ticks % 2 === 0) this.engine.checkRefusals();
+		// Poll-based completion detection backs up the check after a round's prove_goal or abandon_goal.
+		if (this.ticks % 5 === 0) void this.engine.checkCompletion();
 		// A run adopted from another session does not receive pi-subagents completion events.
-		if (this.adopted && this.ticks % 15 === 0) void this.reconcileWorkers();
+		if (this.adopted && this.ticks % 15 === 0) void this.engine.reconcileWorkers();
 	}
 
 	private async togglePanel(ctx: ExtensionContext, tab?: PanelTab): Promise<void> {

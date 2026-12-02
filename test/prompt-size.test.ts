@@ -1,5 +1,5 @@
-// Size and coverage of what pi-security adds to model requests (docs/DESIGN.md §18): the planner's
-// prompt section and tools per phase, and a worker's prompt and tools. The ceilings keep later edits
+// Size and coverage of what pi-security adds to model requests (docs/DESIGN.md §18): the front
+// session's prompt section and tools per phase, a planner round's prompt and tools, and a worker's. The ceilings keep later edits
 // from growing the requests unnoticed; the phrases check that guidance moved, not disappeared.
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -11,10 +11,15 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { openDb } from "../src/core/db.ts";
 import { createServer, slimSchema } from "../src/mcp/server.ts";
 import type { Role } from "../src/mcp/tools.ts";
-import { BROWSER_CONTROL_TOOLS, CONTROL_TOOLS, MCP_TOOL_PREFIX, SCOPING_TOOLS, SecurityReviewController } from "../src/orchestrator/controller.ts";
+import { ATTENDING_TOOLS, BROWSER_CONTROL_TOOLS, CONTROL_TOOLS, MCP_TOOL_PREFIX, SCOPING_TOOLS, SecurityReviewController } from "../src/orchestrator/controller.ts";
+import { plannerToolDeclarations } from "../src/orchestrator/planner-tools.ts";
+import { renderOverviewText, renderWakeChanges } from "../src/core/overview.ts";
+import { addNote, MAX_ACTIVE_NOTES, NOTE_MAX_CHARS, renderNotes } from "../src/core/rounds.ts";
+import { recordFacts } from "../src/core/store.ts";
+import { activeRun, tempDb } from "./helpers.ts";
 import { browserToolDescription } from "../src/browser/tool.ts";
 import { idaToolDefinitions } from "../src/ida/tool.ts";
-import { plannerPrompt, workerPrompt } from "../src/prompts.ts";
+import { frontPrompt, plannerPrompt, roundMessage, workerPrompt } from "../src/prompts.ts";
 import { FakePi } from "./support/fake-pi.ts";
 
 interface ToolText {
@@ -52,14 +57,24 @@ function controlTools(): ToolText[] {
 
 const size = (tools: ToolText[]) => tools.reduce((n, t) => n + t.text.length, 0);
 
-test("model-facing size per phase stays under its ceiling", async () => {
-	const all = [...(await mcpTools("planner")), ...controlTools()];
-	const planner = all.filter((t) => !BROWSER_CONTROL_TOOLS.includes(t.name));
-	const scopingTools = planner.filter((t) => SCOPING_TOOLS.includes(t.name));
-	// The longest variants: scoping without a known language (outputLanguage "auto"), active with a language named.
-	const scoping = plannerPrompt(undefined, "scoping", 8, { available: true }, true).length + size(scopingTools);
-	const active = plannerPrompt("Portuguese", "active", 8, { available: true }, true).length + size(planner);
-	const activeBrowser = plannerPrompt("Portuguese", "active", 8, { available: true }, true).length + size(all);
+// Ceilings in characters. They keep later edits from growing the requests unnoticed.
+const SCOPING_MAX = 15_700;
+const ATTENDING_MAX = 15_500;
+const ATTENDING_BROWSER_MAX = 16_700;
+const ROUND_MAX = 25_500;
+
+/** The tools of a planner round, as its agent declares them (src/orchestrator/planner-tools.ts). */
+const roundTools = (): ToolText[] => plannerToolDeclarations().map((t) => ({ name: t.name, text: `${t.name}${t.description}${JSON.stringify(t.parameters)}` }));
+
+test("model-facing size per role and phase stays under its ceiling", async () => {
+	const front = [...(await mcpTools("planner")), ...controlTools()];
+	const scopingTools = front.filter((t) => SCOPING_TOOLS.includes(t.name));
+	const attendingTools = front.filter((t) => ATTENDING_TOOLS.includes(t.name));
+	// The longest variants: scoping without a known language (outputLanguage "auto"), the others with a language named.
+	const scoping = frontPrompt(undefined, "scoping", { available: true }, true).length + size(scopingTools);
+	const attending = frontPrompt("Portuguese", "attending", { available: true }, true).length + size(attendingTools.filter((t) => !BROWSER_CONTROL_TOOLS.includes(t.name)));
+	const attendingBrowser = frontPrompt("Portuguese", "attending", { available: true }, true).length + size(attendingTools);
+	const round = plannerPrompt("Portuguese", 8, { available: true }, true).length + size(roundTools());
 	const workerTools = size(await mcpTools("worker"));
 	// Workers with web tools (docs/DESIGN.md §28.2) also get those tools' descriptions, which belong to the other extension.
 	const web = ["web_search", "fetch_content", "get_search_content"];
@@ -70,21 +85,18 @@ test("model-facing size per phase stays under its ceiling", async () => {
 		.map((t) => `${t.name}${t.description}${JSON.stringify(t.parameters)}`)
 		.join("").length;
 	const workerIda = workerPrompt({ browser: true, web, ida: { maxTimeoutSeconds: 120 } }).length + workerTools + browserToolDescription().length + 200 + idaTools;
-	// Before docs/DESIGN.md §18: planner 28,748 characters in both phases, worker 15,465.
-	console.log(`planner scoping ${scoping}, planner active ${active} (${activeBrowser} with the browser allowed), worker ${worker} (${workerBrowser} with the browser, ${workerIda} with the browser and IDA) characters`);
-	// Raised from 13,000 / 21,500 / 12,500 for the output language (docs/DESIGN.md §25): the directive is now always
-	// present, and define_run takes the language. Raised again from 13,500 / 21,600 for the browser (docs/DESIGN.md §26):
-	// the planner is told whether workers can have one, and request_policy_approval takes browser.use. Raised again for
-	// docs/DESIGN.md §28: which network clients reach the policy, and the workers' web tools.
-	// Raised from 14,900 / 24,600 / 25,800 for IDA (docs/DESIGN.md §34): one line on whether workers can have it,
-	// and ida.use in request_policy_approval.
-	assert.ok(scoping <= 15_400, `planner scoping phase: ${scoping} characters`);
+	console.log(
+		`front scoping ${scoping}, front attending ${attending} (${attendingBrowser} with the browser allowed), planner round ${round}, worker ${worker} (${workerBrowser} with the browser, ${workerIda} with the browser and IDA) characters`,
+	);
+	// With one session as planner (before planner rounds): scoping 15,400, active 25,050 (26,250 with the browser).
+	assert.ok(scoping <= SCOPING_MAX, `front session, scoping: ${scoping} characters`);
 	// A run continued with an instruction (docs/DESIGN.md §32) declares the scoping tools with its own section.
-	const continuing = plannerPrompt("Portuguese", "continuing", 8, { available: true }, true).length + size(scopingTools);
-	assert.ok(continuing <= scoping, `planner continuing phase: ${continuing} characters`);
-	// Raised from 24,500 / 25,700 for docs/DESIGN.md §33: fields that take several kinds of record show how to write one.
-	assert.ok(active <= 25_050, `planner active phase: ${active} characters`);
-	assert.ok(activeBrowser <= 26_250, `planner active phase with the browser allowed: ${activeBrowser} characters`);
+	const continuing = frontPrompt("Portuguese", "continuing", { available: true }, true).length + size(scopingTools);
+	assert.ok(continuing <= scoping, `front session, continuing: ${continuing} characters`);
+	assert.ok(attending <= ATTENDING_MAX, `front session, attending: ${attending} characters`);
+	assert.ok(attendingBrowser <= ATTENDING_BROWSER_MAX, `front session, attending with the browser allowed: ${attendingBrowser} characters`);
+	// A round's instructions and tools are sent once per round, with nothing before them to read from a cache.
+	assert.ok(round <= ROUND_MAX, `planner round: ${round} characters`);
 	// Raised from 14,700 / 16,750 for the 35 finding types (docs/DESIGN.md §17.11): report_finding's category
 	// carries the selection procedure and a hint per type, since the names alone do not decide among 35.
 	// Raised from 17,800 / 19,850 / 23,600: report_finding asks for backticks around code, which the web UI shows as inline code.
@@ -92,10 +104,31 @@ test("model-facing size per phase stays under its ceiling", async () => {
 	assert.ok(workerBrowser <= 19_950, `worker with the browser: ${workerBrowser} characters`);
 	// Only workers of runs whose policy allows IDA get its section and tools (docs/DESIGN.md §34.5).
 	assert.ok(workerIda <= 23_700, `worker with the browser and IDA: ${workerIda} characters`);
-	// Korean runs add the style rules (docs/DESIGN.md §25.3) to the planner prompt and to each worker task, nothing else.
-	const koreanExtra = plannerPrompt("Korean", "active", 8, { available: true }, true).length - plannerPrompt("English", "active", 8, { available: true }, true).length;
+	// Korean runs add the style rules (docs/DESIGN.md §25.3) to the prompts and to each worker task, nothing else.
+	const koreanExtra = plannerPrompt("Korean", 8, { available: true }, true).length - plannerPrompt("English", 8, { available: true }, true).length;
 	console.log(`Korean style rules: ${koreanExtra} characters`);
 	assert.ok(koreanExtra <= 1_400, `Korean style rules: ${koreanExtra} characters`);
+});
+
+// What a round is told besides its instructions: the round message. Its size follows the run, not the
+// number of rounds before it, which is what keeps a long run's rounds the same price.
+test("a round message carries the run state once, whatever round it is", () => {
+	const t = tempDb();
+	try {
+		const { run, intentId } = activeRun(t.db, t.dir);
+		recordFacts(t.db, intentId, [{ title: "Org handler lacks tenant check", evidence: "src/org.ts:42", confidence: "observed" }]);
+		const message = (round: number) =>
+			roundMessage({ runId: run.id, round, time: "t", minutes: 10, lead: "", changes: renderWakeChanges(t.db, [intentId], []), notes: renderNotes(t.db, run.id), requests: "", leads: "", overview: renderOverviewText(t.db, run.id) });
+		const first = message(2);
+		assert.equal(message(40).length, first.length + 1, "round 40 is as long as round 2, but for the digit");
+		assert.equal(first.split("Run state:").length, 2);
+		assert.ok(first.length <= 2_500, `a round message of a small run: ${first.length} characters`);
+		// Every active note is read again in every round: twelve notes of the longest kind are the most there can be.
+		for (let i = 0; i < MAX_ACTIVE_NOTES; i++) addNote(t.db, run.id, "note", "planner", "n".repeat(NOTE_MAX_CHARS));
+		assert.ok(renderNotes(t.db, run.id).length <= MAX_ACTIVE_NOTES * (NOTE_MAX_CHARS + 40) + 300, "the notes section has an upper bound");
+	} finally {
+		t.cleanup();
+	}
 });
 
 test("listed schemas leave out keywords the model does not need, and tools still validate them", async () => {
@@ -110,45 +143,68 @@ test("listed schemas leave out keywords the model does not need, and tools still
 	});
 });
 
-/** Guidance that docs/DESIGN.md §18 moved between the prompt, tool descriptions, and wake messages. */
-const PLANNER_GUIDANCE: Array<[string, RegExp]> = [
-	["control workers only through pi-security tools", /never with the\s+subagent tool/],
+/** Guidance of the front session: the prompt of each phase and the tools declared in it. */
+const FRONT_GUIDANCE: Array<[string, RegExp, Array<"scoping" | "attending">]> = [
+	["no control of workers or the planner through the subagent tool", /with the subagent tool/, ["scoping", "attending"]],
+	["policy written from concrete values, never widened", /never widen them on your own/, ["scoping", "attending"]],
+	["hosts needed besides the target", /package registry/, ["scoping", "attending"]],
+	["http.request only on request", /Write http\.request rules only when the user limits methods or paths/, ["scoping", "attending"]],
+	["path rule examples", /"a\.com except \/b"/, ["scoping", "attending"]],
+	["path traversal checks", /path traversal checks/, ["scoping", "attending"]],
+	["advisories", /go into advisories/, ["scoping", "attending"]],
+	["switched off by the user", /switched_off_by_user/, ["scoping", "attending"]],
+	["no routing around refusals", /Never route\s+around it/, ["scoping", "attending"]],
+	["no catch-all deny", /never add a catch-all deny/, ["scoping", "attending"]],
+	["record tools have a prefix, control tools do not", /have no\s+prefix/, ["scoping", "attending"]],
+	["low impact", /low-impact verification/, ["scoping", "attending"]],
+	["prior runs", /get_run_overview/, ["scoping"]],
+	["one confirmation", /exactly once using ask_user_question/, ["scoping"]],
+	["goal example", /tenant-scoped endpoint/, ["scoping"]],
+	["limits go into the record", /Limits the\s+user set for the review[^.]*go into the plan\s+or the scope's assumptions/, ["scoping"]],
+	["answers come from the record", /Never\s+state a result the record does not show/, ["attending"]],
+	["directions become hints", /record it with add_hint in the user's words/, ["attending"]],
+	["hints are withdrawn only on the user's word", /never withdraw a direction on your\s+own judgment/, ["attending"]],
+	["no intents from the front session", /Do not create intents yourself/, ["attending"]],
+	["the target is left to the workers", /Do not examine or test the target yourself/, ["attending"]],
+];
+
+/** Guidance of a planner round: its prompt and its tools. */
+const ROUND_GUIDANCE: Array<[string, RegExp]> = [
+	["rounds start fresh", /Each round starts fresh: you remember nothing of earlier\s+rounds/],
+	["the record is the only output", /The review record is your only memory and\s+your only output/],
+	["no bash", /You have no bash/],
 	["policy written from concrete values, never widened", /never widen them on your own/],
-	["hosts needed besides the target", /package registry/],
-	["http.request only on request", /Write http\.request rules only when the user limits methods or paths/],
-	["path rule examples", /"a\.com except \/b"/],
-	["path traversal checks", /path traversal checks/],
-	["advisories", /go into advisories/],
-	["switched off by the user", /switched_off_by_user/],
-	["no routing around refusals", /Never route\s+around it/],
-	["prior runs", /get_run_overview/],
-	["one confirmation", /exactly once using ask_user_question/],
-	["goal example", /tenant-scoped endpoint/],
+	["no directing workers around refusals", /Never direct\s+workers around it/],
+	["policy drafts do not wait", /a later\s+round tells you the answer\. Do not wait for it/],
 	["chains are split", /Never put a chain in one intent/],
 	["survey intent", /survey intent/],
 	["fan out on leads", /Fan out on leads/],
-	["at most maxWorkers intents per wake", /at most 8 new intents per wake/],
+	["leads are closed", /closed with dismiss_lead and a reason/],
+	["prior runs are leads", /Records of prior runs are leads to check again, not evidence/],
+	["at most maxWorkers intents per round", /at most 8 new intents per round/],
 	["prove_goal evidence", /directly\s+satisfy the goal's success criteria/],
 	["provisional facts", /provisional/],
+	["notes are judgments, not evidence", /Notes\s+are not evidence: never write what is true of the target into a note/],
+	["records win over notes", /where the records disagree with it, follow the records/],
+	["hints are the user's", /Hints are the user's directions\. Follow them; you cannot retire them/],
 	["firm rule", /Firm rule/],
-	["abandon only with consent", /abandon_goal\s+only after the user agrees/],
+	["abandon only with consent", /abandon_goal\s+only with the number of a request the user answered in favor of abandoning/],
 	["low impact", /low-impact verification/],
-	["limits from the request", /Keep to limits the user's request sets/],
-	["record tools have a prefix, control tools do not", /have no\s+prefix/],
-	["no catch-all deny", /never add a catch-all deny/],
+	["limits from the request and the directions", /Keep to limits the user's request and directions set/],
 ];
 
-test("planner guidance is present once per phase where it applies", async () => {
+test("guidance is present where it applies: the front session per phase, and the planner's rounds", async () => {
 	const tools = [...(await mcpTools("planner")), ...controlTools()];
-	const scoping = `${plannerPrompt("en", "scoping")}\n${tools.filter((t) => SCOPING_TOOLS.includes(t.name)).map((t) => t.text).join("\n")}`;
-	const active = `${plannerPrompt("en", "active")}\n${tools.map((t) => t.text).join("\n")}`;
-	const scopingOnly = ["prior runs", "one confirmation", "goal example"];
-	const activeOnly = ["chains are split", "survey intent", "fan out on leads", "at most maxWorkers intents per wake", "prove_goal evidence", "provisional facts", "firm rule", "abandon only with consent"];
-	for (const [name, re] of PLANNER_GUIDANCE) {
-		if (!activeOnly.includes(name)) assert.match(scoping, re, `scoping: ${name}`);
-		if (!scopingOnly.includes(name) || name === "prior runs") assert.match(active, re, `active: ${name}`);
-	}
-	for (const t of controlTools()) assert.ok(!t.text.includes("Use dispatch_intents to start"), "no prompt guidelines repeat the planner prompt");
+	const texts = {
+		scoping: `${frontPrompt("en", "scoping")}\n${tools.filter((t) => SCOPING_TOOLS.includes(t.name)).map((t) => t.text).join("\n")}`,
+		attending: `${frontPrompt("en", "attending")}\n${tools.filter((t) => ATTENDING_TOOLS.includes(t.name)).map((t) => t.text).join("\n")}`,
+	};
+	for (const [name, re, phases] of FRONT_GUIDANCE) for (const phase of phases) assert.match(texts[phase], re, `front session, ${phase}: ${name}`);
+	// Planning is not the front session's: its instructions do not carry the planner's.
+	for (const phase of ["scoping", "attending"] as const) assert.doesNotMatch(texts[phase], /Never put a chain in one intent|Fan out on leads|Firm rule/, phase);
+	const round = `${plannerPrompt("en")}\n${roundTools().map((t) => t.text).join("\n")}`;
+	for (const [name, re] of ROUND_GUIDANCE) assert.match(round, re, `planner round: ${name}`);
+	assert.doesNotMatch(round, /ask_user_question|mcp__pi_security__|wake/, "a round has no question tool, no prefixed tools, and no wakes");
 });
 
 test("worker guidance moved into tool descriptions is still there", async () => {
@@ -173,18 +229,26 @@ test("worker guidance moved into tool descriptions is still there", async () => 
 		assert.match(text, re);
 });
 
-test("the planner may add as many intents per wake as workers run at once", () => {
-	assert.match(plannerPrompt("en", "active", 3), /Add at most 3 new intents per wake/);
-	assert.match(plannerPrompt("en", "active"), /Add at most 8 new intents per wake/);
-	assert.doesNotMatch(plannerPrompt("en", "active", 3) + plannerPrompt("en", "scoping", 3), /MAX_NEW/);
+test("the planner may add as many intents per round as workers run at once", () => {
+	assert.match(plannerPrompt("en", 3), /Add at most 3 new intents per round/);
+	assert.match(plannerPrompt("en"), /Add at most 8 new intents per round/);
+	assert.doesNotMatch(plannerPrompt("en", 3) + frontPrompt("en", "scoping") + frontPrompt("en", "attending"), /MAX_NEW/);
 });
 
 // A control tool the prompt does not name is called with the record tools' prefix (docs/DESIGN.md §18.4).
-test("the active planner prompt names every control tool, without the prefix", () => {
-	const text = plannerPrompt(undefined, "active", 8, { available: true });
+test("the front session's prompt names every control tool, without the prefix; a round's tools have none", () => {
+	const text = frontPrompt(undefined, "attending", { available: true });
 	for (const name of CONTROL_TOOLS) {
 		assert.match(text, new RegExp(`\\b${name}\\b`), `${name} is named`);
 		assert.ok(!text.includes(`${MCP_TOOL_PREFIX}${name}`), `${name} has no prefix`);
 	}
 	assert.match(text, /control tool request_user_login \(no prefix/);
+	for (const t of roundTools()) assert.ok(!t.name.startsWith(MCP_TOOL_PREFIX), t.name);
+	// Every tool a round's instructions and round message name is one it has.
+	const names = new Set(roundTools().map((t) => t.name));
+	const told = plannerPrompt("en") + roundMessage({ runId: 1, round: 1, time: "t", minutes: 10, lead: "", changes: "", notes: "", requests: "", leads: "x", overview: "", undispatched: [1] });
+	for (const name of ["update_plan", "add_intents", "dispatch_intents", "dismiss_lead", "prove_goal", "get_node", "judge_record", "add_note", "request_user_decision", "abandon_goal", "request_policy_approval", "stop_intent"]) {
+		assert.ok(names.has(name), `${name} is a tool of the round`);
+		assert.match(told, new RegExp(`\\b${name}\\b`), `${name} is named`);
+	}
 });

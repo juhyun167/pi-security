@@ -2,7 +2,7 @@
 
 English | [한국어](README-ko.md)
 
-pi-security is an extension for the [pi](https://github.com/earendil-works/pi) coding agent that runs security reviews. You request a review with `/security-review`. The agent you are talking to (the planner) agrees the scope and the network access rules with you, then runs up to 8 separate agents (workers) in parallel to find and verify vulnerabilities (findings). When the review ends it writes a report with evidence and reproduction steps.
+pi-security is an extension for the [pi](https://github.com/earendil-works/pi) coding agent that runs security reviews. You request a review with `/security-review`. The agent you are talking to agrees the scope and the network access rules with you. A separate planner then takes over: it works in short rounds, each starting from the review record, and runs up to 8 separate agents (workers) in parallel to find and verify vulnerabilities (findings). When the review ends pi-security writes a report with evidence and reproduction steps.
 
 ## 1. Requirements
 
@@ -11,7 +11,7 @@ pi-security is an extension for the [pi](https://github.com/earendil-works/pi) c
 | Operating system | macOS or Linux |
 | pi | 1.5 or later |
 | Node.js | 22.19 or later |
-| pi extensions | [pi-subagents](https://github.com/nicobailon/pi-subagents) 0.89 or later and [@juicesharp/rpiv-ask-user-question](https://www.npmjs.com/package/@juicesharp/rpiv-ask-user-question) |
+| pi extensions | [pi-subagents](https://github.com/nicobailon/pi-subagents) 0.90 or later and [@juicesharp/rpiv-ask-user-question](https://www.npmjs.com/package/@juicesharp/rpiv-ask-user-question) |
 | Sandbox tools | On Linux: `bubblewrap`, `socat`, `ripgrep` |
 | Optional | Web search for workers needs [pi-web-access](https://www.npmjs.com/package/pi-web-access). Binary analysis needs IDA Pro 9.4 or later, [uv](https://github.com/astral-sh/uv), and [ida-mcp](https://github.com/HexRaysSA/ida-mcp). |
 
@@ -50,9 +50,9 @@ Start pi in the directory that holds the review target and write your request af
 
 After you enter the request:
 
-1. **Scope:** The planner shows a draft of the targets and goals as a question. Approve it, or type what to change.
-2. **Rules:** A dialog shows the network access rules the planner proposes. No network connection is allowed until you approve them.
-3. **Review:** Workers do the review, and the status line at the bottom of the screen shows progress. You can message the planner at any time to change direction.
+1. **Scope:** Your session shows a draft of the targets and goals as a question. Approve it, or type what to change.
+2. **Rules:** A dialog shows the proposed network access rules. No network connection is allowed until you approve them.
+3. **Review:** The planner and the workers do the review in the background, and the status line at the bottom of the screen shows progress. Your session stays free: ask it about progress or results at any time, or tell it what to change. It records your direction for the planner, which follows it from its next round. When the planner needs a decision from you (for example to give up a goal, or to allow more network access), a dialog asks you.
 4. **Report:** When every goal is finished, the report is written to `.pi-security/runs/<run number>/report.md`.
 
 ## 4. Commands and shortcut
@@ -61,7 +61,7 @@ After you enter the request:
 |---|---|
 | `/security-review <request>` | Starts a new review (a run). A directory can have one run in progress at a time. |
 | `/security-review pause` | Pauses the run in progress. |
-| `/security-review resume [message]` | Continues a paused run, or a run that stopped because pi exited. |
+| `/security-review resume [message]` | Continues a paused run, or a run that stopped because pi exited. A message is kept as a direction for the planner. |
 | `/security-review stop` | Stops the run. You choose whether to keep or delete its results. |
 | `/security-review continue [message]` | Reopens a run that has ended and gives it further instructions. A completed run requires a message. |
 | `/security-review report` | Collects the findings of completed runs into `./security-review.md`. |
@@ -72,9 +72,9 @@ After you enter the request:
 
 ## 5. Rules of engagement
 
-The rules decide which network access is allowed during a run. You state your restrictions in plain language in the request, and the planner turns them into rules for you to approve. Keep the following in mind when you write them.
+The rules decide which network access is allowed during a run. You state your restrictions in plain language in the request, and your session turns them into rules for you to approve. Keep the following in mind when you write them.
 
-- **Only allowed connections go through.** Every shell command of the planner and the workers runs in a sandbox, and a connection that no allow rule matches is blocked. When both an allow rule and a deny rule match, the connection is blocked.
+- **Only allowed connections go through.** Every shell command of your session and the workers runs in a sandbox (the planner has no shell), and a connection that no allow rule matches is blocked. When both an allow rule and a deny rule match, the connection is blocked.
 - **Some restrictions are enforced and some are not.** The sandbox enforces restrictions on hosts, ports, HTTP methods, and paths. Requirements such as a request rate limit or "do not lock accounts" become advisories, which the agents receive only as instructions.
 - **Restricting methods or paths constrains the whole run.** To judge single requests, the sandbox has to decrypt HTTPS traffic. With even one such rule, WebSocket, gRPC, database clients, and Java HTTP clients stop working for every host.
 - **Programs that bypass the proxy cannot connect.** Only HTTP clients, `ssh`, `scp`, `sftp`, and `pisec-connect HOST PORT` connect according to the rules. Programs such as `nc` and `nmap`, and all UDP and ICMP traffic, are blocked whatever the rules say.
@@ -96,7 +96,9 @@ Settings are read from `~/.pi/agent/pi-security.json` (all projects), then `<pro
 
 | Setting | Default | Description |
 |---|---|---|
-| `workerModel` | pi-subagents default | Model for workers. The planner uses the model of the current session. |
+| `workerModel` | pi-subagents default | Model for workers. |
+| `plannerModel` | Session model | Model for the planner's rounds, as `"provider/model"`. |
+| `plannerThinking` | Session level | Thinking level for the planner's rounds, for example `"low"`. |
 | `workerThinking` | pi-subagents default | Thinking level for workers, for example `"low"`. |
 | `reportModel` | Session model | Model that writes the consolidated report, as `"provider/model"`. |
 | `maxWorkers` | `8` | Number of workers that run at the same time (1 to 8). |
@@ -106,4 +108,4 @@ Settings are read from `~/.pi/agent/pi-security.json` (all projects), then `<pro
 
 - **A "Sandbox unavailable" warning appears.** The sandbox test failed when the run started. On Linux, check the tools and the Ubuntu setup in section 2. If you continue without the sandbox, the rules are not enforced.
 - **A new run does not start and pi reports "run #N is still active".** The previous run has not ended. Continue it with `/security-review resume` or stop it with `/security-review stop`.
-- **A worker keeps getting blocked.** Open the Constraints tab of the control panel to see which rule blocked it. If the access is needed, ask the planner to widen the scope.
+- **A worker keeps getting blocked.** Open the Constraints tab of the control panel to see which rule blocked it. If the access is needed, tell your session; it proposes new rules for you to approve.

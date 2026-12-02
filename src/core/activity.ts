@@ -19,7 +19,8 @@ export const ACTIVITY_LEVELS: readonly ActivityLevel[] = ["full", "commands", "o
 /** Characters kept: the one-line summary of a call, a message, and the end of a tool's output. */
 export const ACTIVITY_LIMITS = { summary: 300, say: 2000, output: 1200 } as const;
 
-export type ActivityActor = "planner" | "worker" | "user";
+/** "front": the user's pi session, which scopes the run and answers the user; "planner": the planner's rounds. */
+export type ActivityActor = "planner" | "worker" | "user" | "front";
 export type ActivityState = "running" | "ok" | "error" | "aborted";
 
 export interface ActivityRow {
@@ -251,7 +252,7 @@ export interface RecorderOptions {
 	db: () => Db | undefined;
 	/** The run being recorded; undefined while there is none (nothing is written). */
 	runId: () => number | undefined;
-	actor: "planner" | "worker";
+	actor: "planner" | "worker" | "front";
 	intentId?: number;
 	level: ActivityLevel | (() => ActivityLevel);
 }
@@ -312,12 +313,13 @@ export class ActivityRecorder {
 		this.safely(() => finishActivity(db, open.id, isError ? "error" : "ok", toolOutput(toolName, result, isError), durationMs ?? Date.now() - open.started));
 	}
 
-	/** A finished message. The planner's process also records what the user typed. */
+	/** A finished message. The front session's recorder also records what the user typed. */
 	message(message: unknown): void {
 		if (this.level() !== "full") return;
 		const m = messageText(message);
 		if (!m) return;
-		if (m.role === "user" && (this.opts.actor !== "planner" || this.ignored.delete(m.text.trim()))) return;
+		// A planner round's and a worker's "user" message is the task pi-security gave it, not something the user said.
+		if (m.role === "user" && (this.opts.actor !== "front" || this.ignored.delete(m.text.trim()))) return;
 		const t = this.target();
 		if (!t) return;
 		this.safely(() => {

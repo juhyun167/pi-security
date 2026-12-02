@@ -13,6 +13,17 @@ export interface PiSecurityConfig {
 	/** Worker model, e.g. "anthropic/claude-sonnet-4-5". Omit to use pi-subagents defaults. */
 	workerModel?: string;
 	workerThinking?: string;
+	/** Planner model, e.g. "anthropic/claude-sonnet-5-5". Omit to use the model of the session that runs the review. */
+	plannerModel?: string;
+	/** Thinking level of planner rounds: off, minimal, low, medium, high, xhigh, max. Omit to use the session's. */
+	plannerThinking?: string;
+	/** A planner round is stopped after this many minutes; what it did not record is lost. */
+	plannerTimeoutMinutes: number;
+	/**
+	 * A planner round starts when nothing has changed for this many minutes while workers run, so that
+	 * the planner looks at intents that need attention. 0 turns it off.
+	 */
+	plannerHeartbeatMinutes: number;
 	/** Model for /security-review report, e.g. "anthropic/claude-sonnet-5-5". Omit to use the session's model. */
 	reportModel?: string;
 	/** Thinking level of the report's model calls: off, minimal, low, medium, high, xhigh, max. Clamped to the model. */
@@ -22,14 +33,15 @@ export interface PiSecurityConfig {
 	panelShortcut: string;
 	/** "auto": the language of the request (docs/DESIGN.md §25); otherwise the English name of a language. */
 	outputLanguage: string;
-	/** Hide pi-subagents completion notices for security workers from the planner's model input. */
+	/** Hide pi-subagents completion notices for security workers from the front session's model input. */
 	hideWorkerNotifications: boolean;
 	/**
-	 * Pause the run when the model API fails for the planner or a worker after pi's own retries (a rate
+	 * Pause the run when the model API fails for a planner round or a worker after pi's own retries (a rate
 	 * limit, a gateway error, a lost connection, a refused key): nothing runs until /security-review
-	 * resume (docs/DESIGN.md §35). Off: a failed worker goes to the planner as before.
+	 * resume (docs/DESIGN.md §35). Off: a failed worker goes to the planner, and a failed round is tried again later.
 	 */
 	pauseOnProviderError: boolean;
+	/** How long changes are collected before a planner round starts, so that workers ending together are told in one round. */
 	wakeDebounceMs: number;
 	/** Upper bound for a single worker bash call, in seconds. Long waits go back to the planner instead. */
 	workerBashTimeoutSeconds: number;
@@ -78,9 +90,14 @@ export interface PiSecurityConfig {
 	activityLog: ActivityLevel;
 }
 
+/** Thinking levels a planner round can be started with (pi-subagents' delegation request). */
+export const PLANNER_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+
 export const DEFAULT_CONFIG: PiSecurityConfig = {
 	maxWorkers: 8,
 	workerTimeoutMinutes: 30,
+	plannerTimeoutMinutes: 10,
+	plannerHeartbeatMinutes: 10,
 	workerExtensions: [],
 	panelShortcut: "ctrl+]",
 	reportThinking: DEFAULT_REPORT_THINKING,
@@ -126,6 +143,8 @@ export function loadConfig(agentDir: string, projectConfigDir: string | undefine
 	};
 	num("maxWorkers", 1, 8);
 	num("workerTimeoutMinutes", 5, 240);
+	num("plannerTimeoutMinutes", 1, 120);
+	num("plannerHeartbeatMinutes", 0, 240);
 	num("wakeDebounceMs", 0, 60000);
 	num("workerBashTimeoutSeconds", 30, 3600);
 	num("browserCommandTimeoutSeconds", 10, 600);
@@ -142,6 +161,10 @@ export function loadConfig(agentDir: string, projectConfigDir: string | undefine
 	else if (merged.browserLoginChannel !== undefined) warnings.push('pi-security: browserLoginChannel must be "chromium" or "chrome"; using "chromium"');
 	if (typeof merged.workerModel === "string" && merged.workerModel.trim()) config.workerModel = merged.workerModel.trim();
 	if (typeof merged.workerThinking === "string" && merged.workerThinking.trim()) config.workerThinking = merged.workerThinking.trim();
+	if (typeof merged.plannerModel === "string" && /^[^/\s]+\/\S+$/.test(merged.plannerModel.trim())) config.plannerModel = merged.plannerModel.trim();
+	else if (merged.plannerModel !== undefined) warnings.push('pi-security: plannerModel must look like "provider/model-id"; using the session model');
+	if ((PLANNER_THINKING_LEVELS as readonly unknown[]).includes(merged.plannerThinking)) config.plannerThinking = merged.plannerThinking as string;
+	else if (merged.plannerThinking !== undefined) warnings.push(`pi-security: plannerThinking must be one of ${PLANNER_THINKING_LEVELS.join(", ")}; using the session's`);
 	if (typeof merged.reportModel === "string" && /^[^/\s]+\/\S+$/.test(merged.reportModel.trim())) config.reportModel = merged.reportModel.trim();
 	else if (merged.reportModel !== undefined) warnings.push('pi-security: reportModel must look like "provider/model-id"; using the session model');
 	if ((REPORT_THINKING_LEVELS as readonly unknown[]).includes(merged.reportThinking)) config.reportThinking = merged.reportThinking as ReportThinking;

@@ -26,6 +26,12 @@ export class FakePi {
 	mcpToolNames: string[] = [];
 	mcpConnectDelayMs = 30;
 	rpcCalls: Array<{ method: string; params: any }> = [];
+	/** Every planner round requested (pi-subagents delegation requests), in order. */
+	delegations: any[] = [];
+	openDelegations = new Map<string, any>();
+	cancelledDelegations: string[] = [];
+	/** When set, every planner round fails at once with this error. */
+	delegationFail: string | undefined;
 	rpcFail = new Set<string>();
 	/** Runtime agent names whose registration fails. */
 	agentFail = new Set<string>();
@@ -35,6 +41,22 @@ export class FakePi {
 		this.events.on("pi-subagents:runtime-agent-register:v1", (req: any) => {
 			if (!this.agentFail.has(req.name)) this.agentDefinitions.set(req.name, req.definition);
 			req.result = this.agentFail.has(req.name) ? { ok: false, error: new Error(`${req.name} refused by fake`) } : { ok: true, registration: { dispose() {} } };
+		});
+		// pi-subagents' delegation, which runs planner rounds: a request is taken at once and stays in
+		// progress until the test ends it (endRound) or pi-security cancels it.
+		this.events.on("prompt-template:subagent:request", (req: any) => {
+			this.delegations.push(req);
+			if (this.delegationFail) {
+				queueMicrotask(() => this.events.emit("prompt-template:subagent:response", { requestId: req.requestId, ownerRunId: req.ownerRunId, nodeId: req.nodeId, status: "failed", error: this.delegationFail }));
+				return;
+			}
+			this.openDelegations.set(req.requestId, req);
+			this.events.emit("prompt-template:subagent:started", { requestId: req.requestId, ownerRunId: req.ownerRunId, nodeId: req.nodeId });
+		});
+		this.events.on("prompt-template:subagent:cancel", (req: any) => {
+			if (!this.openDelegations.delete(req.requestId)) return;
+			this.cancelledDelegations.push(req.requestId);
+			queueMicrotask(() => this.events.emit("prompt-template:subagent:response", { requestId: req.requestId, ownerRunId: req.ownerRunId, nodeId: req.nodeId, status: "cancelled", error: "Request aborted" }));
 		});
 		this.events.on("subagents:rpc:v1:request", (req: any) => {
 			this.rpcCalls.push({ method: req.method, params: req.params });
@@ -93,6 +115,9 @@ export class FakePi {
 		this.shortcuts.set(key, options);
 	}
 	registerMessageRenderer(): void {}
+	getThinkingLevel(): string {
+		return "low";
+	}
 
 	registerMcpServer(_name: string, _config: unknown): void {
 		this.mcpRegistrations++;
@@ -129,8 +154,28 @@ export class FakePi {
 		this.userMessages.push(text);
 	}
 
-	wakes(): SentMessage[] {
-		return this.sent.filter((s) => s.message.customType === "pi-security:wake");
+	/** The planner round in progress, if any. */
+	openRound(): any {
+		return [...this.openDelegations.values()].at(-1);
+	}
+	/** End the planner round in progress as pi-subagents would report it. */
+	endRound(response: Record<string, unknown> = {}): boolean {
+		const req = this.openRound();
+		if (!req) return false;
+		this.openDelegations.delete(req.requestId);
+		this.events.emit("prompt-template:subagent:response", {
+			requestId: req.requestId,
+			ownerRunId: req.ownerRunId,
+			nodeId: req.nodeId,
+			status: "completed",
+			model: "fake/model",
+			...response,
+		});
+		return true;
+	}
+	/** The round messages sent to the planner so far. */
+	rounds(): string[] {
+		return this.delegations.map((d) => String(d.task));
 	}
 }
 

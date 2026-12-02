@@ -275,6 +275,7 @@ function usageSummary(db: Db, runId: number, usage: RunUsage, intents: Array<{ i
 		recorded: usage.recorded,
 		total: usage.total,
 		planner: usage.planner,
+		front: usage.front,
 		workers: usage.workers,
 		shares,
 		live: shares.filter((s) => s.live).length,
