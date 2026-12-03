@@ -23,18 +23,22 @@ pi install npm:@juicesharp/rpiv-ask-user-question
 
 cd /path/to/pi-security
 npm install
-npm run build
 pi install /path/to/pi-security
 ```
 
-On Linux, install the sandbox tools. On Ubuntu 24.04 or later, also run the setup script once.
+`npm install` also builds the extension and sets up what it needs:
+
+- patches the sandbox runtime;
+- downloads headless Chromium for workers and Chromium with a window for logins (skip with `PI_SECURITY_SKIP_BROWSER=1`);
+- on Linux, lists the steps that need root and runs them with sudo after you confirm: the sandbox tools (`bubblewrap`, `socat`, `ripgrep`) through apt-get, the dedicated bubblewrap of `scripts/setup-ubuntu-bwrap.sh` on Ubuntu 24.04 or later, and the system libraries of the browser. sudo asks for the password itself.
+
+Without a terminal (CI, background installs) or with `PI_SECURITY_SKIP_SUDO=1`, the root steps are printed instead of run. `PI_SECURITY_AUTO_SUDO=1` runs them without the confirmation. Run `npm run setup` to repeat the setup, or run the steps by hand:
 
 ```bash
 sudo apt-get install bubblewrap socat ripgrep
 sudo sh scripts/setup-ubuntu-bwrap.sh    # Ubuntu 24.04 or later
+npm run setup-browser -- --login         # add --with-deps on Linux for the system libraries
 ```
-
-To review web applications that only work in a browser, run `npm run setup-browser` to download headless Chromium. On Linux, run `npm run setup-browser -- --with-deps`.
 
 ## 3. Quick start
 

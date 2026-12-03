@@ -32,10 +32,11 @@
     "typecheck": "node scripts/pi-packages.mjs && tsc --noEmit && tsc --noEmit -p web",
     "test": "node --no-warnings --import ./test/support/register.mjs --test test/*.test.ts",
     "check": "npm run typecheck && npm test",
-    "prepack": "npm run build",
+    "prepare": "npm run build",
     "e2e": "node --no-warnings e2e/run.mjs",
     "pretest": "npm run build",
-    "postinstall": "node scripts/patch-srt.mjs",
+    "postinstall": "node scripts/postinstall.mjs",
+    "setup": "node scripts/postinstall.mjs",
     "patch-srt": "node scripts/patch-srt.mjs",
     "setup-browser": "node scripts/setup-browser.mjs"
   },

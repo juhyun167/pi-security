@@ -23,18 +23,22 @@ pi install npm:@juicesharp/rpiv-ask-user-question
 
 cd /path/to/pi-security
 npm install
-npm run build
 pi install /path/to/pi-security
 ```
 
-Linux에서는 샌드박스 도구를 설치해야 하며, Ubuntu 24.04 이상에서는 설정 스크립트도 한 번 실행해야 합니다.
+`npm install`을 실행하면 확장 기능을 빌드하고, 실행에 필요한 다음 항목도 함께 설정합니다.
+
+- 샌드박스 런타임에 패치를 적용합니다.
+- worker가 사용하는 헤드리스 Chromium과 로그인에 사용하는 창이 있는 Chromium을 내려받습니다. `PI_SECURITY_SKIP_BROWSER=1`을 지정하면 이 단계를 건너뜁니다.
+- Linux에서는 root 권한이 필요한 단계를 보여 주고, 사용자가 확인하면 sudo로 실행합니다. 대상은 apt-get으로 설치하는 샌드박스 도구(`bubblewrap`, `socat`, `ripgrep`), Ubuntu 24.04 이상에서 필요한 `scripts/setup-ubuntu-bwrap.sh`의 전용 bubblewrap, 브라우저가 사용하는 시스템 라이브러리입니다. 비밀번호는 sudo가 직접 입력받습니다.
+
+터미널이 없는 환경(CI, 백그라운드 설치)이거나 `PI_SECURITY_SKIP_SUDO=1`을 지정했다면, root 단계를 실행하지 않고 실행할 명령만 출력합니다. `PI_SECURITY_AUTO_SUDO=1`을 지정하면 확인 절차 없이 실행합니다. 설정을 다시 실행하려면 `npm run setup`을 실행하고, 직접 실행하려면 다음 명령을 사용합니다.
 
 ```bash
 sudo apt-get install bubblewrap socat ripgrep
 sudo sh scripts/setup-ubuntu-bwrap.sh    # Ubuntu 24.04 이상
+npm run setup-browser -- --login         # Linux에서 시스템 라이브러리도 설치하려면 --with-deps 추가
 ```
-
-브라우저가 있어야 점검할 수 있는 웹 애플리케이션을 점검하려면, `npm run setup-browser`를 실행하여 헤드리스 Chromium을 내려받습니다. Linux에서는 `npm run setup-browser -- --with-deps`를 실행합니다.
 
 ## 3. 빠른 시작
 
