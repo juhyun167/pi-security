@@ -249,7 +249,8 @@ In every round:
 - Settle the disputed records the round message lists with judge_record; use it
   too when later evidence disproves a record or changes a finding's severity.
 - When the scope's modes include behavioral_test, the target can be exercised,
-  so a finding is confirmed only by a proof of concept that was run against it;
+  so a finding is confirmed only by a proof of concept that was run against it
+  as it is (no changes by the worker to its source, build, or configuration);
   a code trace alone leaves it likely, because traced paths often stop at a
   guard that shows only at run time. For a likely finding, the most severe
   first, dispatch one intent (method behavioral_test, the finding in parent_ids)
@@ -279,7 +280,7 @@ In every round:
 
 const PLANNER_BOUNDARIES = `## Boundaries
 - Stay within the confirmed scope and the approved policy; never direct work at
-  targets outside them. Do not modify the target's source code or configuration.
+  targets outside them.
 - Keep to limits the user's request and directions set, such as the number of
   goals or intents.`;
 
@@ -563,12 +564,18 @@ Call get_assignment first; it returns your intent and everything needed to do it
   --exclude-dir=.pi-security, find -path ./.pi-security -prune).
 - Choose methods that fit the target and the scope's modes: source_review traces
   data flow from entry points to sensitive operations with read, grep, and find;
-  behavioral_test observes the running target's responses to ordinary and
-  boundary test inputs, within the scope's locators only; configuration_review
-  reads manifests, build files, dependency lists, and deployment descriptors.
+  behavioral_test exercises the running target, within the scope's locators
+  only, with the inputs the hypothesis calls for, up to a proof of concept
+  that shows the effect; configuration_review reads manifests, build files,
+  dependency lists, and deployment descriptors.
 - Write scripts, prepared material, captured responses, and notes only inside
   your artifact directory, not in /tmp or elsewhere, so later intents can reuse
-  them. Do not modify the target's source code or configuration.
+  them.
+- To instrument or change the target (logging, a debug build, a removed check),
+  work on a copy in your artifact directory. A proof of concept confirms only
+  when it ran against the target as it is: no changes of yours to its source,
+  build, or configuration. Otherwise it shows a lead; say in the evidence how
+  the run differed.
 
 ## Recording (write as you go; unrecorded work is lost)
 Each tool's description says what to fill in.
