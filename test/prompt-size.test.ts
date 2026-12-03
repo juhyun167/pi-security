@@ -61,7 +61,10 @@ const size = (tools: ToolText[]) => tools.reduce((n, t) => n + t.text.length, 0)
 const SCOPING_MAX = 15_700;
 const ATTENDING_MAX = 15_500;
 const ATTENDING_BROWSER_MAX = 16_700;
-const ROUND_MAX = 25_500;
+// Raised from 25,500: with behavioral_test in the scope, only a proof of concept that was run confirms a finding.
+// Raised from 26,400: while a goal is open the planner looks for deeper or stronger approaches, and closes a direction
+// only on a negative fact that shows the approaches were used up.
+const ROUND_MAX = 28_000;
 
 /** The tools of a planner round, as its agent declares them (src/orchestrator/planner-tools.ts). */
 const roundTools = (): ToolText[] => plannerToolDeclarations().map((t) => ({ name: t.name, text: `${t.name}${t.description}${JSON.stringify(t.parameters)}` }));
@@ -100,10 +103,13 @@ test("model-facing size per role and phase stays under its ceiling", async () =>
 	// Raised from 14,700 / 16,750 for the 35 finding types (docs/DESIGN.md §17.11): report_finding's category
 	// carries the selection procedure and a hint per type, since the names alone do not decide among 35.
 	// Raised from 17,800 / 19,850 / 23,600: report_finding asks for backticks around code, which the web UI shows as inline code.
-	assert.ok(worker <= 17_900, `worker: ${worker} characters`);
-	assert.ok(workerBrowser <= 19_950, `worker with the browser: ${workerBrowser} characters`);
+	// Raised from 17,900 / 19,950 / 23,700: with behavioral_test in the scope, confirmed needs a proof of concept that was run
+	// (report_finding says what counts, record_facts when confirms may be used).
+	// Raised from 19,500 / 21,550 / 25,300: a worker uses up the ways around an obstacle before a negative result and lists what it tried.
+	assert.ok(worker <= 20_450, `worker: ${worker} characters`);
+	assert.ok(workerBrowser <= 22_500, `worker with the browser: ${workerBrowser} characters`);
 	// Only workers of runs whose policy allows IDA get its section and tools (docs/DESIGN.md §34.5).
-	assert.ok(workerIda <= 23_700, `worker with the browser and IDA: ${workerIda} characters`);
+	assert.ok(workerIda <= 26_250, `worker with the browser and IDA: ${workerIda} characters`);
 	// Korean runs add the style rules (docs/DESIGN.md §25.3) to the prompts and to each worker task, nothing else.
 	const koreanExtra = plannerPrompt("Korean", 8, { available: true }, true).length - plannerPrompt("English", 8, { available: true }, true).length;
 	console.log(`Korean style rules: ${koreanExtra} characters`);
@@ -156,7 +162,6 @@ const FRONT_GUIDANCE: Array<[string, RegExp, Array<"scoping" | "attending">]> = 
 	["no routing around refusals", /Never route\s+around it/, ["scoping", "attending"]],
 	["no catch-all deny", /never add a catch-all deny/, ["scoping", "attending"]],
 	["record tools have a prefix, control tools do not", /have no\s+prefix/, ["scoping", "attending"]],
-	["low impact", /low-impact verification/, ["scoping", "attending"]],
 	["prior runs", /get_run_overview/, ["scoping"]],
 	["one confirmation", /exactly once using ask_user_question/, ["scoping"]],
 	["goal example", /tenant-scoped endpoint/, ["scoping"]],
@@ -189,7 +194,13 @@ const ROUND_GUIDANCE: Array<[string, RegExp]> = [
 	["hints are the user's", /Hints are the user's directions\. Follow them; you cannot retire them/],
 	["firm rule", /Firm rule/],
 	["abandon only with consent", /abandon_goal\s+only with the number of a request the user answered in favor of abandoning/],
-	["low impact", /low-impact verification/],
+	["a proof of concept confirms when the target can be exercised", /confirmed only by a proof of concept that was run against it/],
+	["verification by another worker", /A worker other than the one\s+that reported the finding then checks it/],
+	["a code trace alone is amended to likely", /amend to likely a\s+confirmed finding that rests on a code trace alone/],
+	["deeper or stronger approaches while a goal is open", /which deeper or stronger approach\s+toward it is still untried/],
+	["depth before breadth", /Depth comes before breadth/],
+	["a direction is closed only when the approaches were used up", /closed only by a negative fact whose evidence shows that the\s+approaches fitting the target were used up/],
+	["restraint is about duplicates", /This restraint is about\s+duplicates, not about dispatching less/],
 	["limits from the request and the directions", /Keep to limits the user's request and directions set/],
 ];
 
@@ -211,11 +222,20 @@ test("worker guidance moved into tool descriptions is still there", async () => 
 	const text = `${workerPrompt()}\n${(await mcpTools("worker")).map((t) => t.text).join("\n")}`;
 	for (const re of [
 		/Call get_assignment first/,
+		/A first obstacle does not settle your intent/,
+		/use up the ways around that\s+obstacle that fit this target/,
+		/list in the fact's\s+detail what you tried and how the target answered each attempt/,
+		/A refusal by pi-security is never an obstacle to\s+get around/,
 		/A weakness recorded only as a fact is not reported/,
 		/a fact does not report it/,
 		/Components describe the target, not conclusions/,
 		/Record only new conclusions/,
 		/otherwise use likely/,
+		/confirmed requires a proof of concept you ran/,
+		/not only a precondition/,
+		/When the modes do not include behavioral_test, confirmed means you traced the vulnerable code path end to end/,
+		/name a finding in confirms only after you ran a proof of concept/,
+		/leave the finding likely and return the proof of concept as a\s+lead/,
 		/Always include affected_component_ids, impact, and concrete remediation/,
 		/Call list_findings first/,
 		/blocked \(cannot proceed/,
