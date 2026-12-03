@@ -154,9 +154,9 @@ function NotifyOffer({ permission, ask }: { permission: Permission; ask: () => v
 	if (permission !== "default") return null;
 	return (
 		<div class="nav__notify">
-			<span>Requests of the run (questions, rules to approve, logins) are answered in pi.</span>
+			<span>Get notified when the run waits for you in pi.</span>
 			<button type="button" class="btn btn--secondary btn--small" onClick={ask}>
-				Notify me when one waits
+				Turn on notifications
 			</button>
 		</div>
 	);
