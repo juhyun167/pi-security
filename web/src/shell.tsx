@@ -30,6 +30,11 @@ function Enforcement({ status }: { status: RunStatus | undefined }) {
 	);
 }
 
+/** A model without the ":<reasoning effort>" suffix pi appends to it. */
+function withoutEffort(model: string): string {
+	return model.replace(/:(off|minimal|low|medium|high|xhigh|max)$/i, "");
+}
+
 /** A model as the navigation shows it: its id; the provider is in the title. */
 function modelName(model: string): string {
 	return model.slice(model.indexOf("/") + 1);
@@ -41,12 +46,13 @@ function modelName(model: string): string {
  */
 function Models({ status }: { status: RunStatus | undefined }) {
 	const m = status?.models;
-	if (!m || (!m.planner && !m.front && !m.workers.length)) return null;
+	if (!m) return null;
+	// Planner first, then the workers; the front session's model is not shown.
+	const workers = [...new Set(m.workers.map(withoutEffort))];
 	const rows: Array<[string, string[]]> = [];
-	if (m.planner) rows.push(["Planner", [m.planner]]);
-	// The user's pi session, when it uses another model than the planner's rounds.
-	if (m.front && m.front !== m.planner) rows.push(["Front session", [m.front]]);
-	if (m.workers.length) rows.push([m.workers.length > 1 ? "Workers" : "Worker", m.workers]);
+	if (m.planner) rows.push(["Planner", [withoutEffort(m.planner)]]);
+	if (workers.length) rows.push([workers.length > 1 ? "Workers" : "Worker", workers]);
+	if (!rows.length) return null;
 	return (
 		<dl class="nav__models" aria-label="Models">
 			{rows.map(([who, models]) => (
