@@ -1211,6 +1211,15 @@ export class SecurityReviewController {
 		const placement = loginPlacement(this.config.browserLoginChannel, !disabled);
 		if (placement.where === "refused") throw new ReviewError(`the login browser cannot be opened: ${placement.reason}. Tell the user.`);
 		const canObserve = !disabled && attributionPatched();
+		const stateFile = relative(this.cwd, join(loginsDir(this.runDir(run.id)), `${name}.json`));
+		// What was asked, repeated in the dialogs shown while the window is open: the user is in the browser by
+		// then and may no longer remember which account to log in with.
+		const requested = [
+			`Account and purpose: ${reason}`,
+			`Login page: ${url}`,
+			...(checkUrl ? [`Check page: ${checkUrl} (opened after Done)`] : []),
+			`Saved as: ${name} (${stateFile})`,
+		].join("\n");
 		const key = `login-${name}`;
 		this.askOpen.add(key);
 		this.refresh(true);
@@ -1238,7 +1247,7 @@ export class SecurityReviewController {
 							? []
 							: ["Hosts the policy does not allow (for example an identity provider) are refused."]),
 					...(checkUrl ? [`After you choose Done, the window opens ${checkUrl} to check that the session is logged in; if it is not, you can go back to the window.`] : []),
-					`When you have logged in, choose Done here. pi-security saves the cookies and storage to ${relative(this.cwd, join(loginsDir(this.runDir(run.id)), `${name}.json`))} for the workers and closes the window.`,
+					`When you have logged in, choose Done here. pi-security saves the cookies and storage to ${stateFile} for the workers and closes the window.`,
 				].join("\n"),
 				question: "Open the login window?",
 				choices: canObserve ? [...LOGIN_CHOICES] : YES_NO,
@@ -1269,6 +1278,8 @@ export class SecurityReviewController {
 											body: [
 												`The page only a logged-in user can open (${check.url}) ${check.final_url ? `ended at ${check.final_url}${check.title ? ` ("${check.title}")` : ""}` : "could not be read (was the window closed?)"}.`,
 												"A state saved now would most likely be a session that is not logged in, and workers could not use it.",
+												"",
+												requested,
 											].join("\n"),
 											question: "What now?",
 											choices: ["Back to the window (log in, then choose Done again)", "Save anyway", "Cancel the login"],
@@ -1280,15 +1291,17 @@ export class SecurityReviewController {
 						}
 					: {}),
 				node: nodeBinary(),
-				waitForUser: async () =>
-					(
-						await this.ask(ctx, {
-							title: `pi-security: log in as "${name}"`,
-							body: `Log in in the browser window that opened (${url}). Choose Done when the logged-in page is shown, or Cancel to close the window without saving. The window closes on its own after ${this.config.browserLoginTimeoutMinutes} min.`,
-							choices: ["Done", "Cancel"],
-							cancel: 1,
-						})
-					).choice === 0,
+				waitForUser: async () => {
+					const answer = await this.ask(ctx, {
+						title: `pi-security: log in as "${name}"`,
+						body: `${requested}\n\nLog in in the browser window that opened. Choose Done when the logged-in page is shown, or Cancel to close the window without saving. When the login failed (for example the site answered 429 Too Many Requests), choose "Report a problem" to close the window without saving and tell the planner what happened. The window closes on its own after ${this.config.browserLoginTimeoutMinutes} min.`,
+						choices: ["Done", "Cancel", "Report a problem"],
+						cancel: 1,
+						feedback: { choice: 2, prompt: "What happened? (passed to the planner)" },
+					});
+					if (answer.choice === 0) return true;
+					return answer.choice === 2 && answer.feedback ? { message: answer.feedback } : false;
+				},
 			});
 			const cookies = result.cookies.map((c) => `${c.domain} (${c.count})`).join(", ") || "none";
 			const target = (o: { host: string; port?: number }) => `${o.host}${o.port !== undefined ? `:${o.port}` : ""}`;
@@ -2269,7 +2282,7 @@ export class SecurityReviewController {
 							}${hosts.length ? ` Hosts outside the policy the login window reached (workers are still refused there): ${hosts.join(", ")}. Request the ones workers need in one request_policy_approval call.` : ""}${
 								((result.refused ?? []) as string[]).length ? ` Refused during the login: ${truncate(((result.refused ?? []) as string[]).join("; "), 300)}.` : ""
 							}`
-						: `Your login request #${id} ("${params.name}") ended without a saved login: ${truncate(String(result.note ?? "nothing was saved"), 300)}.${
+						: `Your login request #${id} ("${params.name}") ended without a saved login: ${truncate(String(result.note ?? "nothing was saved"), 600)}.${
 								check && !check.passed ? ` The logged-in check failed: ${check.url} ended at ${check.final_url || "an unreadable page"}.` : ""
 							} The saved logins are unchanged: do not dispatch work to check them, and do not ask for the same login again at once. Go on with work that does not need it, or ask the user with request_user_decision how to go on.`;
 			} else {

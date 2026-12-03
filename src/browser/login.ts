@@ -49,8 +49,11 @@ export interface LoginOptions {
 	/** "chromium" (downloaded) or "chrome" (installed Google Chrome). */
 	channel: "chromium" | "chrome";
 	timeoutMs: number;
-	/** Shows the "log in, then choose Done" question; resolves true for Done. */
-	waitForUser: () => Promise<boolean>;
+	/**
+	 * Shows the "log in, then choose Done" question; resolves true for Done, false for Cancel, and
+	 * { message } when the user reports a problem (e.g. the site answered 429).
+	 */
+	waitForUser: () => Promise<boolean | { message: string }>;
 	/** A page only a logged-in user can open: it is opened in the window after Done, before the state is saved. */
 	checkUrl?: string;
 	/** The check page was not shown: go back to the window ("retry"), save what is there ("save"), or give up ("cancel"). Without it the state is saved. */
@@ -244,8 +247,10 @@ export async function userLogin(opts: LoginOptions): Promise<LoginResult> {
 			let check: LoginCheck | undefined;
 			let cancelled: string | undefined;
 			for (;;) {
-				if (!(await opts.waitForUser())) {
-					cancelled = "the user cancelled the login";
+				const answer = await opts.waitForUser();
+				if (answer !== true) {
+					const message = typeof answer === "object" ? answer.message.trim().slice(0, 500) : "";
+					cancelled = message ? `the user reported a problem and the login was not completed: "${message}"` : "the user cancelled the login";
 					break;
 				}
 				if (!opts.checkUrl) break;

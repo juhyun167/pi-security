@@ -1597,13 +1597,13 @@ test("request_user_login: the user can let hosts outside the policy through; the
 		assert.match(event.summary, /let through for this window only \(the user's choice\): idp\.test:443, cdn\.test:443/);
 		// Second choice: the policy's rules only.
 		const select = t.ctx.ui.select;
-		t.ctx.ui.select = async (title: string, options: string[]) => (options.length === 3 ? options[1] : select(title, options));
+		t.ctx.ui.select = async (title: string, options: string[]) => (options.length === 3 && /log in for run/.test(title) ? options[1] : select(title, options));
 		const second = (await tool.execute("l2", { name: "bob", url: "https://app.test/login", reason: "MFA" }, undefined, undefined, t.ctx)).details;
 		assert.equal(calls[1].observe, false);
 		assert.equal(second.observed_hosts, undefined);
 		assert.doesNotMatch(second.next, /request_policy_approval/);
 		// Third: no.
-		t.ctx.ui.select = async (title: string, options: string[]) => (options.length === 3 ? options[2] : select(title, options));
+		t.ctx.ui.select = async (title: string, options: string[]) => (options.length === 3 && /log in for run/.test(title) ? options[2] : select(title, options));
 		const third = (await tool.execute("l3", { name: "carol", url: "https://app.test/login", reason: "MFA" }, undefined, undefined, t.ctx)).details;
 		assert.equal(third.saved, false);
 		assert.equal(calls.length, 2);
@@ -1620,7 +1620,8 @@ test("the planner asks for a login itself: pi-security opens the window, checks 
 		calls.push(o);
 		let check: any;
 		for (;;) {
-			if (!(await o.waitForUser())) return { saved: false, cookies: [], origins: 0, refused: [], observed: [], placement: "outside" as const, note: "the user cancelled the login" };
+			const answer = await o.waitForUser();
+			if (answer !== true) return { saved: false, cookies: [], origins: 0, refused: [], observed: [], placement: "outside" as const, note: answer?.message ? `the user reported a problem and the login was not completed: "${answer.message}"` : "the user cancelled the login" };
 			if (!o.checkUrl) break;
 			const final = pages.shift() ?? "https://app.test/member/register";
 			check = { url: o.checkUrl, final_url: final, title: "page", passed: final === o.checkUrl };
@@ -1653,6 +1654,13 @@ test("the planner asks for a login itself: pi-security opens the window, checks 
 		const failed = t.ctx.dialogs.find((d: string) => d.includes("does not look logged in"))!;
 		assert.match(failed, /https:\/\/app\.test\/inbox\) ended at[\s│]+https:\/\/app\.test\/member\/register/);
 		assert.match(failed, /Back to the window/);
+		// While the window is open, the dialogs repeat what was asked: the user may not remember which account.
+		const waiting = t.ctx.dialogs.find((d: string) => d.includes('log in as "alice"'))!;
+		assert.match(waiting, /Account and purpose: account A, the attacker/);
+		assert.match(waiting, /Login page: https:\/\/app\.test\/login/);
+		assert.match(waiting, /Check page: https:\/\/app\.test\/inbox \(opened after Done\)/);
+		assert.match(waiting, /Saved as: alice \([^)]*alice\.json\)/);
+		assert.match(failed, /Account and purpose: account A, the attacker/);
 		const request = t.db().prepare("SELECT kind, state, answer FROM user_requests WHERE id = ?").get(asked.request_id) as { kind: string; state: string; answer: string };
 		assert.deepEqual([request.kind, request.state], ["login", "answered"]);
 		assert.deepEqual(JSON.parse(request.answer), { saved: true, logged_in: true, state_file: join(".pi-security", "runs", String(t.runId()), "logins", "alice.json") });
@@ -1670,6 +1678,16 @@ test("the planner asks for a login itself: pi-security opens the window, checks 
 		assert.match(third, new RegExp(`- Your login request #${second.request_id} \\("bob"\\) ended without a saved login: the user cancelled the login\\. The saved logins are unchanged: do not dispatch work to check them`));
 		assert.match(third, /login attempts, latest last[^\n]*"bob": not saved \(the user cancelled the login\)/);
 		assert.doesNotMatch(third, /user logins saved: [^\n]*bob/);
+		// The user reports a problem (the site refused the login): the planner gets it.
+		const input = t.ctx.ui.input;
+		t.ctx.ui.select = async (title: string, options: string[]) => (/log in as "dave"/.test(title) ? options[2] : select(title, options));
+		t.ctx.ui.input = async () => "the site answered 429 Too Many Requests";
+		const told = await t.planner("request_user_login", { name: "dave", url: "https://app.test/login", reason: "account D", check_url: "https://app.test/inbox" });
+		await sleep(40);
+		t.ctx.ui.input = input;
+		await t.endRound();
+		const toldRound = await t.roundStarted();
+		assert.match(toldRound, new RegExp(`- Your login request #${told.request_id} \\("dave"\\) ended without a saved login: the user reported a problem and the login was not completed: "the site answered 429 Too Many Requests"\\.`));
 		// Saved although the check failed (the user's choice): recorded and told as most likely not logged in.
 		t.ctx.ui.select = async (title: string, options: string[]) => (/does not look logged in/.test(title) ? options[1] : select(title, options));
 		const forced = await t.planner("request_user_login", { name: "carol", url: "https://app.test/login", reason: "account C", check_url: "https://app.test/inbox" });
