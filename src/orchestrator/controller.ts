@@ -89,7 +89,7 @@ import {
 	workerPrompt,
 	continueMessage,
 } from "../prompts.ts";
-import { footerText, type Phase } from "../ui/footer.ts";
+import { footerRender, SPINNER_INTERVAL_MS, type Phase } from "../ui/footer.ts";
 import { type DialogResult, type DialogSpec, SecurityDialog, YES_NO } from "../ui/dialog.ts";
 import { policyApprovalSections } from "../ui/policy-view.ts";
 import { SecurityPanel, type PanelTab, type WebEntry } from "../ui/panel.ts";
@@ -203,6 +203,10 @@ export class SecurityReviewController {
 	private unsubs: Array<() => void> = [];
 	private poller: ReturnType<typeof setInterval> | undefined;
 	private footerClear: ReturnType<typeof setTimeout> | undefined;
+	/** Animates the footer's spinner while the shown run is live; renders from the last database read. */
+	private spinner: ReturnType<typeof setInterval> | undefined;
+	private spinnerFrame = 0;
+	private footerFrame: ((frame: number) => string) | undefined;
 	private lastCursor = -1;
 	private plannerBusy = false;
 	/** The run whose activity this agent turn belongs to: kept until the turn ends, so the reply that closes a run is recorded too. */
@@ -793,6 +797,7 @@ export class SecurityReviewController {
 		if (this.poller) clearInterval(this.poller);
 		if (this.footerClear) clearTimeout(this.footerClear);
 		this.poller = this.footerClear = undefined;
+		this.stopSpinner();
 		this.rounds.shutdown();
 		this.delegation.dispose();
 		setPlannerBridge(undefined);
@@ -1391,7 +1396,7 @@ export class SecurityReviewController {
 		this.poller = undefined;
 		this.refresh(true);
 		// A run chosen in the control panel stays in the footer: it is what /security-review continue reopens.
-		if (this.chosenRunId === undefined) this.footerClear = setTimeout(() => this.ctx?.ui.setStatus(STATUS_KEY, undefined), 30_000);
+		if (this.chosenRunId === undefined) this.footerClear = setTimeout(() => this.clearFooter(), 30_000);
 	}
 
 	/**
@@ -1890,7 +1895,7 @@ export class SecurityReviewController {
 			this.runId = undefined;
 			if (this.footerClear) clearTimeout(this.footerClear);
 			this.footerClear = undefined;
-			this.ctx?.ui.setStatus(STATUS_KEY, undefined);
+			this.clearFooter();
 		}
 		const stale = deleted.status === "completed" && existsSync(join(this.cwd, CONSOLIDATED_REPORT_FILE));
 		return [
@@ -2285,10 +2290,30 @@ export class SecurityReviewController {
 			const cursor = maxEventId(db, runId);
 			if (!force && cursor === this.lastCursor) return;
 			this.lastCursor = cursor;
-			this.ctx.ui.setStatus(STATUS_KEY, footerText(db, runId, this.footerOpts()));
+			const footer = footerRender(db, runId, this.footerOpts());
+			this.footerFrame = footer.render;
+			this.ctx.ui.setStatus(STATUS_KEY, footer.render(this.spinnerFrame));
+			if (footer.spin && !this.spinner) {
+				this.spinner = setInterval(() => {
+					this.spinnerFrame++;
+					if (this.footerFrame) this.ctx?.ui.setStatus(STATUS_KEY, this.footerFrame(this.spinnerFrame));
+				}, SPINNER_INTERVAL_MS);
+				this.spinner.unref?.();
+			} else if (!footer.spin) this.stopSpinner();
 		} catch {
 			// transient DB contention: next tick
 		}
+	}
+
+	private stopSpinner(): void {
+		if (this.spinner) clearInterval(this.spinner);
+		this.spinner = undefined;
+	}
+
+	private clearFooter(): void {
+		this.stopSpinner();
+		this.footerFrame = undefined;
+		this.ctx?.ui.setStatus(STATUS_KEY, undefined);
 	}
 
 	private tick(): void {

@@ -44,7 +44,7 @@ test("a paused run stays the live run, shows as paused, and its clock stops", ()
 		assert.equal(shownStatus(paused), "paused");
 		const at = Date.parse(paused.paused_at!);
 		assert.equal(workingMs(paused, at + 3_600_000), workingMs(paused, at));
-		assert.match(footerText(t.db, run.id, { phase: "idle", maxWorkers: 2, shortcut: "ctrl+]" }), /^◆ SR#\d+ · paused · \/security-review resume \[message\] continues · goals 0\/2 · ctrl\+\] panel$/);
+		assert.match(footerText(t.db, run.id, { phase: "idle", maxWorkers: 2, shortcut: "ctrl+]" }), /^⠋ SR#\d+ · paused · \/security-review resume \[message\] continues · goals 0\/2 · ctrl\+\] panel$/);
 		assert.ok(setRunResumed(t.db, run.id, "user", "resumed"));
 		const resumed = getRun(t.db, run.id)!;
 		assert.ok(!isPaused(resumed));

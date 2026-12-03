@@ -11,10 +11,24 @@ interface ThemeLike {
 	bold(text: string): string;
 }
 
+export type FooterOpts = { phase: Phase; maxWorkers: number; shortcut: string; theme?: ThemeLike; continueHint?: boolean; round?: number };
+
+/** Braille spinner frames that replace the run tag's marker while the run is live. */
+export const SPINNER_FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+export const SPINNER_INTERVAL_MS = 80;
+
 /** opts.round: the planner round in progress, with phase "planner". */
-export function footerText(db: Db, runId: number, opts: { phase: Phase; maxWorkers: number; shortcut: string; theme?: ThemeLike; continueHint?: boolean; round?: number }): string {
+export function footerText(db: Db, runId: number, opts: FooterOpts, frame = 0): string {
+	return footerRender(db, runId, opts).render(frame);
+}
+
+/**
+ * The footer, read from the database once and rendered per spinner frame. spin: the run is live and
+ * its tag animates; an ended run shows no tag, a paused one a still frame.
+ */
+export function footerRender(db: Db, runId: number, opts: FooterOpts): { spin: boolean; render(frame: number): string } {
 	const run = getRun(db, runId) as RunRow | undefined;
-	if (!run) return "";
+	if (!run) return { spin: false, render: () => "" };
 	const t = opts.theme;
 	const color = (c: string, s: string) => (t ? t.fg(c, s) : s);
 	const goals = listGoals(db, runId);
@@ -31,11 +45,10 @@ export function footerText(db: Db, runId: number, opts: { phase: Phase; maxWorke
 		.filter(Boolean)
 		.join(" ");
 	const hint = color("dim", `${opts.shortcut} panel`);
-	const tag = color("accent", `◆ SR#${run.id}`);
+	const tag = (frame: number) => color("accent", `${SPINNER_FRAMES[frame % SPINNER_FRAMES.length]} SR#${run.id}`);
 
 	if (run.status === "completed" || run.status === "aborted") {
-		return [
-			tag,
+		const text = [
 			color(run.status === "completed" ? "success" : "warning", run.status),
 			`goals ${resolved}/${goals.length}`,
 			findings ? `F ${findings}` : "no findings",
@@ -45,15 +58,17 @@ export function footerText(db: Db, runId: number, opts: { phase: Phase; maxWorke
 		]
 			.filter(Boolean)
 			.join(" · ");
+		return { spin: false, render: () => text };
 	}
 
 	if (isPaused(run)) {
 		// Nothing runs while paused (docs/DESIGN.md §31).
 		// A pause the user did not ask for says why (docs/DESIGN.md §35).
 		const failed = pauseReason(db, runId)?.failure;
-		return [tag, failed ? color("warning", "paused: the model API failed") : "paused", color("dim", "/security-review resume [message] continues"), `goals ${resolved}/${goals.length}`, findings ? `F ${findings}` : "", hint]
+		const rest = [failed ? color("warning", "paused: the model API failed") : "paused", color("dim", "/security-review resume [message] continues"), `goals ${resolved}/${goals.length}`, findings ? `F ${findings}` : "", hint]
 			.filter(Boolean)
 			.join(" · ");
+		return { spin: false, render: () => `${tag(0)} · ${rest}` };
 	}
 
 	let phase: string;
@@ -64,7 +79,7 @@ export function footerText(db: Db, runId: number, opts: { phase: Phase; maxWorke
 	else if (counts.running || counts.queued) phase = "waiting for workers";
 	else phase = "idle";
 
-	const parts = [tag, run.status === "needs_attention" || phase === run.status ? "" : run.status, phase];
+	const parts = [run.status === "needs_attention" || phase === run.status ? "" : run.status, phase];
 	const pv = getPolicy(db, runId);
 	const refused = blockCursor(db, runId).total;
 	const sandboxOff = getEnforcement(db, runId)?.sandbox === "disabled";
@@ -86,5 +101,6 @@ export function footerText(db: Db, runId: number, opts: { phase: Phase; maxWorke
 		if (findings) parts.push(`F ${findings}`);
 	}
 	parts.push(hint);
-	return parts.filter(Boolean).join(" · ");
+	const rest = parts.filter(Boolean).join(" · ");
+	return { spin: true, render: (frame) => `${tag(frame)} · ${rest}` };
 }

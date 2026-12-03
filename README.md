@@ -103,6 +103,15 @@ Settings are read from `~/.pi/agent/pi-security.json` (all projects), then `<pro
 | `reportModel` | Session model | Model that writes the consolidated report, as `"provider/model"`. |
 | `maxWorkers` | `8` | Number of workers that run at the same time (1 to 8). |
 | `outputLanguage` | `"auto"` | Language of records and reports. `"auto"` follows the language of the request. |
+| `sandbox` | `true` | `false` starts new runs without the sandbox and without asking. See below. |
+
+### Turning off the sandbox
+
+```json
+{ "sandbox": false }
+```
+
+With `"sandbox": false`, new runs start without the sandbox, and pi-security shows a warning when each run starts. Shell commands of your session and the workers, and the workers' browser, are then not restricted by the approved rules: the rules reach the agents only as instructions. Runs that started with the sandbox keep it when they are resumed. Use this setting only when the sandbox cannot run on your machine and you accept that the rules are not enforced.
 
 ## 8. Troubleshooting
 
