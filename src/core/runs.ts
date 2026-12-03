@@ -208,13 +208,59 @@ export interface RunModels {
 	workers: string[];
 }
 
+/**
+ * The models the session that drives a run will use for the next planner round and the next worker,
+ * with the time each was chosen. Recorded when the session takes the run up and whenever the choice
+ * changes (the user selects another model, or the configuration is read again), so a reader sees the
+ * change before the first reply of the new model.
+ */
+export interface SelectedModels {
+	planner?: string;
+	planner_at?: string;
+	worker?: string;
+	worker_at?: string;
+}
+
+const selectedKey = (runId: number) => `run_models:${runId}`;
+
+export function selectedModels(db: Db, runId: number): SelectedModels {
+	const row = db.prepare("SELECT value FROM meta WHERE key = ?").get(selectedKey(runId)) as { value: string } | undefined;
+	return row ? parseJson<SelectedModels>(row.value, {}) : {};
+}
+
+/** Record the models chosen for the run's next replies. A role keeps its time while its model stays the same. Returns whether anything changed. */
+export function setSelectedModels(db: Db, runId: number, chosen: { planner?: string | undefined; worker?: string | undefined }): boolean {
+	if (!getRun(db, runId)) return false;
+	const before = selectedModels(db, runId);
+	const now = nowIso();
+	const after: SelectedModels = {};
+	for (const role of ["planner", "worker"] as const) {
+		const model = chosen[role];
+		if (!model) continue;
+		after[role] = model;
+		after[`${role}_at`] = before[role] === model && before[`${role}_at`] ? before[`${role}_at`] : now;
+	}
+	if (JSON.stringify(after) === JSON.stringify(before)) return false;
+	db.prepare("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(selectedKey(runId), JSON.stringify(after));
+	return true;
+}
+
 export function runModels(db: Db, runId: number): RunModels {
 	const rows = (db.prepare("SELECT * FROM run_usage WHERE run_id = ? ORDER BY updated_at DESC").all(runId) as Array<Record<string, any>>).filter((r) => typeof r.model === "string" && r.model);
 	const workers = rows.filter((r) => r.source !== "planner" && r.source !== "front");
 	const live = workers.filter((r) => String(r.source).startsWith("live:"));
-	// Without a running worker, the latest worker's model is the one a new worker would most likely use.
-	const shown = live.length ? live : workers.slice(0, 1);
-	return { planner: (rows.find((r) => r.source === "planner")?.model as string | undefined) ?? null, front: (rows.find((r) => r.source === "front")?.model as string | undefined) ?? null, workers: [...new Set(shown.map((r) => r.model as string))] };
+	const planner = rows.find((r) => r.source === "planner");
+	// A model chosen after the latest reply is the one the next reply comes from; shown while the run can still go on.
+	const run = getRun(db, runId);
+	const chosen = run && !run.ended_at ? selectedModels(db, runId) : {};
+	const newer = (at: string | undefined, reply: Record<string, any> | undefined) => !!at && (!reply || at > String(reply.updated_at));
+	// Without a running worker, the model chosen since, or else the latest worker's, is the one a new worker would most likely use.
+	const shown = live.length ? live.map((r) => r.model as string) : chosen.worker && newer(chosen.worker_at, workers[0]) ? [chosen.worker] : workers.slice(0, 1).map((r) => r.model as string);
+	return {
+		planner: chosen.planner && newer(chosen.planner_at, planner) ? chosen.planner : ((planner?.model as string | undefined) ?? null),
+		front: (rows.find((r) => r.source === "front")?.model as string | undefined) ?? null,
+		workers: [...new Set(shown)],
+	};
 }
 
 export interface RunUsage {
@@ -379,6 +425,7 @@ export function deleteRun(db: Db, runId: number): DeletedRun {
 		}
 		const removable = removableComponents(db, runId);
 		db.prepare("DELETE FROM component_edges WHERE first_run_id = ?").run(runId);
+		db.prepare("DELETE FROM meta WHERE key = ?").run(selectedKey(runId));
 		// Deleting nodes directly fires the trigger that removes them from the search index.
 		db.prepare("DELETE FROM nodes WHERE run_id = ?").run(runId);
 		if (removable.length) {

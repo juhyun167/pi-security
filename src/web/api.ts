@@ -409,20 +409,33 @@ function componentMap(db: Db, runId: number, intents: Array<{ iid: number; state
 	return { nodes, edges };
 }
 
-/** Calls of the planner or a worker that wait for the user's answer right now. */
+/** What a request of the planner that waits for the user is shown as: the tool that asks for that kind of answer. */
+const REQUEST_TOOLS: Record<string, string> = { decision: "request_user_decision", policy: "request_policy_approval", login: "request_user_login", questions: "ask_user_question" };
+
+/**
+ * What waits for the user's answer right now: open calls of the front session or a worker, and requests
+ * of the planner. A planner round does not wait for its requests (its call ends at once and a later
+ * round is told the answer), so they are read from the requests themselves; their ids are negative to
+ * stay apart from the calls'.
+ */
 function waitingForUser(db: Db, runId: number) {
-	if (!hasActivityTable(db)) return [];
-	const tools = USER_WAIT_TOOLS.map((t) => `'${t}'`).join(",");
-	return (
-		db.prepare(`SELECT id, tool, actor, intent_id, summary, at FROM run_activity WHERE run_id = ? AND state = 'running' AND tool IN (${tools}) ORDER BY id`).all(runId) as Array<{
+	type Waiting = { id: number; tool: string; actor: string; intent_id: number | null; summary: string; at: string };
+	const out: Waiting[] = [];
+	if (hasActivityTable(db)) {
+		const tools = USER_WAIT_TOOLS.map((t) => `'${t}'`).join(",");
+		for (const w of db.prepare(`SELECT id, tool, actor, intent_id, summary, at FROM run_activity WHERE run_id = ? AND state = 'running' AND tool IN (${tools}) ORDER BY id`).all(runId) as Waiting[])
+			out.push({ id: w.id, tool: w.tool, actor: w.actor, intent_id: num(db, w.intent_id), summary: w.summary, at: w.at });
+	}
+	const run = getRun(db, runId);
+	if (run && !run.ended_at && db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user_requests'").get())
+		for (const r of db.prepare("SELECT id, kind, title, created_at FROM user_requests WHERE run_id = ? AND state = 'pending' AND asked_by = 'planner' ORDER BY id").all(runId) as Array<{
 			id: number;
-			tool: string;
-			actor: string;
-			intent_id: number | null;
-			summary: string;
-			at: string;
-		}>
-	).map((w) => ({ id: w.id, tool: w.tool, actor: w.actor, intent_id: num(db, w.intent_id), summary: w.summary, at: w.at }));
+			kind: string;
+			title: string;
+			created_at: string;
+		}>)
+			out.push({ id: -r.id, tool: REQUEST_TOOLS[r.kind] ?? "request_user_decision", actor: "planner", intent_id: null, summary: r.title, at: r.created_at });
+	return out.sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
 }
 
 function hasActivityTable(db: Db): boolean {

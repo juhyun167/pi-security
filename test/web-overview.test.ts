@@ -2,8 +2,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ActivityRecorder } from "../src/core/activity.ts";
-import { addIntents, claimNextQueued, queueIntents, recordFacts, reportFinding, upsertComponents } from "../src/core/store.ts";
-import { addPlannerUsage, messageModel, setLiveWorkerUsage, setWorkerUsage } from "../src/core/runs.ts";
+import { addIntents, claimNextQueued, queueIntents, recordFacts, reportFinding, setRunStatus, upsertComponents } from "../src/core/store.ts";
+import { answerRequest, cancelRequest, createRequest } from "../src/core/rounds.ts";
+import { addPlannerUsage, messageModel, setLiveWorkerUsage, setSelectedModels, setWorkerUsage } from "../src/core/runs.ts";
 import { activity, ApiError, overview, runStatus } from "../src/web/api.ts";
 import { seqOf } from "../src/core/refs.ts";
 import { activeRun, tempDb } from "./helpers.ts";
@@ -73,7 +74,7 @@ test("the overview carries the run's goals, intents, findings over time, and a c
 	}
 });
 
-test("the run's status names the models of the planner's latest reply and of the workers running now", () => {
+test("the run's status names the models of the planner's latest reply and of the workers running now", async () => {
 	const { t, run, intentId, second } = setup();
 	const u = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0.1, turns: 1 };
 	try {
@@ -100,6 +101,26 @@ test("the run's status names the models of the planner's latest reply and of the
 		setWorkerUsage(t.db, run.id, second, "/s/b.jsonl", u, "openai/gpt-5");
 		assert.equal(runStatus(t.db, run.id).models.workers.length, 1);
 		assert.equal((t.db.prepare("SELECT model FROM run_usage WHERE source = 'worker:/s/a.jsonl'").get() as { model: string }).model, "anthropic/claude-sonnet-4-5");
+		// A model chosen after the latest reply is shown at once: the next reply comes from it.
+		const later = () => new Promise((r) => setTimeout(r, 3));
+		await later();
+		assert.equal(setSelectedModels(t.db, run.id, { planner: "anthropic/claude-opus-5", worker: "claude-haiku-5" }), true);
+		assert.equal(setSelectedModels(t.db, run.id, { planner: "anthropic/claude-opus-5", worker: "claude-haiku-5" }), false, "the same choice is not a change");
+		m = runStatus(t.db, run.id).models;
+		assert.deepEqual([m.planner, m.workers], ["anthropic/claude-opus-5", ["claude-haiku-5"]]);
+		// Replies after the choice are what is shown again; a running worker always is.
+		await later();
+		addPlannerUsage(t.db, run.id, u, "anthropic/claude-opus-5:high");
+		setLiveWorkerUsage(t.db, run.id, intentId, "/s/c.jsonl", u, "anthropic/claude-haiku-5");
+		setSelectedModels(t.db, run.id, { planner: "anthropic/claude-opus-5", worker: "claude-haiku-5" });
+		m = runStatus(t.db, run.id).models;
+		assert.deepEqual([m.planner, m.workers], ["anthropic/claude-opus-5:high", ["anthropic/claude-haiku-5"]]);
+		// An ended run shows what replied, not what was chosen for replies that never came.
+		await later();
+		setSelectedModels(t.db, run.id, { planner: "anthropic/claude-next" });
+		assert.equal(runStatus(t.db, run.id).models.planner, "anthropic/claude-next");
+		setRunStatus(t.db, run.id, "aborted", "user", "test");
+		assert.equal(runStatus(t.db, run.id).models.planner, "anthropic/claude-opus-5:high");
 	} finally {
 		t.cleanup();
 	}
@@ -217,6 +238,27 @@ test("the run's status lists the calls that wait for the user while they are ope
 		assert.deepEqual(runStatus(t.db, run.id).waiting.map((w) => w.tool), ["request_user_login"]);
 		worker.close();
 		assert.deepEqual(runStatus(t.db, run.id).waiting, [], "a call left open by an agent that ended waits for no one");
+		// A planner round does not wait for its requests: its call has ended, the request itself waits for the user.
+		planner.toolStart("d", "request_user_decision", { question: "Go on without the login?" });
+		planner.toolEnd("d", "request_user_decision", { content: [{ type: "text", text: "pending" }] }, false, 5);
+		const decision = createRequest(t.db, { runId: run.id, kind: "decision", askedBy: "planner", title: "Go on without the login?", body: "b" });
+		const policy = createRequest(t.db, { runId: run.id, kind: "policy", askedBy: "planner", title: "policy version 2: reach the API", body: "b" });
+		const login = createRequest(t.db, { runId: run.id, kind: "login", askedBy: "planner", title: 'login "alice" at https://app.test/login', body: "b" });
+		createRequest(t.db, { runId: run.id, kind: "questions", askedBy: "front", title: "scope", body: "b" });
+		assert.deepEqual(
+			runStatus(t.db, run.id).waiting.map((w) => [w.id, w.tool, w.actor, w.summary]),
+			[
+				[-decision.id, "request_user_decision", "planner", "Go on without the login?"],
+				[-policy.id, "request_policy_approval", "planner", "policy version 2: reach the API"],
+				[-login.id, "request_user_login", "planner", 'login "alice" at https://app.test/login'],
+			],
+			"the front session's own question is an open call of its own, not listed twice",
+		);
+		answerRequest(t.db, decision.id, { choice: "Yes" }, "dialog");
+		cancelRequest(t.db, policy.id, "closed");
+		assert.deepEqual(runStatus(t.db, run.id).waiting.map((w) => w.id), [-login.id]);
+		setRunStatus(t.db, run.id, "aborted", "user", "test");
+		assert.deepEqual(runStatus(t.db, run.id).waiting, [], "nothing waits in a run that ended");
 	} finally {
 		t.cleanup();
 	}

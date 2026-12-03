@@ -12,6 +12,7 @@ import { seqOf, seqsOf } from "../src/core/refs.ts";
 import { runUsage } from "../src/core/runs.ts";
 import { abandonGoal, addIntents, createRun, defineRun, listGoals, finalizeIntent, findIntentBySubagentRun, getNodeRow, getRun, getRunLanguage, isPaused, pauseReason, setRunStatus, workingMs } from "../src/core/store.ts";
 import { runStatus } from "../src/web/api.ts";
+import { plannerToolDeclarations } from "../src/orchestrator/planner-tools.ts";
 import { ATTENDING_TOOLS, BROWSER_CONTROL_TOOLS, MCP_TOOL_PREFIX, PLANNER_TOOL_NAMES, SCOPING_TOOLS, SecurityReviewController } from "../src/orchestrator/controller.ts";
 import { plannerBridge } from "../src/orchestrator/planner-bridge.ts";
 import { SecurityPanel } from "../src/ui/panel.ts";
@@ -1606,6 +1607,101 @@ test("request_user_login: the user can let hosts outside the policy through; the
 		const third = (await tool.execute("l3", { name: "carol", url: "https://app.test/login", reason: "MFA" }, undefined, undefined, t.ctx)).details;
 		assert.equal(third.saved, false);
 		assert.equal(calls.length, 2);
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("the planner asks for a login itself: pi-security opens the window, checks the session, and a later round is told", async () => {
+	const calls: any[] = [];
+	// What the window shows on the page only a logged-in user can open, per attempt.
+	const pages = ["https://app.test/member/register", "https://app.test/inbox"];
+	const login = async (o: any) => {
+		calls.push(o);
+		let check: any;
+		for (;;) {
+			if (!(await o.waitForUser())) return { saved: false, cookies: [], origins: 0, refused: [], observed: [], placement: "outside" as const, note: "the user cancelled the login" };
+			if (!o.checkUrl) break;
+			const final = pages.shift() ?? "https://app.test/member/register";
+			check = { url: o.checkUrl, final_url: final, title: "page", passed: final === o.checkUrl };
+			if (check.passed) break;
+			const next = await o.onCheckFailed(check);
+			if (next === "retry") continue;
+			if (next === "cancel") return { saved: false, check, cookies: [], origins: 0, refused: [], observed: [], placement: "outside" as const, note: "the user cancelled the login after the logged-in check failed" };
+			break;
+		}
+		return { saved: true, ...(check ? { check } : {}), file: join(o.dir, `${o.name}.json`), cookies: [{ domain: "app.test", count: 2 }], origins: 1, refused: [], observed: [], placement: "outside" as const };
+	};
+	const t = await setup({ browser: { availability: () => ({ ok: true, version: "test" }), selfTest: async () => undefined, login } });
+	try {
+		await t.define();
+		const names = plannerToolDeclarations().map((d) => d.name);
+		assert.ok(names.includes("request_user_login"), "a round has the tool");
+		await assert.rejects(t.planner("request_user_login", { name: "alice", url: "https://app.test/login", reason: "account A" }), /the policy does not allow the browser/);
+		approvePolicy(t.db(), t.runId(), [{ effect: "allow", action: "net.connect", host: "app.test" }, { effect: "allow", action: "browser.use" }]);
+		await assert.rejects(t.planner("request_user_login", { name: "a b", url: "https://app.test/login", reason: "account A" }), /name must be 1-40 letters/);
+		await assert.rejects(t.planner("request_user_login", { name: "alice", url: "https://app.test/login", reason: "account A", check_url: "/inbox" }), /check_url must start with http/);
+		// The check fails first (the sign-up page): the user goes back to the window, and the second Done passes.
+		const select = t.ctx.ui.select;
+		t.ctx.ui.select = async (title: string, options: string[]) => (/does not look logged in/.test(title) ? options[0] : select(title, options));
+		const asked = await t.planner("request_user_login", { name: "alice", url: "https://app.test/login", reason: "account A, the attacker", check_url: "https://app.test/inbox" });
+		assert.equal(asked.pending, true);
+		await sleep(40);
+		assert.equal(calls.length, 1, "the window was opened without any model passing the request on");
+		assert.equal(calls[0].checkUrl, "https://app.test/inbox");
+		assert.ok(t.ctx.dialogs.some((d: string) => d.includes("Open the login window?") && d.includes("account A, the attacker")));
+		const failed = t.ctx.dialogs.find((d: string) => d.includes("does not look logged in"))!;
+		assert.match(failed, /https:\/\/app\.test\/inbox\) ended at[\s│]+https:\/\/app\.test\/member\/register/);
+		assert.match(failed, /Back to the window/);
+		const request = t.db().prepare("SELECT kind, state, answer FROM user_requests WHERE id = ?").get(asked.request_id) as { kind: string; state: string; answer: string };
+		assert.deepEqual([request.kind, request.state], ["login", "answered"]);
+		assert.deepEqual(JSON.parse(request.answer), { saved: true, logged_in: true, state_file: join(".pi-security", "runs", String(t.runId()), "logins", "alice.json") });
+		assert.match((t.db().prepare("SELECT summary FROM run_events WHERE kind = 'user_login' ORDER BY id DESC LIMIT 1").get() as { summary: string }).summary, /^login "alice" at https:\/\/app\.test\/login saved, logged-in check passed: cookies/);
+		await t.endRound();
+		const next = await t.roundStarted();
+		assert.match(next, new RegExp(`- The user logged in for your request #${asked.request_id}: login "alice" is saved \\([^)]*alice\\.json\\)\\. The logged-in check passed \\(https://app\\.test/inbox\\)\\.`));
+		assert.match(next, /user logins saved: alice \(saved [^,]+, logged-in check passed\)/);
+		// The user cancels the next one: the round is told nothing changed, and not to check or ask again at once.
+		t.ctx.ui.select = async (title: string, options: string[]) => (/log in as "bob"/.test(title) ? options[1] : select(title, options));
+		const second = await t.planner("request_user_login", { name: "bob", url: "https://app.test/login", reason: "account B, the victim", check_url: "https://app.test/inbox" });
+		await sleep(40);
+		await t.endRound();
+		const third = await t.roundStarted();
+		assert.match(third, new RegExp(`- Your login request #${second.request_id} \\("bob"\\) ended without a saved login: the user cancelled the login\\. The saved logins are unchanged: do not dispatch work to check them`));
+		assert.match(third, /login attempts, latest last[^\n]*"bob": not saved \(the user cancelled the login\)/);
+		assert.doesNotMatch(third, /user logins saved: [^\n]*bob/);
+		// Saved although the check failed (the user's choice): recorded and told as most likely not logged in.
+		t.ctx.ui.select = async (title: string, options: string[]) => (/does not look logged in/.test(title) ? options[1] : select(title, options));
+		const forced = await t.planner("request_user_login", { name: "carol", url: "https://app.test/login", reason: "account C", check_url: "https://app.test/inbox" });
+		await sleep(40);
+		await t.endRound();
+		const fourth = await t.roundStarted();
+		assert.match(fourth, new RegExp(`request #${forced.request_id}: login "carol" is saved[^\\n]*The logged-in check FAILED: https://app\\.test/inbox ended at https://app\\.test/member/register, and the user chose to save anyway`));
+		assert.match(fourth, /carol \(saved [^,]+, logged-in check FAILED: most likely not a logged-in session\)/);
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("the web UI is told the models chosen for the run's next replies as soon as they change", async () => {
+	const t = await setup();
+	try {
+		(t.ctx as any).model = { provider: "anthropic", id: "model-a" };
+		await t.define();
+		assert.equal(runStatus(t.db(), t.runId()).models.planner, "anthropic/model-a", "before the first reply");
+		await t.endRound({ model: "anthropic/model-a:medium", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 1 } });
+		assert.equal(runStatus(t.db(), t.runId()).models.planner, "anthropic/model-a:medium", "the model that replied");
+		// The user selects another model while no round is in progress: shown at once, not after the next round.
+		await sleep(5);
+		await t.pi.fire("model_select", { model: { provider: "anthropic", id: "model-b" } }, t.ctx);
+		assert.equal(runStatus(t.db(), t.runId()).models.planner, "anthropic/model-b");
+		// Selecting the same model again does not look like a change after a later reply.
+		await sleep(5);
+		t.controller.rounds.trigger({ force: true });
+		await t.roundStarted();
+		await t.endRound({ model: "anthropic/model-b:high", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 1 } });
+		await t.pi.fire("model_select", { model: { provider: "anthropic", id: "model-b" } }, t.ctx);
+		assert.equal(runStatus(t.db(), t.runId()).models.planner, "anthropic/model-b:high");
 	} finally {
 		await t.cleanup();
 	}

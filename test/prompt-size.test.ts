@@ -64,7 +64,9 @@ const ATTENDING_BROWSER_MAX = 16_700;
 // Raised from 25,500: with behavioral_test in the scope, only a proof of concept that was run confirms a finding.
 // Raised from 26,400: while a goal is open the planner looks for deeper or stronger approaches, and closes a direction
 // only on a negative fact that shows the approaches were used up.
-const ROUND_MAX = 28_000;
+// Raised from 28,000: the planner asks for a login window itself (request_user_login), instead of asking the user
+// a question that opened nothing.
+const ROUND_MAX = 29_000;
 
 /** The tools of a planner round, as its agent declares them (src/orchestrator/planner-tools.ts). */
 const roundTools = (): ToolText[] => plannerToolDeclarations().map((t) => ({ name: t.name, text: `${t.name}${t.description}${JSON.stringify(t.parameters)}` }));

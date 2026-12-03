@@ -179,7 +179,7 @@ export function openLeads(db: Db, runId: number): Array<{ intent: NodeRow; index
 
 // ── user requests ───────────────────────────────────────────────
 
-export type RequestKind = "questions" | "policy" | "decision";
+export type RequestKind = "questions" | "policy" | "decision" | "login";
 
 export interface UserRequest {
 	id: number;

@@ -1,5 +1,5 @@
 // Review record schema. See docs/DESIGN.md §4.4.
-export const SCHEMA_VERSION = 11;
+export const SCHEMA_VERSION = 12;
 
 /** Relations between nodes. v4 added contradicts and confirms (a fact about another record, docs/DESIGN.md §27). */
 export const EDGE_RELS = ["serves", "derived_from", "yields", "proves", "duplicates", "contradicts", "confirms"] as const;
@@ -32,6 +32,34 @@ CREATE TABLE IF NOT EXISTS run_notes (
   round      INTEGER                      -- the planner round it was made in (a hint: the latest round then)
 );
 CREATE INDEX IF NOT EXISTS idx_notes_run ON run_notes(run_id, state);
+`;
+
+/**
+ * Questions only the user can answer. v12 added the kind 'login': the planner asks for a login window
+ * and pi-security opens it (docs/DESIGN.md §26.7); the CHECK of an older table does not accept it.
+ */
+export const REQUEST_KINDS = ["questions", "policy", "decision", "login"] as const;
+
+export const REQUESTS_SQL = `
+-- Questions only the user can answer: scope confirmation, policy approval, decisions the planner asks for,
+-- and logins only the user can complete.
+-- body is what was shown; digest is its hash; via says where the answer came from.
+CREATE TABLE IF NOT EXISTS user_requests (
+  id          INTEGER PRIMARY KEY,
+  run_id      INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  kind        TEXT NOT NULL CHECK (kind IN (${REQUEST_KINDS.map((k) => `'${k}'`).join(",")})),
+  asked_by    TEXT NOT NULL,              -- front | planner | system
+  title       TEXT NOT NULL,
+  body        TEXT NOT NULL,
+  payload     TEXT NOT NULL DEFAULT '{}',
+  digest      TEXT NOT NULL,
+  state       TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','answered','cancelled')),
+  answer      TEXT,
+  via         TEXT,                       -- dialog
+  created_at  TEXT NOT NULL,
+  answered_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_requests_run ON user_requests(run_id, state);
 `;
 
 /** v11: the front session is an actor of its own; the CHECK of an older table does not accept it. */
@@ -279,25 +307,7 @@ CREATE TABLE IF NOT EXISTS planner_rounds (
 
 ${NOTES_SQL}
 
--- Questions only the user can answer: scope confirmation, policy approval, decisions the planner asks for.
--- body is what was shown; digest is its hash; via says where the answer came from.
-CREATE TABLE IF NOT EXISTS user_requests (
-  id          INTEGER PRIMARY KEY,
-  run_id      INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
-  kind        TEXT NOT NULL CHECK (kind IN ('questions','policy','decision')),
-  asked_by    TEXT NOT NULL,              -- front | planner | system
-  title       TEXT NOT NULL,
-  body        TEXT NOT NULL,
-  payload     TEXT NOT NULL DEFAULT '{}',
-  digest      TEXT NOT NULL,
-  state       TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','answered','cancelled')),
-  answer      TEXT,
-  via         TEXT,                       -- dialog
-  created_at  TEXT NOT NULL,
-  answered_at TEXT
-);
-CREATE INDEX IF NOT EXISTS idx_requests_run ON user_requests(run_id, state);
-
+${REQUESTS_SQL}
 -- ── search ────────────────────────────────────────────────────
 CREATE VIRTUAL TABLE IF NOT EXISTS node_fts USING fts5(
   title, body, content='nodes', content_rowid='id', tokenize='trigram'

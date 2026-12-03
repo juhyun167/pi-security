@@ -26,14 +26,14 @@ import { idaSelfTest } from "../ida/selftest.ts";
 import { formatBytes, IDA_DIR_NAME, removeStore, storeSummary } from "../ida/store.ts";
 import { IDA_TOOL_NAMES, isForeignIdaTool } from "../ida/tool.ts";
 import { type BrowserAvailability, browserAvailability, loginBrowserAvailability } from "../browser/install.ts";
-import { LOGIN_NAME, loginPlacement, userLogin } from "../browser/login.ts";
+import { LOGIN_NAME, type LoginCheck, loginPlacement, userLogin } from "../browser/login.ts";
 import { browserSelfTest } from "../browser/selftest.ts";
 import { loginsDir } from "../core/overview.ts";
 import { type BashMode, sandboxedBashTool } from "../sandbox/bash.ts";
 import { attributionPatched, chooseBwrapPath, type CommandSandbox, createSandbox, explainSandboxFailure, resolveUpstream, tunnelPatched, type UpstreamProxy, upstreamInspectionPatched } from "../sandbox/runtime.ts";
 import { renderCheckpoint, renderOverviewText, renderRunResult, requestFile } from "../core/overview.ts";
 import { nodeLabel, numberedSince, resolveRefs, seqOf } from "../core/refs.ts";
-import { addFrontUsage, deleteRun, deletionPreview, messageModel, messageUsage, removePaths, workerPaths } from "../core/runs.ts";
+import { addFrontUsage, deleteRun, deletionPreview, messageModel, messageUsage, removePaths, setSelectedModels, workerPaths } from "../core/runs.ts";
 import {
 	addEvent,
 	createRun,
@@ -242,6 +242,8 @@ export class SecurityReviewController {
 	/** Phase whose instructions the front session's current agent run started with. */
 	private promptPhase: FrontPhase | undefined;
 	private adopted = false;
+	/** Run and models last recorded by syncModels. */
+	private modelsKey = "";
 	private ticks = 0;
 	private panelOpen: (() => void) | undefined;
 	/** Switch the open panel to a tab (/security-review runs while it is open). */
@@ -581,7 +583,7 @@ export class SecurityReviewController {
 			name: "request_user_login",
 			label: "Request user login",
 			description:
-				"Ask the user to log in to the target in a browser window when only a person can (MFA, CAPTCHA, single sign-on). Its traffic follows the approved rules (on macOS the window itself runs outside the OS sandbox and is held to them by the sandbox proxy), and you cannot drive it. When the user is done, pi-security saves the cookies and storage under name; workers see the saved login in get_assignment (user_logins) and load it with state-load. Needs an approved browser.use rule. The user may let the window also reach hosts no rule covers (an identity provider, CDNs) for this login only; those hosts come back as observed_hosts, and workers still cannot reach them until you request them once with request_policy_approval. Returns what was saved (cookie domains and counts, never values), observed_hosts and refused hosts.",
+				"Ask the user to log in to the target in a browser window when only a person can (MFA, CAPTCHA, single sign-on). Its traffic follows the approved rules (on macOS the window itself runs outside the OS sandbox and is held to them by the sandbox proxy), and you cannot drive it. When the user is done, pi-security saves the cookies and storage under name; workers see the saved login in get_assignment (user_logins) and load it with state-load. Needs an approved browser.use rule. The user may let the window also reach hosts no rule covers (an identity provider, CDNs) for this login only; those hosts come back as observed_hosts, and workers still cannot reach them until you request them once with request_policy_approval. Returns what was saved (cookie domains and counts, never values), logged_in, observed_hosts and refused hosts.",
 			defaultActive: false,
 			parameters: {
 				type: "object",
@@ -589,6 +591,7 @@ export class SecurityReviewController {
 					name: { type: "string", description: "Name for the saved login, e.g. alice or admin (letters, digits, - and _)" },
 					url: { type: "string", description: "Page where the login starts" },
 					reason: { type: "string", minLength: 3, description: "What the login is for, shown to the user" },
+					check_url: { type: "string", description: "A page only a logged-in user can open (inbox, account settings); the window opens it before saving. Without it a session that is not logged in is saved unnoticed" },
 				},
 				required: ["name", "url", "reason"],
 				additionalProperties: false,
@@ -702,6 +705,7 @@ export class SecurityReviewController {
 				}
 			}
 		});
+		pi.on("model_select", async (event) => this.syncModels((event as { model?: { provider?: string; id?: string } }).model));
 		pi.on("agent_start", async () => {
 			this.plannerBusy = true;
 			this.refresh(true);
@@ -919,6 +923,7 @@ export class SecurityReviewController {
 		}
 		await this.waitForPlannerTools(PLANNER_TOOLS_TIMEOUT_MS);
 		if (!this.poller) this.poller = setInterval(() => this.tick(), 1000);
+		this.syncModels();
 		this.refresh(true);
 		// Requests of the planner an earlier pi session did not get to show.
 		for (const req of pendingRequests(this.db!, run.id)) if (req.asked_by === "planner") this.announceRequest(req);
@@ -1190,7 +1195,7 @@ export class SecurityReviewController {
 	}
 
 	/** request_user_login: the user logs in in a browser window; the state is saved for workers (docs/DESIGN.md §26.7). */
-	async requestUserLogin(params: { name?: unknown; url?: unknown; reason?: unknown }, ctx: ExtensionContext): Promise<Record<string, unknown>> {
+	async requestUserLogin(params: { name?: unknown; url?: unknown; reason?: unknown; check_url?: unknown }, ctx: ExtensionContext): Promise<Record<string, unknown>> {
 		const db = this.db;
 		const run = this.run();
 		if (!db || !run || !isLive(run)) throw new ReviewError("there is no live security review run in this session");
@@ -1202,6 +1207,8 @@ export class SecurityReviewController {
 		const reason = String(params?.reason ?? "").trim();
 		if (!LOGIN_NAME.test(name)) throw new ReviewError("name must be 1-40 letters, digits, '-' or '_', starting with a letter or digit");
 		if (!/^https?:\/\//i.test(url)) throw new ReviewError("url must start with http:// or https://");
+		const checkUrl = String(params?.check_url ?? "").trim();
+		if (checkUrl && !/^https?:\/\//i.test(checkUrl)) throw new ReviewError("check_url must start with http:// or https://");
 		const available = this.browserLogin ? { ok: true as const } : loginBrowserAvailability(this.config.browserLoginChannel);
 		if (!available.ok) throw new ReviewError(`the login browser is not available: ${available.reason}`);
 		const disabled = getEnforcement(db, run.id)?.sandbox === "disabled";
@@ -1235,6 +1242,7 @@ export class SecurityReviewController {
 						: disabled
 							? []
 							: ["Hosts the policy does not allow (for example an identity provider) are refused."]),
+					...(checkUrl ? [`After you choose Done, the window opens ${checkUrl} to check that the session is logged in; if it is not, you can go back to the window.`] : []),
 					`When you have logged in, choose Done here. pi-security saves the cookies and storage to ${relative(this.cwd, join(loginsDir(this.runDir(run.id)), `${name}.json`))} for the workers and closes the window.`,
 				].join("\n"),
 				question: "Open the login window?",
@@ -1255,6 +1263,27 @@ export class SecurityReviewController {
 				observe,
 				channel: this.config.browserLoginChannel,
 				timeoutMs: this.config.browserLoginTimeoutMinutes * 60_000,
+				...(checkUrl
+					? {
+							checkUrl,
+							onCheckFailed: async (check: LoginCheck) =>
+								(["retry", "save", "cancel"] as const)[
+									(
+										await this.ask(ctx, {
+											title: `pi-security: "${name}" does not look logged in`,
+											body: [
+												`The page only a logged-in user can open (${check.url}) ${check.final_url ? `ended at ${check.final_url}${check.title ? ` ("${check.title}")` : ""}` : "could not be read (was the window closed?)"}.`,
+												"A state saved now would most likely be a session that is not logged in, and workers could not use it.",
+											].join("\n"),
+											question: "What now?",
+											choices: ["Back to the window (log in, then choose Done again)", "Save anyway", "Cancel the login"],
+											vertical: true,
+											cancel: 2,
+										})
+									).choice ?? 2
+								]!,
+						}
+					: {}),
 				node: nodeBinary(),
 				waitForUser: async () =>
 					(
@@ -1268,6 +1297,9 @@ export class SecurityReviewController {
 			});
 			const cookies = result.cookies.map((c) => `${c.domain} (${c.count})`).join(", ") || "none";
 			const target = (o: { host: string; port?: number }) => `${o.host}${o.port !== undefined ? `:${o.port}` : ""}`;
+			const check = result.check;
+			// Right after the name: an event's summary is cut at 300 characters, and the run state reads the check from it.
+			const checkText = check ? (check.passed ? ", logged-in check passed" : `, logged-in check FAILED (ended at ${check.final_url || "an unreadable page"})`) : "";
 			const observedText = observe
 				? `; hosts outside the policy were let through for this window only (the user's choice): ${result.observed.length ? result.observed.map(target).join(", ") : "none reached"}`
 				: "";
@@ -1277,12 +1309,13 @@ export class SecurityReviewController {
 				result.saved ? "user_login" : "user_login_failed",
 				"user",
 				result.saved
-					? `login "${name}" at ${url} saved: cookies ${cookies}, ${result.origins} origin(s) with storage${result.refused.length ? `; refused: ${result.refused.length}` : ""}; the window ran ${disabled ? "without a sandbox" : result.placement === "sandbox" ? "inside the OS sandbox" : "outside the OS sandbox, with the rules applied through its proxy setting"}${observedText}`
-					: `login "${name}" not saved: ${result.note ?? ""}${observedText}`,
+					? `login "${name}" at ${url} saved${checkText}: cookies ${cookies}, ${result.origins} origin(s) with storage${result.refused.length ? `; refused: ${result.refused.length}` : ""}; the window ran ${disabled ? "without a sandbox" : result.placement === "sandbox" ? "inside the OS sandbox" : "outside the OS sandbox, with the rules applied through its proxy setting"}${observedText}`
+					: `login "${name}" not saved: ${result.note ?? ""}${checkText.replace(/^, /, "; ")}${observedText}`,
 			);
 			this.refresh(true);
 			return {
 				saved: result.saved,
+				...(check ? { logged_in: check.passed, check } : result.saved ? { logged_in: "not checked (no check_url)" } : {}),
 				...(result.file ? { state_file: relative(this.cwd, result.file) } : {}),
 				cookies: result.cookies,
 				storage_origins: result.origins,
@@ -1300,7 +1333,13 @@ export class SecurityReviewController {
 					: {}),
 				...(result.note ? { note: result.note } : {}),
 				next: [
-					result.saved ? "Workers see this login in get_assignment (user_logins). Mention it in the intents that need it." : "Nothing was saved. Ask the user how to continue.",
+					!result.saved
+						? "Nothing was saved. Ask the user how to continue."
+						: check && !check.passed
+							? "The state was saved at the user's choice, but the logged-in check FAILED: it is most likely not a logged-in session. Do not rely on it; tell the user, and ask for the login again when they are ready."
+							: check
+								? "Workers see this login in get_assignment (user_logins). Mention it in the intents that need it."
+								: "Workers see this login in get_assignment (user_logins). It was not checked: no check_url was given, so whether the session is logged in is unknown until a worker loads it.",
 					...(observe && result.observed.length
 						? [
 								"observed_hosts were reachable for the login window only; workers are still refused there. If workers must reach some of them to use this login (the identity provider when the session is renewed, hosts serving the application's scripts or API), add them all in ONE request_policy_approval call now (allow net.connect with host and ports), so the user approves once. Leave out hosts that only serve analytics, ads or fonts.",
@@ -2066,6 +2105,7 @@ export class SecurityReviewController {
 			engine: this.engine,
 			announce: (request) => this.announceRequest(request),
 			draftPolicy: (params) => this.draftPolicy(params),
+			draftLogin: (params) => this.draftLogin(params),
 			endingSoon: () => this.rounds.endingSoon(),
 			changed: async (tool) => {
 				if (tool === "prove_goal" || tool === "abandon_goal") await this.engine.checkCompletion();
@@ -2144,6 +2184,32 @@ export class SecurityReviewController {
 		return request;
 	}
 
+	/**
+	 * request_user_login of a planner round: what can be checked is checked now; the window is opened for
+	 * the user later, by showRequest, and a later round is told what was saved (docs/DESIGN.md §26.7).
+	 */
+	private draftLogin(params: { name: string; url: string; reason: string; check_url?: string }): UserRequest {
+		const db = this.db;
+		const run = this.run();
+		if (!db || !run || !isLive(run)) throw new ReviewError("there is no live security review run in this session");
+		if (!browserAllowed(getPolicy(db, run.id)?.policy)) throw new ReviewError("the policy does not allow the browser; request an allow browser.use rule with request_policy_approval first");
+		if (!LOGIN_NAME.test(params.name)) throw new ReviewError("name must be 1-40 letters, digits, '-' or '_', starting with a letter or digit");
+		for (const [field, value] of [["url", params.url], ["check_url", params.check_url]] as const)
+			if (value !== undefined && !/^https?:\/\//i.test(value)) throw new ReviewError(`${field} must start with http:// or https://`);
+		const available = this.browserLogin ? { ok: true as const } : loginBrowserAvailability(this.config.browserLoginChannel);
+		if (!available.ok) throw new ReviewError(`the login browser is not available: ${available.reason}. Ask the user with request_user_decision how to provide the session instead.`);
+		const request = createRequest(db, {
+			runId: run.id,
+			kind: "login",
+			askedBy: "planner",
+			title: `login "${params.name}" at ${truncate(params.url, 80)}`,
+			body: [`Log in as "${params.name}" at ${params.url}`, `Purpose: ${params.reason}`, ...(params.check_url ? [`Checked with: ${params.check_url}`] : [])].join("\n"),
+			payload: { params },
+		});
+		this.announceRequest(request);
+		return request;
+	}
+
 	/** Show a request of the planner to the user, after the ones already waiting. A later round is told the answer. */
 	private announceRequest(request: UserRequest): void {
 		this.requestChain = this.requestChain
@@ -2180,6 +2246,37 @@ export class SecurityReviewController {
 					result.approved === true
 						? `The user approved your policy request #${id}: policy v${result.version} is in force. Tell running workers with steer_intent if it matters to their work.`
 						: `The user rejected your policy request #${id}${result.feedback && result.feedback !== "(no feedback given)" ? ` with this feedback: ${truncate(String(result.feedback), 300)}` : ""}. Nothing changed; do not propose the same rules again.`;
+			} else if (request.kind === "login") {
+				// The window is opened here, by pi-security itself: no model has to pass the request on.
+				const params = (request.payload.params ?? {}) as { name?: string };
+				let result: Record<string, unknown>;
+				try {
+					result = await this.requestUserLogin(params, ctx);
+				} catch (error) {
+					cancelRequest(db, id, `the login window could not be opened: ${(error as Error).message}`);
+					this.rounds.trigger({
+						notice: `Your login request #${id} ("${params.name ?? ""}") could not be carried out: ${truncate((error as Error).message, 300)}. Nothing was saved. Do not ask for the same login again until this is solved; ask the user with request_user_decision how to go on.`,
+					});
+					return;
+				}
+				const kept = { saved: result.saved === true, ...(result.logged_in !== undefined ? { logged_in: result.logged_in } : {}), ...(result.state_file ? { state_file: result.state_file } : {}), ...(result.note ? { note: result.note } : {}) };
+				if (!answerRequest(db, id, kept, "dialog")) return;
+				const check = result.check as LoginCheck | undefined;
+				const hosts = ((result.observed_hosts ?? []) as Array<{ host: string; port?: number }>).slice(0, 30).map((o) => `${o.host}${o.port !== undefined ? `:${o.port}` : ""}`);
+				notice =
+					result.saved === true
+						? `The user logged in for your request #${id}: login "${params.name}" is saved (${result.state_file}). ${
+								check
+									? check.passed
+										? `The logged-in check passed (${check.url}).`
+										: `The logged-in check FAILED: ${check.url} ended at ${check.final_url || "an unreadable page"}, and the user chose to save anyway. It is most likely not a logged-in session.`
+									: "It was not checked (no check_url): whether the session is logged in is unknown until a worker loads it."
+							}${hosts.length ? ` Hosts outside the policy the login window reached (workers are still refused there): ${hosts.join(", ")}. Request the ones workers need in one request_policy_approval call.` : ""}${
+								((result.refused ?? []) as string[]).length ? ` Refused during the login: ${truncate(((result.refused ?? []) as string[]).join("; "), 300)}.` : ""
+							}`
+						: `Your login request #${id} ("${params.name}") ended without a saved login: ${truncate(String(result.note ?? "nothing was saved"), 300)}.${
+								check && !check.passed ? ` The logged-in check failed: ${check.url} ended at ${check.final_url || "an unreadable page"}.` : ""
+							} The saved logins are unchanged: do not dispatch work to check them, and do not ask for the same login again at once. Go on with work that does not need it, or ask the user with request_user_decision how to go on.`;
 			} else {
 				const options = (request.payload.options ?? []) as string[];
 				const descriptions = (request.payload.descriptions ?? []) as string[];
@@ -2316,8 +2413,32 @@ export class SecurityReviewController {
 		this.ctx?.ui.setStatus(STATUS_KEY, undefined);
 	}
 
+	/**
+	 * Record the models the next planner round and the next worker will use, so the web UI shows a change
+	 * (another model selected in pi, the run taken up by a session with another model) before the first
+	 * reply of the new model. Written only when the choice differs from the one last recorded here.
+	 */
+	private syncModels(selected?: { provider?: string; id?: string }): void {
+		const db = this.db;
+		const run = this.run();
+		if (!db || !run || !isLive(run)) return;
+		try {
+			const m = selected ?? (this.ctx?.model as { provider?: string; id?: string } | undefined);
+			const session = m?.provider && m?.id ? `${m.provider}/${m.id}` : undefined;
+			const planner = this.config.plannerModel ?? session;
+			const worker = this.config.workerModel;
+			const key = `${run.id}|${planner ?? ""}|${worker ?? ""}`;
+			if (key === this.modelsKey) return;
+			setSelectedModels(db, run.id, { planner, worker });
+			this.modelsKey = key;
+		} catch {
+			// informational; never disturb the session
+		}
+	}
+
 	private tick(): void {
 		this.ticks++;
+		this.syncModels();
 		this.refresh(false);
 		if (this.ticks % 2 === 0) this.engine.checkRefusals();
 		// Poll-based completion detection backs up the check after a round's prove_goal or abandon_goal.

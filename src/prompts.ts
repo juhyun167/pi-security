@@ -293,11 +293,18 @@ function browserNote(browser: BrowserState, who: "front" | "planner"): string {
 		who === "front"
 			? `For a login only the user can complete (MFA, CAPTCHA, single sign-on),
   call the control tool request_user_login (no prefix; declared while browser.use
-  is approved); workers then load the saved login state. Request the
-  observed_hosts it reports that workers need in one approval call.`
-			: `A login only a person can complete (MFA, CAPTCHA, single sign-on) is
-  done by the user: ask for it with request_user_decision; saved logins appear
-  as user_logins in the workers' assignments.`;
+  is approved) with check_url, a page only a logged-in user can open; workers
+  then load the saved login state. Request the observed_hosts it reports that
+  workers need in one approval call. Open it too when the user asks for a
+  login window (the planner can also ask for one itself).`
+			: `A login only a person can complete (MFA, CAPTCHA, bot protection, single
+  sign-on) is done by the user: call request_user_login with check_url;
+  pi-security opens the window and a later round is told the result. Never ask
+  for a login with request_user_decision, and never have a worker submit
+  credentials again after a bot block. The run state lists the saved logins
+  (time saved, logged-in check) and the attempts; a saved login changes only
+  through a new attempt, so until one appears do not dispatch work to check or
+  use a login that is missing or failed its check.`;
 	return `- Workers can drive a headless browser. Allow it with one allow browser.use rule
   (no other fields) only when the work needs a real browser: pages rendered by
   JavaScript, form logins with tokens or redirects, client-side weaknesses, or

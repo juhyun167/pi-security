@@ -51,12 +51,58 @@ export interface LoginOptions {
 	timeoutMs: number;
 	/** Shows the "log in, then choose Done" question; resolves true for Done. */
 	waitForUser: () => Promise<boolean>;
+	/** A page only a logged-in user can open: it is opened in the window after Done, before the state is saved. */
+	checkUrl?: string;
+	/** The check page was not shown: go back to the window ("retry"), save what is there ("save"), or give up ("cancel"). Without it the state is saved. */
+	onCheckFailed?: (check: LoginCheck) => Promise<"retry" | "save" | "cancel">;
 	node?: string;
 	core?: PlaywrightCore;
 }
 
+/** What the window showed when it opened the page only a logged-in user can open. */
+export interface LoginCheck {
+	/** The page asked for. */
+	url: string;
+	/** Where the window ended, without query and fragment (they may carry tokens); "" when it could not be read. */
+	final_url: string;
+	title: string;
+	/** The window stayed on the page asked for (a login wall sends the browser elsewhere). */
+	passed: boolean;
+}
+
+const pagePath = (u: URL) => u.pathname.replace(/\/+$/, "") || "/";
+
+/** Whether a browser that asked for `asked` and ended at `final` was shown that page: the same host, and the same path or one below it. */
+export function loginCheckPassed(asked: string, final: string): boolean {
+	let a: URL;
+	let f: URL;
+	try {
+		a = new URL(asked);
+		f = new URL(final);
+	} catch {
+		return false;
+	}
+	if (a.hostname !== f.hostname) return false;
+	const want = pagePath(a);
+	const got = pagePath(f);
+	return got === want || got.startsWith(want === "/" ? "/" : `${want}/`);
+}
+
+/** The value of a `--raw eval` of a string expression: playwright-cli prints it as JSON. */
+function evalText(text: string): string {
+	const line = text.trim().split("\n").pop()?.trim() ?? "";
+	try {
+		const v = JSON.parse(line);
+		return typeof v === "string" ? v : "";
+	} catch {
+		return /^https?:\/\//.test(line) ? line : "";
+	}
+}
+
 export interface LoginResult {
 	saved: boolean;
+	/** The logged-in check, when a check page was given and the user chose Done. */
+	check?: LoginCheck;
 	/** Path of the saved state. */
 	file?: string;
 	cookies: Array<{ domain: string; count: number }>;
@@ -75,6 +121,7 @@ const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 export async function userLogin(opts: LoginOptions): Promise<LoginResult> {
 	if (!LOGIN_NAME.test(opts.name)) throw new Error("name must be 1-40 letters, digits, '-' or '_', starting with a letter or digit");
 	if (!/^https?:\/\//i.test(opts.url)) throw new Error("url must start with http:// or https://");
+	if (opts.checkUrl !== undefined && !/^https?:\/\//i.test(opts.checkUrl)) throw new Error("check_url must start with http:// or https://");
 	const core = opts.core ?? playwrightCore();
 	if (!core) throw new Error("@playwright/cli is not installed in the pi-security package");
 	const placement = loginPlacement(opts.channel, !!opts.sandbox);
@@ -174,20 +221,54 @@ export async function userLogin(opts: LoginOptions): Promise<LoginResult> {
 				});
 			});
 			await client(["goto", opts.url]);
-			const done = await opts.waitForUser();
+			// What a worker that loads the state will get: the window itself opens the page only a logged-in
+			// user can open. A redirect by the page's own script comes after load, so the address is read a moment later.
+			const runCheck = async (url: string): Promise<LoginCheck> => {
+				const refusedBefore = watch?.lines().length ?? 0;
+				await client(["goto", url]);
+				await new Promise((r) => setTimeout(r, 1500));
+				const final = evalText((await client(["--raw", "eval", "location.href"], 20_000)).text);
+				const title = evalText((await client(["--raw", "eval", "document.title"], 20_000)).text).slice(0, 120);
+				let shown = "";
+				try {
+					const u = new URL(final);
+					shown = `${u.origin}${u.pathname}`;
+				} catch {
+					// the window was closed, or the page could not be read
+				}
+				// A page the rules refuse keeps its address and shows pi-security's refusal: that is not the page asked for.
+				const host = new URL(url).hostname;
+				const refusedNow = (watch?.lines() ?? []).slice(refusedBefore).some((l) => l.includes(host));
+				return { url, final_url: shown, title: refusedNow ? "refused by the rules of engagement" : title, passed: !refusedNow && loginCheckPassed(url, final) };
+			};
+			let check: LoginCheck | undefined;
+			let cancelled: string | undefined;
+			for (;;) {
+				if (!(await opts.waitForUser())) {
+					cancelled = "the user cancelled the login";
+					break;
+				}
+				if (!opts.checkUrl) break;
+				check = await runCheck(opts.checkUrl);
+				if (check.passed) break;
+				const next = opts.onCheckFailed ? await opts.onCheckFailed(check) : "save";
+				if (next === "retry") continue;
+				if (next === "cancel") cancelled = "the user cancelled the login after the logged-in check failed";
+				break;
+			}
 			const refused = [...new Set(watch?.lines() ?? [])];
 			const observed = observer?.hosts() ?? [];
-			if (!done) return { saved: false, cookies: [], origins: 0, refused, observed, placement: placement.where, note: "the user cancelled the login" };
+			if (cancelled) return { saved: false, ...(check ? { check } : {}), cookies: [], origins: 0, refused, observed, placement: placement.where, note: cancelled };
 			const file = join(opts.dir, `${opts.name}.json`);
 			rmSync(file, { force: true });
 			const saved = await client(["state-save", file], 20_000);
 			if (!existsSync(file))
-				return { saved: false, cookies: [], origins: 0, refused, observed, placement: placement.where, note: `the login state could not be saved (the browser may have been closed): ${saved.text.trim().slice(0, 300)}` };
+				return { saved: false, ...(check ? { check } : {}), cookies: [], origins: 0, refused, observed, placement: placement.where, note: `the login state could not be saved (the browser may have been closed): ${saved.text.trim().slice(0, 300)}` };
 			chmodSync(file, 0o600);
 			const state = JSON.parse(readFileSync(file, "utf8")) as { cookies?: Array<{ domain?: string }>; origins?: unknown[] };
 			const byDomain = new Map<string, number>();
 			for (const c of state.cookies ?? []) byDomain.set(String(c.domain ?? ""), (byDomain.get(String(c.domain ?? "")) ?? 0) + 1);
-			return { saved: true, file, cookies: [...byDomain].map(([domain, count]) => ({ domain, count })), origins: (state.origins ?? []).length, refused, observed, placement: placement.where };
+			return { saved: true, ...(check ? { check } : {}), file, cookies: [...byDomain].map(([domain, count]) => ({ domain, count })), origins: (state.origins ?? []).length, refused, observed, placement: placement.where };
 		} finally {
 			if (daemon) await client(["close"], 8_000).catch(() => undefined);
 			if (daemon?.pid) {

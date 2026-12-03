@@ -32,11 +32,11 @@ export interface RunStatus {
 	run: RunSummary;
 	enforcement: { sandbox: "enforced" | "disabled" | null; sandbox_reason: string | null; policy_version: number | null; http_inspection: boolean; refused: number };
 	counts: { running: number; queued: number; attention: number; critical_high: number };
-	/** "provider/model id" of the planner's latest reply and of the workers running now (or the last to run); empty before the first reply. */
+	/** "provider/model id" of the planner's latest reply and of the workers running now (or the last to run); a model chosen since then is shown instead. */
 	models: { planner: string | null; front?: string | null; workers: string[] };
 	/** Why the run is paused (null when it is not): `failure` when the model API failed and pi-security paused it. */
 	pause: { reason: string; failure: boolean; at: string } | null;
-	/** Calls waiting for the user's answer in pi (ask a question, approve rules, log in). */
+	/** What waits for the user's answer in pi (a question, rules to approve, a login): open calls, and requests of the planner (negative ids). */
 	waiting: Array<{ id: number; tool: string; actor: string; intent_id: number | null; summary: string; at: string }>;
 }
 

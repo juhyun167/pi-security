@@ -216,6 +216,40 @@ test("the user's login browser (inside the sandbox on Linux, outside it but thro
 		assert.equal(statSync(result.file!).mode & 0o777, 0o600);
 		assert.match(readFileSync(result.file!, "utf8"), /user-login/);
 		assert.deepEqual(result.observed, []);
+		// The logged-in check: after Done the window opens a page only a logged-in user can open. Here the
+		// page's script sends a visitor without the session cookie to /signup, which (standing in for the
+		// user finishing the login) sets it; going back to the window and choosing Done again passes.
+		const gate = await serve((url) =>
+			url.startsWith("/inbox")
+				? { body: `<title>inbox</title><script>if (!document.cookie.includes("auth=1")) location.replace("/signup")</script>` }
+				: url.startsWith("/signup")
+					? { body: "<title>signup</title>", cookie: "auth=1; Path=/" }
+					: { body: "<title>login</title>" },
+		);
+		try {
+			sandbox.setJudge(async (_h, port) => (port === gate.port ? { allowed: true, reason: "test" } : { allowed: false, reason: "denied by the test" }));
+			const failed: Array<{ passed: boolean; final_url: string; title: string }> = [];
+			const checked = await userLogin({
+				name: "carol",
+				url: `http://127.0.0.1:${gate.port}/login`,
+				checkUrl: `http://127.0.0.1:${gate.port}/inbox`,
+				dir: join(t.dir, "logins"),
+				sandbox,
+				inspect: false,
+				channel: loginChannel,
+				timeoutMs: 60_000,
+				waitForUser: async () => (await new Promise((r) => setTimeout(r, 1500)), true),
+				onCheckFailed: async (check) => {
+					failed.push(check);
+					return "retry";
+				},
+			});
+			assert.deepEqual(failed.map((c) => [c.passed, c.final_url, c.title]), [[false, `http://127.0.0.1:${gate.port}/signup`, "signup"]]);
+			assert.deepEqual([checked.saved, checked.check?.passed, checked.check?.final_url, checked.check?.title], [true, true, `http://127.0.0.1:${gate.port}/inbox`, "inbox"]);
+			assert.match(readFileSync(checked.file!, "utf8"), /"auth"/);
+		} finally {
+			gate.server.close();
+		}
 		// With the user's consent the window reaches hosts no rule covers, and they are reported.
 		if (attributionPatched()) {
 			const extra = await serve(() => ({ body: "x" }));

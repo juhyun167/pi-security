@@ -6,10 +6,10 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { parseCommand } from "../src/browser/commands.ts";
 import { browserAvailability, chromeExecutable, loginBrowserAvailability } from "../src/browser/install.ts";
-import { DISPLAY_FAILURE, loginPlacement } from "../src/browser/login.ts";
+import { DISPLAY_FAILURE, loginCheckPassed, loginPlacement } from "../src/browser/login.ts";
 import { browserToolDefinition } from "../src/browser/tool.ts";
 import { readBinding } from "../src/child/worker-ext.ts";
-import { getAssignment, loginsDir, renderRoeLines, savedUserLogins } from "../src/core/overview.ts";
+import { getAssignment, loginsDir, renderRoeLines, rulesOfEngagement, savedUserLogins } from "../src/core/overview.ts";
 import { listBlocks } from "../src/core/policy-store.ts";
 import { renderReport } from "../src/core/report.ts";
 import { addEvent } from "../src/core/store.ts";
@@ -150,7 +150,20 @@ test("the planner's run state says which user logins are saved: the latest attem
 		addEvent(t.db, run.id, "user_login_failed", "user", 'login "bob" not saved: the browser may have been closed');
 		addEvent(t.db, run.id, "user_login_declined", "user", 'login "carol" declined');
 		assert.deepEqual(savedUserLogins(t.db, run.id), ["alice"]);
-		assert.ok(renderRoeLines(t.db, run.id).some((l) => l.includes("user logins saved: alice (workers find them in get_assignment)")));
+		assert.ok(renderRoeLines(t.db, run.id).some((l) => /user logins saved: alice \(saved [^,]+, not checked\) \(workers find them in get_assignment\)/.test(l)));
+		// Cancelling keeps the saved file, so the login still counts; a later save says what its check showed.
+		addEvent(t.db, run.id, "user_login_failed", "user", 'login "alice" not saved: the user cancelled the login');
+		assert.deepEqual(savedUserLogins(t.db, run.id), ["alice"]);
+		addEvent(t.db, run.id, "user_login", "user", 'login "alice" at https://app.test/ saved, logged-in check FAILED (ended at https://app.test/signup): cookies app.test (1)');
+		addEvent(t.db, run.id, "user_login", "user", 'login "dave" at https://app.test/ saved, logged-in check passed: cookies app.test (3)');
+		const roe = rulesOfEngagement(t.db, run.id);
+		assert.deepEqual(roe.user_logins.map((l: any) => [l.name, l.logged_in]), [["alice", false], ["dave", true]]);
+		assert.equal(roe.login_attempts.length, 6, "the latest attempts, so a round sees whether anything changed");
+		assert.match(roe.login_attempts.at(-2), /"alice": saved, logged-in check FAILED: most likely not a logged-in session/);
+		assert.match(roe.login_attempts[2], /"carol": not saved \(the user declined to open the window\)/);
+		const lines = renderRoeLines(t.db, run.id).join("\n");
+		assert.match(lines, /alice \(saved [^,]+, logged-in check FAILED: most likely not a logged-in session\), dave \(saved [^,]+, logged-in check passed\)/);
+		assert.match(lines, /login attempts, latest last \(a saved login changes only through a new one\): /);
 	} finally {
 		t.cleanup();
 	}
@@ -185,4 +198,16 @@ test("the login browser runs in the sandbox on Linux, outside it elsewhere, and 
 	assert.match((loginPlacement("chromium", false, "linux") as { reason: string }).reason, /browserLoginChannel to "chrome"/);
 	assert.deepEqual(loginPlacement("chromium", true, "darwin"), { where: "outside" });
 	assert.deepEqual(loginPlacement("chromium", false, "darwin"), { where: "outside" });
+});
+
+test("the logged-in check passes only when the window stayed on the page asked for", () => {
+	assert.equal(loginCheckPassed("https://app.test/inbox", "https://app.test/inbox"), true);
+	assert.equal(loginCheckPassed("https://app.test/inbox", "https://app.test/inbox/?tab=all#top"), true);
+	assert.equal(loginCheckPassed("https://app.test/inbox", "https://app.test/inbox/42"), true, "a page below it");
+	assert.equal(loginCheckPassed("https://app.test/inbox", "https://app.test/inboxes"), false);
+	assert.equal(loginCheckPassed("https://app.test/inbox", "https://app.test/member/register/select_type"), false, "sent to the sign-up page");
+	assert.equal(loginCheckPassed("https://app.test/inbox", "https://login.app.test/inbox"), false, "another host");
+	assert.equal(loginCheckPassed("https://app.test/inbox", "chrome-error://chromewebdata/"), false);
+	assert.equal(loginCheckPassed("https://app.test/inbox", ""), false, "the page could not be read");
+	assert.equal(loginCheckPassed("https://app.test/", "https://app.test/home"), true);
 });

@@ -11,6 +11,7 @@ import {
 	createRequest,
 	dismissLead,
 	endRound,
+	getRequest,
 	HINT_MAX_CHARS,
 	listNotes,
 	markApplied,
@@ -174,6 +175,50 @@ test("a database of schema v9 gets the planner's tables and keeps its runs; dele
 			createRequest(db, { runId: run.id, kind: "decision", askedBy: "planner", title: "t", body: "b" });
 			deleteRun(db, run.id);
 			for (const table of ["planner_rounds", "run_notes", "user_requests"]) assert.equal((db.prepare(`SELECT COUNT(*) c FROM ${table}`).get() as { c: number }).c, 0, table);
+		} finally {
+			db.close();
+		}
+	} finally {
+		t.cleanup();
+	}
+});
+
+test("a database of schema v11 accepts the planner's login requests after the upgrade, and keeps its requests", () => {
+	const t = tempDb();
+	try {
+		const run = createRun(t.db, { request: "review", sessionId: "s1" });
+		// The user_requests table as schema v11 made it, with an answered request.
+		t.db.exec(`DROP TABLE user_requests;
+CREATE TABLE user_requests (
+  id          INTEGER PRIMARY KEY,
+  run_id      INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  kind        TEXT NOT NULL CHECK (kind IN ('questions','policy','decision')),
+  asked_by    TEXT NOT NULL,
+  title       TEXT NOT NULL,
+  body        TEXT NOT NULL,
+  payload     TEXT NOT NULL DEFAULT '{}',
+  digest      TEXT NOT NULL,
+  state       TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','answered','cancelled')),
+  answer      TEXT,
+  via         TEXT,
+  created_at  TEXT NOT NULL,
+  answered_at TEXT
+);
+CREATE INDEX idx_requests_run ON user_requests(run_id, state);`);
+		t.db.prepare("INSERT INTO user_requests(id, run_id, kind, asked_by, title, body, payload, digest, state, answer, via, created_at, answered_at) VALUES (7, ?, 'decision', 'planner', 'Log in again?', 'b', '{\"applied\":1}', 'd', 'answered', '{\"choice\":\"Yes\"}', 'dialog', '2025-01-01T00:00:00Z', '2025-01-01T00:01:00Z')").run(run.id);
+		assert.throws(() => t.db.prepare("INSERT INTO user_requests(run_id, kind, asked_by, title, body, digest, created_at) VALUES (?, 'login', 'planner', 't', 'b', 'd', 'now')").run(run.id));
+		t.db.prepare("UPDATE meta SET value = '11' WHERE key = 'schema_version'").run();
+		t.db.close();
+		const db = openDb(t.path);
+		try {
+			assert.equal((db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get() as { value: string }).value, String(SCHEMA_VERSION));
+			const kept = getRequest(db, 7)!;
+			assert.deepEqual([kept.kind, kept.state, kept.answer, kept.payload.applied], ["decision", "answered", { choice: "Yes" }, 1]);
+			const login = createRequest(db, { runId: run.id, kind: "login", askedBy: "planner", title: 'login "alice"', body: "b", payload: { params: { name: "alice" } } });
+			assert.equal(login.id, 8);
+			assert.deepEqual(pendingRequests(db, run.id).map((r) => r.kind), ["login"]);
+			assert.ok(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_requests_run'").get());
+			assert.equal(db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'user_requests_v11'").get(), undefined);
 		} finally {
 			db.close();
 		}

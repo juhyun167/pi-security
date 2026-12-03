@@ -20,6 +20,8 @@ export interface PlannerCallContext extends ToolContext {
 	announce: (request: UserRequest) => void;
 	/** Check a policy draft and record it as a request for the user. Throws when the draft is invalid. */
 	draftPolicy: (params: { rules?: unknown; advisories?: unknown; reason?: unknown }) => Promise<UserRequest>;
+	/** Check a login request and record it; pi-security opens the window for the user. Throws when it cannot be asked for. */
+	draftLogin: (params: { name: string; url: string; reason: string; check_url?: string }) => UserRequest;
 	/** The round is stopped in under a minute. */
 	endingSoon: () => boolean;
 	/** A call changed the record (goals may be resolved, the status line is stale). */
@@ -81,7 +83,7 @@ const ROUND_TOOLS: PlannerTool[] = [
 	{
 		name: "request_user_decision",
 		description:
-			'Ask the user something only they can decide (for example whether to abandon goals no reasonable direction remains for, which of two readings of the request they mean, or to log in where only a person can). You cannot wait for the answer: the question is shown to the user and a later round is told the answer. Give 2-4 options; the user may also type an answer. To ask about abandoning goals, name them in goal_ids and include an option whose label starts with "Abandon".',
+			'Ask the user something only they can decide (for example whether to abandon goals no reasonable direction remains for, or which of two readings of the request they mean). It only asks; nothing is done for the user, so offer no option that needs pi-security to act (a login: request_user_login). You cannot wait for the answer: the question is shown to the user and a later round is told the answer. Give 2-4 options; the user may also type an answer. To ask about abandoning goals, name them in goal_ids and include an option whose label starts with "Abandon".',
 		input: {
 			question: z.string().min(10).describe("Complete question with the facts the user needs to decide"),
 			options: z.array(optionSchema).min(2).max(4),
@@ -103,6 +105,26 @@ const ROUND_TOOLS: PlannerTool[] = [
 			});
 			ctx.announce(req);
 			return { pending: true, request_id: req.id, next: "The question is shown to the user. Do not wait: go on with other work, or end the round. A later round is told the answer." };
+		},
+	},
+	{
+		name: "request_user_login",
+		description:
+			"Have the user log in to the target in a browser window when only a person can (MFA, CAPTCHA, bot protection, single sign-on). pi-security opens the window; when the user is done it saves the cookies and storage under name for the workers (user_logins in get_assignment). You cannot wait: a later round is told what was saved and whether the session is logged in. Needs an approved browser.use rule. One request per account.",
+		input: {
+			name: z.string().describe("Name for the saved login, e.g. alice or admin (letters, digits, - and _)"),
+			url: z.string().describe("Page where the login starts"),
+			reason: z.string().min(3).describe("Which account to log in with and what for, shown to the user"),
+			check_url: z.string().optional().describe("A page only a logged-in user can open (inbox, account settings); the window opens it before saving to check the session"),
+		},
+		handler: (ctx, a) => {
+			const run = requireLiveRun(ctx.db);
+			const open = pendingRequests(ctx.db, run.id).filter((r) => r.kind === "login");
+			const same = open.find((r) => (r.payload.params as { name?: string } | undefined)?.name === a.name);
+			if (same) throw new ReviewError(`login request #${same.id} for "${a.name}" already waits for the user; a later round is told the result. Do not ask again until then.`);
+			if (open.length >= 3) throw new ReviewError(`${open.length} login requests already wait for the user; do not ask for more until they are answered`);
+			const req = ctx.draftLogin({ name: a.name, url: a.url, reason: a.reason, ...(a.check_url ? { check_url: a.check_url } : {}) });
+			return { pending: true, request_id: req.id, next: "The login window is offered to the user. Do not wait, and do not dispatch work that needs this login yet: a later round is told the result." };
 		},
 	},
 	{
