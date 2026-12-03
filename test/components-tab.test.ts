@@ -251,31 +251,31 @@ test("the tab works without a run, and a narrow window shortens the other tabs i
 	}
 });
 
-test("a box at the bottom shows a link that opens the web UI, kept fresh; another session's address; or how to start it", () => {
+test("a box at the bottom shows the web UI's addresses, also when another session serves it, or how to start it", () => {
 	const t = tempDb();
 	try {
 		const { run } = sample(t.db, t.dir);
-		let web: WebEntry | undefined = { kind: "link", url: "http://127.0.0.1:47321/#c=abc" };
+		let web: WebEntry | undefined = { url: "http://127.0.0.1:47321/", network: [] };
 		let renders = 0;
 		const control = { live: () => false, apply: () => ({}), web: () => web };
 		const panel = new SecurityPanel({ requestRender: () => renders++, terminal: { rows: 40 } } as never, plain as never, () => t.db, () => run.id, "ctrl+]", () => {}, control, "Overview");
 		try {
-			// A box of its own under the key hints: a rule, the link that opens the page, then the plain bottom edge.
+			// A box of its own under the key hints: a rule, the address of the page, then the plain bottom edge.
 			let out = panel.render(100);
 			assert.match(out.at(-1)!, /^╰─+╯$/);
-			assert.match(out.at(-2)!, /^│ Web UI {2}http:\/\/127\.0\.0\.1:47321\/#c=abc {2}· opens once; a new link follows +│$/);
+			assert.match(out.at(-2)!, /^│ Web UI {2}http:\/\/127\.0\.0\.1:47321\/ +│$/);
 			assert.match(out.at(-3)!, /^├─+┤$/);
 			assert.match(out.at(-4)!, /Esc/, "the key hints stay above it");
-			// The link was used: the panel redraws with the new one on its next tick.
-			web = { kind: "link", url: "http://127.0.0.1:47321/#c=def" };
+			// A network address appeared: the panel redraws with it on its next tick.
+			web = { url: "http://127.0.0.1:47321/", network: ["http://192.168.0.5:47321/"] };
 			const before = renders;
 			(panel as unknown as { refreshIfChanged(): void }).refreshIfChanged();
 			assert.ok(renders > before);
-			assert.match(panel.render(100).at(-2)!, /#c=def/);
-			// Another pi session serves the directory: its address, and where the link comes from.
-			web = { kind: "elsewhere", origin: "http://127.0.0.1:47322", pid: 4242 };
+			assert.match(panel.render(100).at(-2)!, /http:\/\/127\.0\.0\.1:47321\/ {2}· other hosts: http:\/\/192\.168\.0\.5:47321\//);
+			// Another pi session serves the directory: its addresses, and which session.
+			web = { url: "http://127.0.0.1:47322/", network: [], pid: 4242 };
 			(panel as unknown as { refreshIfChanged(): void }).refreshIfChanged();
-			assert.match(panel.render(140).at(-2)!, /Web UI {2}http:\/\/127\.0\.0\.1:47322 {2}· served by pi pid 4242; its \/security-review web gives the link/);
+			assert.match(panel.render(140).at(-2)!, /Web UI {2}http:\/\/127\.0\.0\.1:47322\/ {2}· served by pi pid 4242/);
 			web = undefined;
 			(panel as unknown as { refreshIfChanged(): void }).refreshIfChanged();
 			out = panel.render(101);

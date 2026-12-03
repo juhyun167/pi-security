@@ -72,6 +72,8 @@ After you enter the request:
 | `/security-review runs` | Opens the list of runs in this directory. You can delete runs there. |
 | `/security-review web [open \| stop]` | Starts, opens, or stops the web UI, which shows the review record in a browser. |
 
+The web UI needs no access key: it listens on all network interfaces (`0.0.0.0`) and opens at `http://<IP>:<port>/`, from this machine or from another host. The port is fixed per directory (47100–47899), and the addresses appear in pi and at the bottom of the control panel. Only IP addresses are served, not host names. Anyone who can reach the port can read the review records, which may contain tokens or credentials, and the traffic is not encrypted, so use it on trusted networks only and stop it with `/security-review web stop` when you do not need it.
+
 `ctrl+]` opens the control panel. It shows the plan, tasks, findings, and rules, and lets you switch individual rules on and off.
 
 ## 5. Rules of engagement

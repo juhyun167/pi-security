@@ -1,14 +1,17 @@
 // The sandbox never reaches the web UI (docs/web-ui/ARCHITECTURE.md §5.6): a review target on this
 // machine may be allowed by the rules, and with it every port of 127.0.0.1. Connections to the web
-// UI's port on a loopback address are refused before the rules are read. Names that resolve to a
-// loopback address count too.
+// UI's port on an address of this machine (loopback, or a network address, since the web UI listens
+// on 0.0.0.0) are refused before the rules are read. Names that resolve to such an address count too.
 import { lookup } from "node:dns/promises";
 import { canonicalHost, isLoopbackHost } from "../policy/policy.ts";
-import { webUiPort } from "./instance.ts";
+import { machineAddresses, webUiPort } from "./instance.ts";
 
 export const WEB_UI_REFUSAL = "the pi-security web UI is never reachable from the sandbox";
 
-/** True for an address that reaches this machine: loopback, and the unspecified 0.0.0.0 and ::. */
+/**
+ * True for an address that reaches this machine: loopback, the unspecified 0.0.0.0 and ::, and the
+ * addresses of its network interfaces (the web UI listens on all of them).
+ */
 export function reachesThisMachine(host: string): boolean {
 	let h = canonicalHost(host);
 	// URL parsing spells numeric forms (0x7f000001, 2130706433, 127.1) as dotted quads.
@@ -17,7 +20,7 @@ export function reachesThisMachine(host: string): boolean {
 	} catch {
 		// not a host URL can carry; judged as spelled
 	}
-	return isLoopbackHost(h) || h === "0.0.0.0" || h === "::" || /^0+(\.0+){0,3}$/.test(h);
+	return isLoopbackHost(h) || h === "0.0.0.0" || h === "::" || /^0+(\.0+){0,3}$/.test(h) || machineAddresses().some((a) => a.toLowerCase() === h.toLowerCase());
 }
 
 /**

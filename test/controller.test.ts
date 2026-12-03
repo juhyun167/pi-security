@@ -1741,13 +1741,10 @@ test("/security-review web serves this directory's records without a run, and a 
 	try {
 		await t.command("web");
 		const note = t.notes.find((n) => n.includes("web UI started"))!;
-		const link = /http:\/\/127\.0\.0\.1:\d+\/#c=[\w-]+/.exec(note)?.[0];
-		assert.ok(link, note);
-		const origin = link!.split("/#")[0]!;
-		const code = link!.split("#c=")[1]!;
-		const session = await fetch(`${origin}/api/session`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code }) });
-		const { token } = (await session.json()) as { token: string };
-		const meta = (await (await fetch(`${origin}/api/meta`, { headers: { authorization: `Bearer ${token}` } })).json()) as { has_records: boolean; default_run: number | null };
+		const origin = /http:\/\/127\.0\.0\.1:\d+(?=\/\n)/.exec(note)?.[0];
+		assert.ok(origin, note);
+		assert.match(note, /No key is needed/);
+		const meta = (await (await fetch(`${origin}/api/meta`)).json()) as { has_records: boolean; default_run: number | null };
 		assert.deepEqual([meta.has_records, meta.default_run], [false, null], "no records yet, and no run needed");
 		await t.command("web stop");
 		assert.equal(currentWebServer(t.cwd), undefined);

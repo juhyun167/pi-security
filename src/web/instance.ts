@@ -1,10 +1,10 @@
 // One web UI per working directory (docs/web-ui/ARCHITECTURE.md §2): its port, the record of the pi
 // session that serves it (.pi-security/web.json), and the check that keeps a second session of the
-// same directory from starting another one. The record holds no secret: the access token lives only
-// in the memory of the serving pi process.
+// same directory from starting another one. There is no access key: the address is all a browser needs.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
+import { networkInterfaces } from "node:os";
 import { dirname, join } from "node:path";
 
 export const DATA_DIR = ".pi-security";
@@ -18,6 +18,34 @@ export interface WebRecord {
 	/** Random id of the serving server, answered by GET /api/ping. */
 	instance: string;
 	started_at: string;
+}
+
+/** Every address of this machine's interfaces, loopback included. */
+export function machineAddresses(): string[] {
+	return Object.values(networkInterfaces()).flatMap((list) => (list ?? []).map((a) => a.address));
+}
+
+/** IPv4 addresses other hosts can reach this machine at. */
+export function networkAddresses(): string[] {
+	return Object.values(networkInterfaces()).flatMap((list) => (list ?? []).filter((a) => !a.internal && a.family === "IPv4").map((a) => a.address));
+}
+
+/** The addresses of the web UI: on this machine, and from other hosts. */
+export interface AccessLinks {
+	local: string;
+	network: string[];
+}
+
+export function accessLinks(port: number): AccessLinks {
+	return { local: `http://127.0.0.1:${port}/`, network: networkAddresses().map((a) => `http://${a}:${port}/`) };
+}
+
+/** What to say under the addresses. */
+export const LINK_NOTE = "No key is needed: anyone who can reach this port can read the review records, so use it on trusted networks only.";
+
+/** The addresses as shown to the user. */
+export function linksText(links: AccessLinks): string {
+	return [links.local, ...links.network.map((l) => `from another host: ${l}`)].join("\n");
 }
 
 export function webRecordPath(cwd: string): string {

@@ -1,4 +1,4 @@
-// The web UI server (docs/web-ui/ARCHITECTURE.md): access, headers, files, API, changes, instances,
+// The web UI server (docs/web-ui/ARCHITECTURE.md): hosts, headers, files, API, changes, instances,
 // and the sandbox's refusal of its port.
 import assert from "node:assert/strict";
 import { seqOf } from "../src/core/refs.ts";
@@ -9,7 +9,7 @@ import { after, before, test } from "node:test";
 import { reportFinding } from "../src/core/store.ts";
 import { reachesThisMachine, WEB_UI_REFUSAL, webUiRefusal } from "../src/web/guard.ts";
 import { currentWebServer, keepFor, onSessionShutdown, startWeb, WEB_ASSETS } from "../src/web/host.ts";
-import { candidatePorts, PORT_BASE, PORT_SPAN, preferredPort, readWebRecord, servedElsewhere, webRecordPath, webUiPort } from "../src/web/instance.ts";
+import { accessLinks, candidatePorts, linksText, machineAddresses, networkAddresses, PORT_BASE, PORT_SPAN, preferredPort, readWebRecord, servedElsewhere, webRecordPath, webUiPort } from "../src/web/instance.ts";
 import { SECURITY_HEADERS, WebServer } from "../src/web/server.ts";
 import { activeRun, tempDb } from "./helpers.ts";
 
@@ -48,7 +48,6 @@ const finding = (title: string, evidence = "curl -s http://127.0.0.1:8080/x") =>
 
 let t: ReturnType<typeof tempDb>;
 let server: WebServer;
-let token = "";
 let runId = 0;
 let findingId = 0;
 
@@ -61,9 +60,6 @@ before(async () => {
 	findingId = seqOf(t.db, reportFinding(t.db, intentId, finding("<img src=x onerror=alert(1)> Order lookup has no owner check", "<script>alert(1)</script>")).id)!;
 	server = new WebServer({ cwd: t.dir, dbPath: t.path, assetsDir: WEB_ASSETS, version: "test", pollMs: 50 });
 	await server.start();
-	const code = server.issueCode();
-	const r = await call(server.port, "/api/session", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code }) });
-	token = (JSON.parse(r.body) as { token: string }).token;
 });
 
 after(async () => {
@@ -72,81 +68,48 @@ after(async () => {
 	t.cleanup();
 });
 
-const auth = () => ({ authorization: `Bearer ${token}` });
-
-test("the server listens on 127.0.0.1 only and records its port", { skip }, () => {
-	assert.equal((server as unknown as { server: { address(): { address: string } } }).server.address().address, "127.0.0.1");
+test("the server listens on 0.0.0.0 and records its port", { skip }, () => {
+	assert.equal((server as unknown as { server: { address(): { address: string } } }).server.address().address, "0.0.0.0");
 	const rec = readWebRecord(t.dir)!;
 	assert.equal(rec.port, server.port);
 	assert.equal(rec.pid, process.pid);
 	assert.equal(rec.instance, server.instance);
-	assert.ok(!readFileSync(webRecordPath(t.dir), "utf8").includes(token), "the record holds no token");
+	assert.deepEqual(Object.keys(rec).sort(), ["instance", "pid", "port", "started_at"], "the record holds no secret");
 	assert.equal(webUiPort(t.dir), server.port);
 });
 
-test("the access code works once and only before it expires", { skip }, async () => {
-	const code = server.issueCode();
-	const send = (c: string) => call(server.port, "/api/session", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code: c }) });
-	assert.equal((await send(code)).status, 200);
-	assert.equal((await send(code)).status, 401, "used twice");
-	const old = server.issueCode();
-	(server as unknown as { codes: Map<string, number> }).codes.set(old, Date.now() - 1);
-	assert.equal((await send(old)).status, 401, "expired");
-	const r = await call(server.port, "/api/session", { method: "POST", headers: { "content-type": "text/plain" }, body: JSON.stringify({ code: server.issueCode() }) });
-	assert.equal(r.status, 415, "a form post cannot carry it");
-	(server as unknown as { failures: number[] }).failures = [];
-});
-
-test("the control panel's link opens the page; once used, or near its expiry, the panel gets a new one", { skip }, async () => {
-	const send = (link: string) => call(server.port, "/api/session", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code: link.split("#c=")[1] }) });
-	const first = server.standingLink();
-	assert.match(first, new RegExp(`^http://127\\.0\\.0\\.1:${server.port}/#c=[\\w-]{20,}$`));
-	assert.equal(server.standingLink(), first, "the same link while it is unused");
-	assert.equal((await send(first)).status, 200, "it opens the page");
-	const second = server.standingLink();
-	assert.notEqual(second, first, "a used link is replaced");
-	const codes = (server as unknown as { codes: Map<string, number> }).codes;
-	codes.set(second.split("#c=")[1]!, Date.now() + 10_000);
-	const third = server.standingLink();
-	assert.notEqual(third, second, "a link about to expire is replaced before it does");
-	assert.equal((await send(third)).status, 200);
-	(server as unknown as { failures: number[] }).failures = [];
-});
-
-test("every API call needs the token", { skip }, async () => {
-	assert.equal((await call(server.port, "/api/meta")).status, 401);
-	assert.equal((await call(server.port, "/api/meta", { headers: { authorization: "Bearer wrong" } })).status, 401);
-	assert.equal((await call(server.port, `/api/runs/${runId}/findings`, { headers: { authorization: `Bearer ${token}x` } })).status, 401);
-	assert.equal((await call(server.port, "/api/events")).status, 401);
-	assert.equal((await call(server.port, "/api/meta", { headers: auth() })).status, 200);
-	assert.equal((await call(server.port, "/api/ping")).status, 200, "ping is open: it names the instance only");
-	(server as unknown as { failures: number[] }).failures = [];
-});
-
-test("repeated failures are refused for a while", { skip }, async () => {
-	for (let i = 0; i < 11; i++) await call(server.port, "/api/meta", { headers: { authorization: "Bearer nope" } });
-	assert.equal((await call(server.port, "/api/meta", { headers: auth() })).status, 429);
-	(server as unknown as { blockedUntil: number; failures: number[] }).blockedUntil = 0;
-	(server as unknown as { failures: number[] }).failures = [];
-	assert.equal((await call(server.port, "/api/meta", { headers: auth() })).status, 200);
+test("no key is needed: the address is all a page needs, on this machine and from other hosts", { skip }, async () => {
+	const links = server.accessLinks();
+	assert.equal(links.local, `http://127.0.0.1:${server.port}/`);
+	assert.deepEqual(links.network, networkAddresses().map((a) => `http://${a}:${server.port}/`));
+	assert.deepEqual(accessLinks(server.port), links);
+	assert.equal(linksText({ local: "L", network: ["N"] }), "L\nfrom another host: N");
+	assert.equal((await call(server.port, "/api/meta")).status, 200);
+	assert.equal((await call(server.port, "/api/events", { method: "HEAD" })).status, 405, "the API is read-only");
+	assert.equal((await call(server.port, "/api/session", { method: "POST", body: "{}" })).status, 405, "one-time codes are gone");
+	assert.ok(!existsSync(join(t.dir, ".pi-security", "web-key")), "no key file is written");
+	// Each network address of this machine is served as the host, so other hosts can open it.
+	for (const a of networkAddresses()) assert.equal((await call(server.port, "/api/ping", { host: `${a}:${server.port}` })).status, 200, a);
 });
 
 test("another Host or Origin is refused (DNS rebinding, other pages)", { skip }, async () => {
-	assert.equal((await call(server.port, "/api/meta", { headers: auth(), host: `localhost:${server.port}` })).status, 421);
+	assert.equal((await call(server.port, "/api/meta", { host: `localhost:${server.port}` })).status, 421, "a name, even one of this machine");
+	assert.equal((await call(server.port, "/api/meta", { host: `203.0.113.7:${server.port}` })).status, 421, "an address of another machine");
+	assert.equal((await call(server.port, "/api/meta", { host: `127.0.0.1:${server.port + 1}` })).status, 421, "another port");
 	assert.equal((await call(server.port, "/", { host: `evil.test:${server.port}` })).status, 421);
-	assert.equal((await call(server.port, "/api/meta", { headers: { ...auth(), origin: "http://127.0.0.1:8080" } })).status, 403);
-	assert.equal((await call(server.port, "/api/meta", { headers: { ...auth(), origin: `http://127.0.0.1:${server.port}` } })).status, 200);
-	assert.equal((await call(server.port, "/api/meta", { method: "POST", headers: auth() })).status, 405, "read-only");
+	assert.equal((await call(server.port, "/api/meta", { headers: { origin: "http://127.0.0.1:8080" } })).status, 403);
+	assert.equal((await call(server.port, "/api/meta", { headers: { origin: `http://127.0.0.1:${server.port}` } })).status, 200);
+	assert.equal((await call(server.port, "/api/meta", { method: "POST" })).status, 405, "read-only");
 });
 
 test("every answer carries the security headers and none allows other origins", { skip }, async () => {
 	for (const path of ["/", "/findings/3", "/api/ping", "/api/meta", "/nope.js", `/api/runs/${runId}/findings/${findingId}`]) {
-		const r = await call(server.port, path, { headers: auth() });
+		const r = await call(server.port, path);
 		for (const [k, v] of Object.entries(SECURITY_HEADERS)) assert.equal(r.headers[k.toLowerCase()], v, `${path} ${k}`);
 		assert.ok(!Object.keys(r.headers).some((k) => k.startsWith("access-control-")), path);
 	}
 	assert.match(SECURITY_HEADERS["Content-Security-Policy"]!, /default-src 'none'.*script-src 'self'.*require-trusted-types-for 'script'/);
-	assert.equal((await call(server.port, "/api/meta", { headers: auth() })).headers["cache-control"], "no-store");
+	assert.equal((await call(server.port, "/api/meta")).headers["cache-control"], "no-store");
 });
 
 test("only the built files are served; page routes get the page", { skip }, async () => {
@@ -166,39 +129,39 @@ test("only the built files are served; page routes get the page", { skip }, asyn
 });
 
 test("the API answers with the panel's data and an ETag", { skip }, async () => {
-	const meta = JSON.parse((await call(server.port, "/api/meta", { headers: auth() })).body);
+	const meta = JSON.parse((await call(server.port, "/api/meta")).body);
 	assert.equal(meta.default_run, runId);
 	assert.equal(meta.live_run, runId);
-	const list = await call(server.port, `/api/runs/${runId}/findings`, { headers: auth() });
+	const list = await call(server.port, `/api/runs/${runId}/findings`);
 	const body = JSON.parse(list.body);
 	assert.equal(body.severity.high, 1);
 	assert.equal(body.findings[0].title, "<img src=x onerror=alert(1)> Order lookup has no owner check", "text is sent as it was recorded; the page puts it in as text");
 	assert.deepEqual(Object.keys(body.findings[0]).sort(), ["affected", "category", "created_at", "cwe", "disputed_by", "from_intent", "id", "severity", "state", "title", "updated_at", "verification_method", "verification_status"]);
-	const again = await call(server.port, `/api/runs/${runId}/findings`, { headers: { ...auth(), "if-none-match": String(list.headers.etag) } });
+	const again = await call(server.port, `/api/runs/${runId}/findings`, { headers: { "if-none-match": String(list.headers.etag) } });
 	assert.equal(again.status, 304);
-	const detail = JSON.parse((await call(server.port, `/api/runs/${runId}/findings/${findingId}`, { headers: auth() })).body);
+	const detail = JSON.parse((await call(server.port, `/api/runs/${runId}/findings/${findingId}`)).body);
 	assert.equal(detail.id, findingId);
 	assert.equal(detail.evidence, "<script>alert(1)</script>");
 	assert.equal(detail.verification.status, "confirmed");
-	assert.equal((await call(server.port, `/api/runs/${runId}/findings/99999`, { headers: auth() })).status, 404);
-	assert.equal((await call(server.port, `/api/runs/99999/findings/${findingId}`, { headers: auth() })).status, 404);
-	assert.equal((await call(server.port, "/api/runs/99999/findings", { headers: auth() })).status, 404);
-	const status = JSON.parse((await call(server.port, `/api/runs/${runId}/status`, { headers: auth() })).body);
+	assert.equal((await call(server.port, `/api/runs/${runId}/findings/99999`)).status, 404);
+	assert.equal((await call(server.port, `/api/runs/99999/findings/${findingId}`)).status, 404);
+	assert.equal((await call(server.port, "/api/runs/99999/findings")).status, 404);
+	const status = JSON.parse((await call(server.port, `/api/runs/${runId}/status`)).body);
 	assert.equal(status.enforcement.policy_version, 1);
 	assert.equal(status.counts.critical_high, 1);
 });
 
 test("the overview and its activity are served, with cursors checked", { skip }, async () => {
-	const o = JSON.parse((await call(server.port, `/api/runs/${runId}/overview`, { headers: auth() })).body);
+	const o = JSON.parse((await call(server.port, `/api/runs/${runId}/overview`)).body);
 	assert.equal(o.run.id, runId);
 	assert.equal(o.findings.severity.high, 1);
-	const page = JSON.parse((await call(server.port, `/api/runs/${runId}/activity`, { headers: auth() })).body);
+	const page = JSON.parse((await call(server.port, `/api/runs/${runId}/activity`)).body);
 	assert.match(page.cursor, /^\d+\.\d+$/);
 	assert.ok(page.items.some((i: { kind: string }) => i.kind === "finding_reported"));
-	const since = await call(server.port, `/api/runs/${runId}/activity?since=${page.cursor}`, { headers: auth() });
+	const since = await call(server.port, `/api/runs/${runId}/activity?since=${page.cursor}`);
 	assert.deepEqual(JSON.parse(since.body).items, []);
-	assert.equal((await call(server.port, `/api/runs/${runId}/activity?since=1;2`, { headers: auth() })).status, 400);
-	assert.equal((await call(server.port, `/api/runs/99999/overview`, { headers: auth() })).status, 404);
+	assert.equal((await call(server.port, `/api/runs/${runId}/activity?since=1;2`)).status, 400);
+	assert.equal((await call(server.port, `/api/runs/99999/overview`)).status, 404);
 });
 
 test("the server's connection cannot write", { skip }, () => {
@@ -208,7 +171,7 @@ test("the server's connection cannot write", { skip }, () => {
 
 test("the stream says hello, then tells of every change", { skip }, async () => {
 	const ctl = new AbortController();
-	const res = await fetch(`http://127.0.0.1:${server.port}/api/events`, { headers: auth(), signal: ctl.signal });
+	const res = await fetch(`http://127.0.0.1:${server.port}/api/events`, { signal: ctl.signal });
 	assert.equal(res.status, 200);
 	const reader = res.body!.pipeThrough(new TextDecoderStream()).getReader();
 	let text = "";
@@ -251,7 +214,8 @@ test("the sandbox never reaches the web UI, whatever the rules allow", { skip },
 	assert.equal(await webUiRefusal(t.dir, "127.0.0.1", port + 1, none), undefined, "another port");
 	assert.equal(await webUiRefusal(t.dir, "example.com", port, async () => ["93.184.215.14"]), undefined);
 	assert.equal(await webUiRefusal(t.dir, "rebind.test", port, async () => ["127.0.0.1"]), WEB_UI_REFUSAL, "a name that resolves to loopback");
-	assert.equal(reachesThisMachine("10.0.0.1"), false);
+	for (const a of machineAddresses()) assert.equal(reachesThisMachine(a), true, `${a}: the web UI listens on every address of this machine`);
+	assert.equal(reachesThisMachine("203.0.113.7"), false);
 });
 
 test("pi quitting stops the server; a replaced session keeps it for the same directory", { skip }, async () => {
@@ -282,11 +246,9 @@ test("stopping says goodbye to open pages and removes the record", { skip }, asy
 	const s = new WebServer({ cwd: t3.dir, dbPath: t3.path, assetsDir: WEB_ASSETS, version: "test" });
 	try {
 		await s.start();
-		const code = s.issueCode();
-		const tok = JSON.parse((await call(s.port, "/api/session", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ code }) })).body).token as string;
-		const meta = JSON.parse((await call(s.port, "/api/meta", { headers: { authorization: `Bearer ${tok}` } })).body);
+		const meta = JSON.parse((await call(s.port, "/api/meta")).body);
 		assert.equal(meta.has_records, true, "tempDb created the database");
-		const res = await fetch(`http://127.0.0.1:${s.port}/api/events`, { headers: { authorization: `Bearer ${tok}` } });
+		const res = await fetch(`http://127.0.0.1:${s.port}/api/events`);
 		const text = res.text();
 		await s.stop("pi has quit");
 		assert.match(await text, /event: bye\ndata: \{"reason":"pi has quit"\}/);

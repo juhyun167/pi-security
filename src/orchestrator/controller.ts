@@ -160,7 +160,7 @@ const LEGACY_DATA_DIR_NAME = "pi-security";
 import { restoreEscapes } from "../core/input.ts";
 import { withThinkingFrame } from "../ui/style.ts";
 import { currentWebServer, keepFor, onSessionShutdown, startWeb, stopWeb } from "../web/host.ts";
-import { readWebRecord } from "../web/instance.ts";
+import { accessLinks, LINK_NOTE, linksText, readWebRecord } from "../web/instance.ts";
 import { detectLanguageName } from "../core/language.ts";
 import { builtInLabels, type CompleteFn, ensureLabels, labelPack } from "../report/label-pack.ts";
 
@@ -932,12 +932,15 @@ export class SecurityReviewController {
 	}
 
 	/**
-	 * The web UI of this directory for the control panel: a link this session's server keeps valid, or
-	 * the address another pi session serves it at (that session gives the links).
+	 * The web UI of this directory for the control panel: its addresses, whether this session's server
+	 * or another pi session's serves it.
 	 */
 	private webEntry(): WebEntry | undefined {
 		const own = currentWebServer(this.cwd);
-		if (own) return { kind: "link", url: own.standingLink() };
+		if (own) {
+			const links = own.accessLinks();
+			return { url: links.local, network: links.network };
+		}
 		const record = readWebRecord(this.cwd);
 		if (!record || record.pid === process.pid) return undefined;
 		try {
@@ -945,7 +948,8 @@ export class SecurityReviewController {
 		} catch {
 			return undefined; // a record left behind by a pi that ended without removing it
 		}
-		return { kind: "elsewhere", origin: `http://127.0.0.1:${record.port}`, pid: record.pid };
+		const links = accessLinks(record.port);
+		return { url: links.local, network: links.network, pid: record.pid };
 	}
 
 	/** Start the web UI without a notice (the control panel shows the link). A failure only leaves it off. */
@@ -959,7 +963,7 @@ export class SecurityReviewController {
 
 	/**
 	 * /security-review web [open | stop], and the start of a run: start this directory's web UI and give
-	 * the user a one-time access link. Runs are not needed: the page reads the records already here.
+	 * the user its addresses. Runs are not needed: the page reads the records already here.
 	 */
 	private async openWeb(how: "command" | "open" | "run"): Promise<void> {
 		const ui = this.ctx?.ui;
@@ -970,20 +974,11 @@ export class SecurityReviewController {
 			ui?.notify(`pi-security: the web UI could not start: ${result.reason}`, how === "run" ? "warning" : "error");
 			return;
 		}
-		if (result.kind === "elsewhere") {
-			if (how !== "run")
-				ui?.notify(
-					`pi-security: another pi session (pid ${result.pid}) serves this directory's web UI at http://127.0.0.1:${result.port}. Run /security-review web in that session for an access link.`,
-					"info",
-				);
-			return;
-		}
-		const link = result.server.accessLink();
-		ui?.notify(
-			`pi-security web UI${result.kind === "started" ? " started" : ""}: ${link}\nThe link works once, within 2 minutes. /security-review web gives a new one.`,
-			"info",
-		);
-		if (how === "open") openInBrowser(link);
+		const links = result.kind === "elsewhere" ? accessLinks(result.port) : result.server.accessLinks();
+		if (result.kind === "elsewhere" && how === "run") return;
+		const who = result.kind === "elsewhere" ? ` (served by another pi session, pid ${result.pid})` : result.kind === "started" ? " started" : "";
+		ui?.notify(`pi-security web UI${who}:\n${linksText(links)}\n${LINK_NOTE}`, "info");
+		if (how === "open") openInBrowser(links.local);
 	}
 
 	// ── sandbox and policy ────────────────────────────────────────

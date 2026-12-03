@@ -1,8 +1,9 @@
 // The web UI server of one working directory (docs/web-ui/ARCHITECTURE.md). It runs inside the pi
-// process, listens on 127.0.0.1 only, reads the review database through its own read-only
-// connection, and serves the page from files built into dist/web. Every API call needs the
-// session token, which a one-time code from /security-review web is exchanged for.
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+// process, listens on 0.0.0.0, reads the review database through its own read-only connection,
+// and serves the page from files built into dist/web. There is no access key: whoever reaches the
+// port can read the records. Only an IP address of this machine is served as the host (DNS
+// rebinding), and API calls from other pages are refused.
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { Socket } from "node:net";
@@ -10,12 +11,9 @@ import { join, normalize } from "node:path";
 import { type Db, openDb } from "../core/db.ts";
 import * as api from "./api.ts";
 import { ApiError } from "./api.ts";
-import { candidatePorts, removeWebRecord, writeWebRecord } from "./instance.ts";
+import { type AccessLinks, accessLinks, candidatePorts, machineAddresses, removeWebRecord, writeWebRecord } from "./instance.ts";
 
-export const CODE_TTL_MS = 120_000;
 export const MAX_STREAMS = 8;
-const AUTH_FAILURE_LIMIT = 10;
-const AUTH_WINDOW_MS = 60_000;
 const HEARTBEAT_MS = 15_000;
 
 export const SECURITY_HEADERS: Record<string, string> = {
@@ -58,12 +56,6 @@ export function loadAssets(dir: string): Map<string, Asset> {
 	return out;
 }
 
-function sameSecret(given: string, expected: string): boolean {
-	const a = Buffer.from(given);
-	const b = Buffer.from(expected);
-	return a.length === b.length && timingSafeEqual(a, b);
-}
-
 /** The database's change counter as this connection sees it: other connections' commits move it. */
 function dataVersion(db: Db): number {
 	return (db.prepare("PRAGMA data_version").get() as { data_version: number }).data_version;
@@ -74,12 +66,6 @@ export class WebServer {
 	readonly cwd: string;
 	private readonly opts: WebServerOptions;
 	private readonly assets: Map<string, Asset>;
-	private token = randomBytes(32).toString("base64url");
-	private codes = new Map<string, number>();
-	/** The code of the link pi's control panel shows (standingLink). */
-	private standing: string | undefined;
-	private failures: number[] = [];
-	private blockedUntil = 0;
 	private server: Server | undefined;
 	private sockets = new Set<Socket>();
 	private streams = new Set<ServerResponse>();
@@ -115,7 +101,7 @@ export class WebServer {
 				await new Promise<void>((resolve, reject) => {
 					const onError = (e: unknown) => reject(e);
 					server.once("error", onError);
-					server.listen(port, "127.0.0.1", () => {
+					server.listen(port, "0.0.0.0", () => {
 						server.off("error", onError);
 						resolve();
 					});
@@ -141,32 +127,24 @@ export class WebServer {
 		return this.port;
 	}
 
-	/** A one-time code for the access link; it expires after CODE_TTL_MS. */
-	issueCode(): string {
-		const now = Date.now();
-		for (const [c, exp] of this.codes) if (exp < now) this.codes.delete(c);
-		const code = randomBytes(16).toString("base64url");
-		this.codes.set(code, now + CODE_TTL_MS);
-		return code;
-	}
-
 	origin(): string {
 		return `http://127.0.0.1:${this.port}`;
 	}
 
-	accessLink(): string {
-		return `${this.origin()}/#c=${this.issueCode()}`;
+	/** The addresses: for this machine, and for other hosts by each network address. */
+	accessLinks(): AccessLinks {
+		return accessLinks(this.port);
 	}
 
 	/**
-	 * The access link pi's control panel shows, so the address there always opens the page: the same
-	 * link while its code is unused and has at least `minLeftMs` to live, a new one once it was used or
-	 * is about to expire. It is an ordinary one-time code (works once, within CODE_TTL_MS).
+	 * DNS rebinding: a page of another site that resolves its name to this machine would otherwise read
+	 * the records as a page of its own. So only an IP address of this machine is served as the host, never a name.
 	 */
-	standingLink(minLeftMs = 30_000): string {
-		const exp = this.standing ? this.codes.get(this.standing) : undefined;
-		if (!this.standing || !exp || exp - Date.now() < minLeftMs) this.standing = this.issueCode();
-		return `${this.origin()}/#c=${this.standing}`;
+	private hostAllowed(host: string): boolean {
+		const m = /^(\[[0-9a-fA-F:.]+\]|[0-9.]+):(\d+)$/.exec(host);
+		if (!m || Number(m[2]) !== this.port) return false;
+		const address = m[1]!.replace(/^\[|\]$/g, "").toLowerCase();
+		return address === "127.0.0.1" || machineAddresses().some((a) => a.toLowerCase() === address);
 	}
 
 	/** Close the streams (telling the pages why), the connections, the database, and the record. Idempotent. */
@@ -238,24 +216,12 @@ export class WebServer {
 		this.send(res, status, { error: { code, message } });
 	}
 
-	private authFailure(): void {
-		const now = Date.now();
-		this.failures = this.failures.filter((t) => t > now - AUTH_WINDOW_MS);
-		this.failures.push(now);
-		if (this.failures.length > AUTH_FAILURE_LIMIT) this.blockedUntil = now + AUTH_WINDOW_MS;
-	}
-
-	private authorized(req: IncomingMessage): boolean {
-		const header = req.headers.authorization ?? "";
-		const m = /^Bearer (\S+)$/.exec(header);
-		return !!m && sameSecret(m[1]!, this.token);
-	}
-
 	private async handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
 		try {
 			// DNS rebinding: only this exact host is served.
-			if (req.headers.host !== `127.0.0.1:${this.port}`) return this.fail(res, 421, "wrong_host", "this server answers only to its 127.0.0.1 address");
-			const url = new URL(req.url ?? "/", this.origin());
+			const host = req.headers.host ?? "";
+			if (!this.hostAllowed(host)) return this.fail(res, 421, "wrong_host", "this server answers only to an IP address of this machine, not to a host name");
+			const url = new URL(req.url ?? "/", `http://${host}`);
 			const path = url.pathname;
 			if (path.startsWith("/api/")) return await this.handleApi(req, res, url);
 			if (req.method !== "GET" && req.method !== "HEAD") return this.fail(res, 405, "method", "only GET is served here");
@@ -280,32 +246,9 @@ export class WebServer {
 
 	private async handleApi(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
 		const origin = req.headers.origin;
-		if (origin !== undefined && origin !== this.origin()) return this.fail(res, 403, "wrong_origin", "requests from other pages are refused");
+		if (origin !== undefined && origin !== url.origin) return this.fail(res, 403, "wrong_origin", "requests from other pages are refused");
 		const path = url.pathname;
 		if (path === "/api/ping" && req.method === "GET") return this.send(res, 200, { instance: this.instance });
-		if (Date.now() < this.blockedUntil) return this.fail(res, 429, "too_many_attempts", "too many failed attempts; wait a minute");
-		if (path === "/api/session") {
-			if (req.method !== "POST") return this.fail(res, 405, "method", "use POST");
-			if (!/^application\/json(;|$)/.test(req.headers["content-type"] ?? "")) return this.fail(res, 415, "content_type", "send application/json");
-			const body = await readBody(req, 1024);
-			let code = "";
-			try {
-				code = String((JSON.parse(body) as { code?: unknown }).code ?? "");
-			} catch {
-				// handled as a wrong code
-			}
-			const exp = this.codes.get(code);
-			if (!code || !exp || exp < Date.now()) {
-				this.authFailure();
-				return this.fail(res, 401, "bad_code", "this access link has expired or was used already; run /security-review web in pi for a new one");
-			}
-			this.codes.delete(code);
-			return this.send(res, 200, { token: this.token });
-		}
-		if (!this.authorized(req)) {
-			this.authFailure();
-			return this.fail(res, 401, "unauthorized", "this page has no access; open the link from /security-review web in pi");
-		}
 		if (req.method !== "GET") return this.fail(res, 405, "method", "the web UI is read-only");
 		if (path === "/api/events") return this.openStream(req, res);
 		const db = this.database();
@@ -354,20 +297,4 @@ export class WebServer {
 
 function hash(text: string): string {
 	return createHash("sha256").update(text).digest("base64url").slice(0, 22);
-}
-
-function readBody(req: IncomingMessage, max: number): Promise<string> {
-	return new Promise((resolve, reject) => {
-		let body = "";
-		req.setEncoding("utf8");
-		req.on("data", (d: string) => {
-			body += d;
-			if (body.length > max) {
-				reject(new Error("request body too large"));
-				req.destroy();
-			}
-		});
-		req.on("end", () => resolve(body));
-		req.on("error", reject);
-	});
 }

@@ -66,8 +66,8 @@ export interface ConstraintControl {
 	/** Runs tab: delete the run after the user answered yes. */
 	remove?: (runId: number) => { message?: string; error?: string };
 	/**
-	 * This directory's web UI, shown in the box at the bottom: a one-time link this session's server
-	 * keeps fresh, or the address another pi session serves it at.
+	 * This directory's web UI, shown in the box at the bottom: its addresses, whether this session or
+	 * another pi session serves it.
 	 */
 	web?: () => WebEntry | undefined;
 	/** The run chosen in the Runs tab, kept by the extension across panel openings (docs/DESIGN.md §32). */
@@ -76,7 +76,8 @@ export interface ConstraintControl {
 	ida?: { summary: () => string | undefined; remove: () => { message?: string; error?: string } };
 }
 
-export type WebEntry = { kind: "link"; url: string } | { kind: "elsewhere"; origin: string; pid: number };
+/** The web UI's addresses: on this machine, and from other hosts; pid when another pi session serves it. */
+export type WebEntry = { url: string; network: string[]; pid?: number };
 
 export function formatTokens(n: number): string {
 	if (n < 1000) return String(n);
@@ -557,16 +558,15 @@ export class SecurityPanel implements Component {
 	private webKey(): string | undefined {
 		try {
 			const w = this.control?.web?.();
-			return w ? (w.kind === "link" ? w.url : `${w.origin} ${w.pid}`) : undefined;
+			return w ? [w.url, ...w.network, w.pid ?? ""].join(" ") : undefined;
 		} catch {
 			return undefined;
 		}
 	}
 
 	/**
-	 * The web UI's own box under the key hints. While this session serves it: a one-time link that
-	 * opens the page (renewed after it is used or before it expires). When another pi session serves
-	 * it, its address and where to get a link. Otherwise how to start it.
+	 * The web UI's own box under the key hints: its addresses while this or another pi session serves
+	 * it (no key is needed), otherwise how to start it.
 	 */
 	private webLine(): string {
 		const t = this.theme;
@@ -576,9 +576,12 @@ export class SecurityPanel implements Component {
 		} catch {
 			w = undefined;
 		}
-		this.lastWeb = w ? (w.kind === "link" ? w.url : `${w.origin} ${w.pid}`) : undefined;
-		if (w?.kind === "link") return `${t.bold("Web UI")}  ${t.fg("accent", w.url)}  ${t.fg("dim", "· opens once; a new link follows")}`;
-		if (w?.kind === "elsewhere") return `${t.bold("Web UI")}  ${t.fg("muted", w.origin)}  ${t.fg("dim", `· served by pi pid ${w.pid}; its /security-review web gives the link`)}`;
+		this.lastWeb = w ? [w.url, ...w.network, w.pid ?? ""].join(" ") : undefined;
+		if (w) {
+			const where = w.network.length ? `  ${t.fg("dim", "· other hosts:")} ${w.network.map((u) => t.fg("accent", u)).join(t.fg("dim", ", "))}` : "";
+			const who = w.pid ? `  ${t.fg("dim", `· served by pi pid ${w.pid}`)}` : "";
+			return `${t.bold("Web UI")}  ${t.fg("accent", w.url)}${where}${who}`;
+		}
 		return `${t.bold("Web UI")}  ${t.fg("muted", "off")}  ${t.fg("dim", "· start it with /security-review web")}`;
 	}
 
