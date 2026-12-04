@@ -222,7 +222,7 @@ function RefusedCard({
 									onMouseLeave={() => onHover(undefined)}
 								>
 									<span class="kref__n num">{b.count}×</span>
-									<span class="kref__what mono" title={b.target}>
+									<span class="kref__what mono" data-tip={b.target} data-tip-clip>
 										{b.action === "sandbox" ? "sandbox" : b.target}
 									</span>
 									<span class="kref__when num">{span(b.first_at, b.last_at)}</span>
@@ -283,7 +283,14 @@ function VersionsCard({ c }: { c: Constraints }) {
 							{i === 0 && <span class="kver__cur">In force</span>}
 						</span>
 						<span class="kver__when num">{time(v.approved_at)}</span>
-						<p>{v.reason}</p>
+						<p>
+							{v.method === "auto" && (
+								<span class="kver__auto" data-tip="Nobody answered in time: auto mode's reviewer approved this version by what you wrote.">
+									Auto mode
+								</span>
+							)}
+							{v.reason}
+						</p>
 					</li>
 				))}
 			</ul>
@@ -345,7 +352,7 @@ function RefusalPane({ runId, id, onClose }: { runId: number; id: number; onClos
 					Constraints
 				</button>
 				<span class="num">Refused request</span>
-				<button type="button" class="btn btn--tertiary btn--small btn--icon" aria-label="Close" title="Close (Esc)" onClick={onClose}>
+				<button type="button" class="btn btn--tertiary btn--small btn--icon" aria-label="Close" data-tip="Close (Esc)" onClick={onClose}>
 					<Icon name="close" />
 				</button>
 			</div>

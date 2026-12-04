@@ -244,7 +244,7 @@
 /* Answered in pi or in another window meanwhile: said where the buttons were, then the window closes. */
 .ask__done {
 	display: flex;
-	align-items: center;
+	align-items: baseline;
 	gap: var(--space-2);
 	margin-right: auto;
 	color: var(--muted);
@@ -253,8 +253,13 @@
 .ask__done::before {
 	content: "";
 	flex: none;
+	transform: translateY(-1px);
 	width: 8px;
 	height: 8px;
 	border-radius: 50%;
 	background: var(--green);
+}
+/* Auto mode: when the question is answered without the user. The one part of the meta line that asks for a decision. */
+.ask__auto {
+	color: var(--text);
 }

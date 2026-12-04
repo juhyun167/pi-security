@@ -15,7 +15,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { BINDING_NAMESPACE, recordFiles, type WorkerBinding } from "../child/worker-ext.ts";
 import { loadConfig, type PiSecurityConfig, PLANNER_THINKING_LEVELS } from "../config.ts";
-import { ActivityRecorder } from "../core/activity.ts";
+import { ActivityRecorder, messageText } from "../core/activity.ts";
 import { type Db, nowIso, openDb } from "../core/db.ts";
 import { blockCursor, getEnforcement, getPolicy, savePolicy, setEnforcement } from "../core/policy-store.ts";
 import { PolicyEnforcer, toolWritePath } from "../policy/enforcer.ts";
@@ -46,6 +46,7 @@ import {
 	holdIntent,
 	isLive,
 	isPaused,
+	pauseReason,
 	listIntents,
 	maxEventId,
 	type NodeRow,
@@ -53,6 +54,7 @@ import {
 	type RunRow,
 	clearPendingConfirmation,
 	setPendingConfirmation,
+	setRunAuto,
 	setRunSession,
 	setRunResumed,
 	strandedIntents,
@@ -92,7 +94,8 @@ import {
 } from "../prompts.ts";
 import { footerRender, SPINNER_INTERVAL_MS, type Phase } from "../ui/footer.ts";
 import { type DialogResult, type DialogSpec, SecurityDialog, YES_NO } from "../ui/dialog.ts";
-import { answerAsk, type AskRule, askTitle, askView, closeAsk, createAsk, getAsk } from "../core/asks.ts";
+import { answerAsk, type AskRule, askTitle, askView, closeAsk, createAsk, getAsk, setAskAutoAt } from "../core/asks.ts";
+import { AUTO_RETRY_MINUTES, type AutoComplete, autoContext, autoJudge, type AutoOption, autoRetryable } from "./auto.ts";
 import { policyApprovalSections } from "../ui/policy-view.ts";
 import { SecurityPanel, type PanelTab, type WebEntry } from "../ui/panel.ts";
 import { CONTROL_NOTICE_TYPE, guardContext, isWorkerNotice, WORKER_AGENT, WORKER_BROWSER_AGENT, workerAgentName } from "./context-guard.ts";
@@ -104,7 +107,7 @@ import { DelegationRunner, PLANNER_AGENT } from "./delegation.ts";
 import { type PlannerBridge, setPlannerBridge } from "./planner-bridge.ts";
 import { callPlannerTool, type PlannerCallContext, plannerToolDeclarations, POLICY_RULES_HELP } from "./planner-tools.ts";
 import { PlannerRounds, type RoundRunner } from "./rounds.ts";
-import { addNote, answerRequest, cancelRequest, createRequest, getRequest, HINT_MAX_CHARS, markApplied, pendingRequests, retireNote, type UserRequest } from "../core/rounds.ts";
+import { addNote, answerRequest, autoKeptGoals, cancelRequest, createRequest, getRequest, HINT_MAX_CHARS, markApplied, pendingRequests, retireNote, type UserRequest } from "../core/rounds.ts";
 
 export const MCP_SERVER_NAME = "pi-security";
 export const MCP_TOOL_PREFIX = "mcp__pi_security__";
@@ -184,6 +187,13 @@ const CONTROL_EVENT = "subagent:control-event";
 const PLANNER_TOOLS_TIMEOUT_MS = 10_000;
 /** How often an open question is checked for an answer from the web UI. */
 const ASK_POLL_MS = 250;
+/** Auto mode: how often the reviewer is asked about one question before it is left to the user. */
+const AUTO_REVIEW_TRIES = 3;
+/** Auto mode: how often the planner is started again when it leaves goals open with nothing in progress. */
+const AUTO_STALL_TRIES = 2;
+/** Auto mode: how often the reviewer keeps a goal before a further request to abandon it needs new facts. */
+const AUTO_KEEP_TRIES = 2;
+const AUTO_TRIES_FORGOTTEN_MS = 30 * 60_000;
 const STATUS_KEY = "pi-security";
 /** Review records live in a hidden directory so they stay out of the target's tree and out of default searches. */
 export const DATA_DIR_NAME = ".pi-security";
@@ -272,6 +282,20 @@ export class SecurityReviewController {
 	/** Phase whose instructions the front session's current agent run started with. */
 	private promptPhase: FrontPhase | undefined;
 	private adopted = false;
+	// ── auto mode (docs/DESIGN.md §36) ──
+	/** /security-review auto on|off while no run is live: what the next run of this session starts with. */
+	private autoNext: boolean | undefined;
+	/** A login went unanswered in auto mode: nobody is there, until the user shows up again. */
+	private userAway = false;
+	/** What the user last said to the front session, for questions that come from carrying it out. */
+	private lastUserText: string | undefined;
+	private autoTimer: ReturnType<typeof setTimeout> | undefined;
+	/** Automatic tries to go on after a failure, and when the last one was (they count anew after a quiet half hour). */
+	private autoTries = 0;
+	private autoTriedAt = 0;
+	private readonly autoJudgeFn: AutoComplete | undefined;
+	/** Tests: how long a question waits before auto mode answers it, instead of autoModeWaitSeconds. */
+	autoWaitMs: number | undefined;
 	/** Run and models last recorded by syncModels. */
 	private modelsKey = "";
 	private ticks = 0;
@@ -305,6 +329,8 @@ export class SecurityReviewController {
 			ida?: { availability?: () => IdaAvailability; selfTest?: (a: Extract<IdaAvailability, { ok: true }>, root: string) => Promise<string | undefined> };
 			/** Tests: what runs a planner round instead of pi-subagents' delegation. */
 			runner?: RoundRunner;
+			/** Tests: auto mode's reviewer, instead of a model call. */
+			autoJudge?: AutoComplete;
 		} = {},
 	) {
 		this.pi = pi;
@@ -316,6 +342,7 @@ export class SecurityReviewController {
 			thinking: () => this.config.plannerThinking ?? this.sessionThinking(),
 		});
 		this.runner = opts.runner ?? this.delegation;
+		this.autoJudgeFn = opts.autoJudge;
 		this.rounds = new PlannerRounds({
 			db: () => this.db,
 			runId: () => this.runId,
@@ -323,8 +350,11 @@ export class SecurityReviewController {
 			engine: () => this.engine,
 			runner: () => this.runner,
 			refresh: (force) => this.refresh(force),
-			attention: (runId, open, reason, detail) => this.tellAttention(runId, open, reason === "rounds_failed" ? (detail ?? "unknown error") : undefined),
+			attention: (runId, open, reason, detail) => {
+				if (!this.autoGoOn(runId, reason, detail)) this.tellAttention(runId, open, reason === "rounds_failed" ? (detail ?? "unknown error") : undefined);
+			},
 			notify: (text, level) => this.ctx?.ui.notify(text, level),
+			auto: () => this.autoOn(),
 		});
 		this.config = loadConfig(getAgentDir(), undefined).config;
 		this.sandboxFactory = opts.sandboxFactory ?? createSandbox;
@@ -441,7 +471,9 @@ export class SecurityReviewController {
 			},
 			refresh: (force) => this.refresh(force),
 			notify: (text, level) => this.ctx?.ui.notify(text, level),
+			failurePause: (reason) => this.autoResumeLater(reason),
 			finished: (r) => {
+				this.autoStop();
 				// Nobody answers the planner's open questions any more.
 				if (this.db) for (const req of pendingRequests(this.db, r.runId)) cancelRequest(this.db, req.id, `the run is ${r.status}`);
 				// The MCP server stays registered; the front session's next agent run no longer declares its tools.
@@ -490,9 +522,9 @@ export class SecurityReviewController {
 	install(): void {
 		const pi = this.pi;
 		pi.registerCommand("security-review", {
-			description: "Start an authorized security review run (or: pause | resume [message] | stop | report | runs | web)",
+			description: "Start an authorized security review run (or: pause | resume [message] | stop | auto on|off | report | runs | web)",
 			getArgumentCompletions: (prefix: string) => {
-				const items = ["pause", "resume", "continue", "stop", "report", "runs", "web", "web open", "web stop"].filter((s) => s.startsWith(prefix)).map((s) => ({ value: s, label: s }));
+				const items = ["pause", "resume", "continue", "stop", "auto on", "auto off", "report", "runs", "web", "web open", "web stop"].filter((s) => s.startsWith(prefix)).map((s) => ({ value: s, label: s }));
 				return items.length ? items : null;
 			},
 			handler: async (args, ctx) => this.onCommand(args, ctx),
@@ -769,6 +801,7 @@ export class SecurityReviewController {
 		});
 		pi.on("message_end", async (event) => this.replaceNotice((event as { message?: unknown }).message) as never);
 		pi.on("message_end", async (event) => {
+			this.heardUser((event as { message?: unknown }).message);
 			this.activity.message((event as { message?: unknown }).message);
 			// The front session's tokens and cost, per reply, while a run is live in this session (docs/DESIGN.md §19.2).
 			const usage = messageUsage((event as { message?: unknown }).message);
@@ -869,6 +902,7 @@ export class SecurityReviewController {
 		this.poller = this.footerClear = undefined;
 		this.stopSpinner();
 		this.rounds.shutdown();
+		this.autoStop();
 		this.delegation.dispose();
 		setPlannerBridge(undefined);
 		for (const u of this.unsubs.splice(0)) u();
@@ -1095,10 +1129,12 @@ export class SecurityReviewController {
 	/** The front session's request_policy_approval: check the draft, ask the user, and store what was approved. */
 	async requestPolicyApproval(params: { rules?: unknown; advisories?: unknown; reason?: unknown }, ctx: ExtensionContext): Promise<Record<string, unknown>> {
 		if (!ctx?.hasUI) throw new ReviewError("policy approval needs an interactive session");
-		const result = await this.decidePolicy(await this.preparePolicy(params), ctx);
+		const result = await this.decidePolicy(await this.preparePolicy(params), ctx, "front");
 		const run = this.run();
 		if (result.approved === true && run && run.status !== "scoping")
-			this.rounds.trigger({ notice: `The user approved policy v${result.version} (requested through the user's session). It is in force for every worker; tell running workers with steer_intent if it matters to their work.` });
+			this.rounds.trigger({
+				notice: `${result.answered_by ? "Auto mode's reviewer approved, in the user's place," : "The user approved"} policy v${result.version} (requested through the user's session). It is in force for every worker; tell running workers with steer_intent if it matters to their work.`,
+			});
 		return result;
 	}
 
@@ -1162,7 +1198,7 @@ export class SecurityReviewController {
 	}
 
 	/** Show a prepared policy to the user and store it when approved. */
-	private async decidePolicy(prepared: Awaited<ReturnType<SecurityReviewController["preparePolicy"]>>, ctx: ExtensionContext): Promise<Record<string, unknown>> {
+	private async decidePolicy(prepared: Awaited<ReturnType<SecurityReviewController["preparePolicy"]>>, ctx: ExtensionContext, askedBy: "planner" | "front"): Promise<Record<string, unknown>> {
 		const { db, run, reason, policy, previous, version, body, proxyNote, browserNote, idaNote, tunnelNotes } = prepared;
 		const question = "Approve this policy? It takes effect immediately for this session and every worker of this run.";
 		const key = `policy-${version}`;
@@ -1170,7 +1206,8 @@ export class SecurityReviewController {
 		this.refresh(true);
 		let approved = false;
 		let feedback = "";
-		let via: "pi" | "web" = "pi";
+		let via: "pi" | "web" | "auto" = "pi";
+		let autoReason = "";
 		const changes = previous ? ruleChanges(previous.policy, policy) : [];
 		try {
 			const answer = await this.ask(ctx, {
@@ -1188,6 +1225,7 @@ export class SecurityReviewController {
 				choices: YES_NO,
 				cancel: 1,
 				feedback: { choice: 1, prompt: "What should change in the policy? (optional)" },
+				auto: { review: "rules", askedBy },
 				web: {
 					who: "Rules of engagement",
 					title: `Approve policy version ${version}?`,
@@ -1204,28 +1242,36 @@ export class SecurityReviewController {
 			approved = answer.choice === 0;
 			feedback = answer.feedback ?? "";
 			via = answer.via ?? "pi";
+			autoReason = via === "auto" ? (answer.reason ?? "") : "";
 		} finally {
 			this.askOpen.delete(key);
 		}
+		// Answered by auto mode's reviewer: said to the one who asked, with its reason.
+		const byAuto = via === "auto" ? { answered_by: "auto mode's reviewer, in the place of the user, who did not answer", ...(autoReason ? { reason: autoReason } : {}) } : {};
 		if (!approved) {
 			addEvent(db, run.id, "policy_rejected", "user", `policy draft v${version} rejected${feedback ? `: ${truncate(feedback, 200)}` : ""}`);
 			this.refresh(true);
 			return {
 				approved: false,
 				feedback: feedback || "(no feedback given)",
+				...byAuto,
 				in_force: previous ? `version ${previous.version}` : "none (all connections are refused)",
-				next: "Nothing changed. Revise the rules with the user's feedback and call request_policy_approval again, or ask the user what they want.",
+				next:
+					via === "auto"
+						? "Nothing changed. Request the rules again without what the feedback names; do not request the same rules again."
+						: "Nothing changed. Revise the rules with the user's feedback and call request_policy_approval again, or ask the user what they want.",
 			};
 		}
 		// The run ended while the dialog was open: there is nothing left to enforce the policy on.
 		if (!isLive(getRun(db, run.id))) return { approved: false, feedback: "the run has ended", in_force: "none", next: "Nothing changed." };
-		const saved = savePolicy(db, run.id, policy, reason, { method: via === "web" ? "web" : "ui.confirm", at: nowIso(), digest: createHash("sha256").update(`${body}\n\n${question}`).digest("hex") });
+		const saved = savePolicy(db, run.id, policy, reason, { method: via === "web" ? "web" : via === "auto" ? "auto" : "ui.confirm", at: nowIso(), digest: createHash("sha256").update(`${body}\n\n${question}`).digest("hex") });
 		// Which IDA and ida-mcp the workers use, for the record (docs/DESIGN.md §34.3).
 		if (idaNote) addEvent(db, run.id, "ida_allowed", "system", idaNote.replace(/^Note: /, ""));
 		this.refresh(true);
 		return {
 			approved: true,
 			version: saved,
+			...byAuto,
 			policy: renderPolicy(policy),
 			...(tunnelNotes.length ? { warnings: tunnelNotes.map((n) => n.replace(/^Warning: /, "")) } : {}),
 			next:
@@ -1301,6 +1347,16 @@ export class SecurityReviewController {
 			...(checkUrl ? [`Check page: ${checkUrl} (opened after Done)`] : []),
 			`Saved as: ${name} (${stateFile})`,
 		].join("\n");
+		// Auto mode: a login went unanswered and the user has not shown up since. Nobody is asked again.
+		const away = (): Record<string, unknown> => ({
+			saved: false,
+			away: true,
+			note: `Nobody answered the login request within ${this.config.autoModeWaitSeconds} s (auto mode: the user is away). A login by the user is not possible for now.`,
+		});
+		if (this.userAway && this.autoOn()) {
+			addEvent(db, run.id, "auto_decision", "auto", `login "${name}": not asked, the user is away`);
+			return away();
+		}
 		const key = `login-${name}`;
 		this.askOpen.add(key);
 		this.refresh(true);
@@ -1333,6 +1389,8 @@ export class SecurityReviewController {
 				question: "Open the login window?",
 				choices: canObserve ? [...LOGIN_CHOICES] : YES_NO,
 				cancel: canObserve ? 2 : 1,
+				// Only the user can log in: when they do not answer, the login is not possible for now.
+				auto: { answer: { choice: canObserve ? 2 : 1, reason: "Nobody was there to log in." } },
 				web: {
 					who: "Login",
 					title: `Open a login window for "${name}"?`,
@@ -1356,6 +1414,10 @@ export class SecurityReviewController {
 				},
 			});
 			const observe = canObserve && consent.choice === 0;
+			if (consent.via === "auto") {
+				this.userAway = true;
+				return away();
+			}
 			if (consent.choice !== 0 && !(canObserve && consent.choice === 1)) {
 				addEvent(db, run.id, "user_login_declined", "user", `login "${name}" declined`);
 				return { saved: false, note: "The user declined to open the login window. Ask what they want instead." };
@@ -1680,12 +1742,14 @@ export class SecurityReviewController {
 		this.ctx = ctx;
 		const text = args.trim();
 		if (!text) {
-			ctx.ui.notify("Usage: /security-review <request> | pause | resume [message] | continue <message> | stop | report | runs | web [open | stop]", "info");
+			ctx.ui.notify("Usage: /security-review <request> | pause | resume [message] | continue <message> | stop | auto [on | off] | report | runs | web [open | stop]", "info");
 			return;
 		}
 		try {
 			if (text === "stop") return await this.stopRun(ctx);
 			if (text === "pause") return await this.pauseRun(ctx);
+			if (text === "auto" || /^auto\s+(on|off)$/.test(text)) return this.autoCommand(ctx, text === "auto" ? undefined : text.endsWith("on"));
+			if (text.startsWith("auto ")) throw new Error("use /security-review auto on, /security-review auto off, or /security-review auto to see which it is");
 			if (text === "resume" || text.startsWith("resume ")) return await this.resumeRun(ctx, text.slice("resume".length).trim());
 			if (text === "continue" || text.startsWith("continue ")) return await this.continueEndedRun(ctx, text.slice("continue".length).trim());
 			if (text === "report") return await this.writeConsolidatedReport(ctx);
@@ -1908,7 +1972,7 @@ export class SecurityReviewController {
 		this.sandboxFailure = undefined;
 		// The run's language (docs/DESIGN.md §25): the setting, or with "auto" what the request is written in until define_run names it.
 		const fixed = this.config.outputLanguage !== "auto";
-		const run = createRun(db, { request, sessionId: this.sessionId, language: { name: fixed ? this.config.outputLanguage : detectLanguageName(request), fixed } });
+		const run = createRun(db, { request, sessionId: this.sessionId, language: { name: fixed ? this.config.outputLanguage : detectLanguageName(request), fixed }, auto: this.autoNext ?? this.config.autoMode });
 		this.chosenRunId = undefined;
 		setEnforcement(db, run.id, {
 			sandbox: failure ? "disabled" : "enforced",
@@ -1916,6 +1980,7 @@ export class SecurityReviewController {
 			...(this.upstreamDescription ? { upstream: this.upstreamDescription } : {}),
 		});
 		mkdirSync(join(this.runDir(run.id), "intents"), { recursive: true });
+		if (run.auto_mode) this.warnAutoModel(ctx, run.id);
 		if (turnedOff)
 			ctx.ui.notify(
 				`pi-security: run #${run.id} runs WITHOUT the sandbox ("sandbox": false in pi-security.json). Bash commands of the planner and workers are not restricted by the approved policy; its rules reach them only as instructions to the model.`,
@@ -2023,11 +2088,15 @@ export class SecurityReviewController {
 	 * Ask in pi and, through the open_asks table, in the web UI's window (src/core/asks.ts). The answer
 	 * that comes first is the answer; the dialog in pi closes when the page answered.
 	 */
-	private async ask(ctx: any, spec: DialogSpec): Promise<DialogResult> {
+	private async ask(ctx: any, asked: DialogSpec): Promise<DialogResult> {
 		const db = this.db;
+		const wait = this.autoWaitMs ?? this.config.autoModeWaitSeconds * 1000;
+		// Auto mode: the question says when it is answered without the user (docs/DESIGN.md §36).
+		let autoAt = asked.auto && this.autoOn() ? Date.now() + wait : undefined;
+		const spec: DialogSpec = autoAt !== undefined ? { ...asked, autoNote: `Auto mode: answered automatically when nobody answers within ${Math.round(wait / 1000)} s.` } : asked;
 		let id: number | undefined;
 		try {
-			if (db) id = createAsk(db, askView(spec, this.runId));
+			if (db) id = createAsk(db, { ...askView(spec, this.runId), ...(autoAt !== undefined ? { auto_at: new Date(autoAt).toISOString() } : {}) });
 		} catch {
 			// the question is still asked in pi
 		}
@@ -2041,23 +2110,61 @@ export class SecurityReviewController {
 			return { choice: a.answer.choice, ...(a.answer.feedback !== undefined ? { feedback: a.answer.feedback } : {}), via: "web" };
 		};
 		let timer: ReturnType<typeof setInterval> | undefined;
-		const remote = new Promise<{ result: DialogResult; via: "web" }>((resolve) => {
+		let deciding = false;
+		let autoFailed = 0;
+		const remote = new Promise<{ result: DialogResult; via: "web" | "auto" }>((resolve) => {
 			timer = setInterval(() => {
 				try {
 					const result = fromWeb();
-					if (result) resolve({ result, via: "web" });
+					if (result) return resolve({ result, via: "web" });
+					if (!asked.auto || deciding) return;
+					// Auto mode may be switched during the question: the wait starts when it is switched on.
+					const on = this.autoOn() && autoFailed < AUTO_REVIEW_TRIES;
+					if (on && autoAt === undefined) setAskAutoAt(db, ask, new Date((autoAt = Date.now() + wait)).toISOString());
+					else if (!on && autoAt !== undefined) setAskAutoAt(db, ask, (autoAt = undefined));
+					if (autoAt === undefined || Date.now() < autoAt) return;
+					deciding = true;
+					void this.autoAnswer(spec)
+						.catch(() => undefined)
+						.then((answer) => {
+							deciding = false;
+							if (answer && this.autoOn()) return resolve({ result: { ...answer, via: "auto" }, via: "auto" });
+							// No verdict: the question stays open, and the reviewer is tried again after another wait.
+							autoFailed++;
+							autoAt = undefined;
+							try {
+								setAskAutoAt(db, ask, undefined);
+							} catch {
+								// the database was closed with the session
+							}
+						});
 				} catch {
 					// database busy or closed: the dialog in pi still answers
 				}
-			}, ASK_POLL_MS);
+			}, Math.min(ASK_POLL_MS, Math.max(10, wait / 4)));
 			timer.unref?.();
 		});
 		try {
 			const first = await Promise.race([local, remote]);
 			if (first.via === "web") {
+				this.userAway = false;
 				dismiss?.(first.result);
 				return first.result;
 			}
+			if (first.via === "auto") {
+				const r = first.result;
+				// The user answered in the same moment: their answer stands.
+				if (!answerAsk(db, ask, { choice: r.choice ?? null, ...(r.feedback !== undefined ? { feedback: r.feedback } : {}), ...(r.reason ? { reason: r.reason } : {}) }, "auto")) {
+					dismiss?.(fromWeb() ?? r);
+					return fromWeb() ?? (await local).result;
+				}
+				dismiss?.(r);
+				const label = r.choice !== undefined ? (spec.web?.labels?.[r.choice] ?? spec.choices[r.choice]) : "no answer";
+				if (this.runId) addEvent(db, this.runId, "auto_decision", "auto", truncate(`${spec.web?.title ?? spec.question ?? spec.title}: ${label}${r.reason ? `. ${r.reason}` : ""}`, 900));
+				this.ctx?.ui.notify(`pi-security auto mode answered "${truncate(spec.web?.title ?? spec.title, 100)}": ${label}.${r.reason ? ` ${truncate(r.reason, 300)}` : ""}`, "info");
+				return r;
+			}
+			this.userAway = false;
 			// Answered in pi; when the page answered in the same moment, its answer was recorded first and stands.
 			if (!answerAsk(db, ask, { choice: first.result.choice ?? null, ...(first.result.feedback !== undefined ? { feedback: first.result.feedback } : {}) }, "pi")) return fromWeb() ?? first.result;
 			return { ...first.result, via: "pi" };
@@ -2069,6 +2176,213 @@ export class SecurityReviewController {
 				// the database was closed with the session
 			}
 		}
+	}
+
+	// ── auto mode (docs/DESIGN.md §36) ────────────────────────────
+
+	/**
+	 * Auto mode answers for the user: it is on for the live run, and the scope and the first rules are
+	 * confirmed (a continued run that waits for what its instruction adds counts too).
+	 */
+	private autoOn(): boolean {
+		const db = this.db;
+		const run = this.run();
+		if (!db || !run || !isLive(run) || !run.auto_mode) return false;
+		return run.status !== "scoping" || (!!run.scope_confirmed_at && !!pendingContinuation(db, run.id));
+	}
+
+	/** The answer auto mode gives to a question nobody answered: a fixed one, or the reviewer's. Undefined: none. */
+	private async autoAnswer(spec: DialogSpec): Promise<DialogResult | undefined> {
+		const auto = spec.auto;
+		const db = this.db;
+		const run = this.run();
+		if (!auto || !db || !run) return undefined;
+		if ("answer" in auto) return auto.answer;
+		const complete = this.autoJudgeFn ?? this.autoModelCall();
+		if (!complete) return undefined;
+		const fb = spec.feedback;
+		const options: AutoOption[] = spec.choices.map((c, i) => ({
+			label: spec.web?.labels?.[i] ?? c,
+			...(spec.web?.descriptions?.[i] ? { description: spec.web.descriptions[i] } : {}),
+			...(fb?.choice === i ? { typed: fb.required ? ("required" as const) : ("optional" as const) } : {}),
+		}));
+		const verdict = await autoJudge(complete, autoContext(db, run.id, auto.askedBy === "front" ? this.lastUserText : undefined), {
+			kind: auto.review,
+			askedBy: auto.askedBy,
+			body: spec.body || spec.web?.text || "",
+			...(spec.question ? { question: spec.question } : {}),
+			options,
+		});
+		if (!verdict) return undefined;
+		const typed = fb?.choice === verdict.choice;
+		return { choice: verdict.choice, ...(typed ? { feedback: verdict.note } : {}), reason: typed || !verdict.note ? verdict.reason : `${verdict.reason} ${verdict.note}` };
+	}
+
+	/** The reviewer's model: autoModeModel when it is known, else the session's. */
+	private autoModelCall(): AutoComplete | undefined {
+		const ctx = this.ctx;
+		const model = this.autoModel().model;
+		if (!ctx || !model) return undefined;
+		// The level is set explicitly: without one, adapters apply their own default (high effort for current Claude models).
+		const thinking = clampReportThinking(model as never, this.config.autoModeThinking);
+		return async (system, user) => {
+			const reply = (await ctx.modelRegistry
+				.streamSimple(
+					model,
+					{ systemPrompt: system, messages: [{ role: "user", content: [{ type: "text", text: user }], timestamp: Date.now() }] } as never,
+					(thinking !== "off" ? { reasoning: thinking } : {}) as never,
+				)
+				.result()) as { content?: Array<{ type: string; text?: string }>; stopReason?: string; errorMessage?: string };
+			if (reply.stopReason === "error" || reply.stopReason === "aborted") throw new Error(reply.errorMessage || `model call ${reply.stopReason}`);
+			return (reply.content ?? []).filter((c) => c.type === "text").map((c) => c.text ?? "").join("\n");
+		};
+	}
+
+	/**
+	 * The reviewer's model: autoModeModel when pi knows it, else the session's. missing: autoModeModel is
+	 * set and pi does not know it, so the session's model answers instead.
+	 */
+	private autoModel(): { model: ExtensionContext["model"]; missing?: string } {
+		const ctx = this.ctx;
+		if (!ctx) return { model: undefined };
+		const wanted = this.config.autoModeModel;
+		if (!wanted) return { model: ctx.model };
+		const [provider, ...rest] = wanted.split("/");
+		const found = ctx.modelRegistry.find(provider!, rest.join("/"));
+		return found ? { model: found } : { model: ctx.model, missing: wanted };
+	}
+
+	/** Said when auto mode starts for a run: autoModeModel is not known to pi, and which model answers instead. */
+	private warnAutoModel(ctx: Pick<ExtensionContext, "ui">, runId?: number): void {
+		const { model, missing } = this.autoModel();
+		if (!missing) return;
+		const instead = model ? `${(model as { provider?: string }).provider}/${(model as { id?: string }).id}` : undefined;
+		ctx.ui.notify(
+			`pi-security: autoModeModel ${missing} was not found among pi's models; auto mode's reviewer ${runId ? `for run #${runId}` : "of the next run"} uses ${
+				instead ? `the session's model (${instead}) instead` : "no model, so questions wait for you"
+			}. Check the name with /model, or remove autoModeModel from pi-security.json.`,
+			"warning",
+		);
+	}
+
+	/** The user said something to the front session: they are there, and what they said is their latest instruction. */
+	private heardUser(message: unknown): void {
+		const m = messageText(message);
+		if (m?.role !== "user" || !m.text.trim() || m.text.includes("[pi-security]")) return;
+		this.lastUserText = m.text.trim();
+		this.userAway = false;
+		this.autoTries = 0;
+	}
+
+	/** /security-review auto [on|off]: switch auto mode for the live run (or, without one, for the next), or say which it is. */
+	private autoCommand(ctx: ExtensionCommandContext, on: boolean | undefined): void {
+		const db = existsSync(this.dbPath) ? this.ensureDb() : undefined;
+		const live = db ? getLiveRun(db) : undefined;
+		const wait = this.config.autoModeWaitSeconds;
+		if (on === undefined) {
+			const state = live ? !!live.auto_mode : (this.autoNext ?? this.config.autoMode);
+			ctx.ui.notify(
+				`pi-security: auto mode is ${state ? "on" : "off"}${live ? ` for run #${live.id}` : " for the next run"}.${
+					state ? ` After the scope and the first rules are confirmed, a question nobody answers within ${wait} s is answered by a reviewer that goes by what you wrote.` : ""
+				} /security-review auto ${state ? "off" : "on"} switches it.`,
+				"info",
+			);
+			return;
+		}
+		this.userAway = false;
+		this.autoTries = 0;
+		if (!db || !live) {
+			this.autoNext = on;
+			ctx.ui.notify(`pi-security: auto mode is ${on ? "on" : "off"} for the next run of this session.`, "info");
+			if (on) this.warnAutoModel(ctx);
+			return;
+		}
+		const changed = setRunAuto(db, live.id, on);
+		if (!on) this.autoStop();
+		this.refresh(true);
+		if (on) this.warnAutoModel(ctx, live.id);
+		ctx.ui.notify(
+			`pi-security: auto mode ${changed ? "is now" : "was already"} ${on ? "on" : "off"} for run #${live.id}.${
+				on
+					? ` Questions nobody answers within ${wait} s are answered by a reviewer that goes by what you wrote; a login nobody answers counts as not possible.${live.status === "scoping" && !live.scope_confirmed_at ? " The scope and the first rules still wait for you." : ""}`
+					: " Open questions wait for you again."
+			}`,
+			"info",
+		);
+		if (!changed || this.runId !== live.id) return;
+		if (live.status !== "scoping") this.rounds.trigger({ notice: on ? "The user switched auto mode on: they may be away from now on." : "The user switched auto mode off: they answer requests themselves again. A login may be asked for again." });
+		// Paused by a model API failure before it was switched on: auto mode goes on from there.
+		const pause = on ? pauseReason(db, live.id) : undefined;
+		if (pause?.failure) this.autoResumeLater(pause.reason);
+	}
+
+	private autoStop(): void {
+		if (this.autoTimer) clearTimeout(this.autoTimer);
+		this.autoTimer = undefined;
+	}
+
+	/** How long until auto mode's next try to go on, or undefined when it has given up. Tries count anew after a quiet half hour. */
+	private autoDelay(reason: string): number | undefined {
+		if (Date.now() - this.autoTriedAt > AUTO_TRIES_FORGOTTEN_MS) this.autoTries = 0;
+		if (!autoRetryable(reason) || this.autoTries >= AUTO_RETRY_MINUTES.length) return undefined;
+		return AUTO_RETRY_MINUTES[this.autoTries]! * (this.autoWaitMs !== undefined ? this.autoWaitMs : 60_000);
+	}
+
+	/** The run paused because the model API failed: in auto mode it is resumed after a wait that grows with every try. */
+	private autoResumeLater(reason: string): void {
+		const db = this.db;
+		const run = this.run();
+		if (!db || !run || !run.auto_mode || run.status === "scoping") return;
+		const delay = this.autoDelay(reason);
+		if (delay === undefined) {
+			this.ctx?.ui.notify(`pi-security auto mode: run #${run.id} stays paused (${autoRetryable(reason) ? `${AUTO_RETRY_MINUTES.length} tries to go on failed` : "trying again does not cure this failure"}). /security-review resume continues it.`, "warning");
+			return;
+		}
+		this.autoStop();
+		this.ctx?.ui.notify(`pi-security auto mode: run #${run.id} is resumed in ${Math.round(delay / 60_000) || "under 1"} min (try ${this.autoTries + 1} of ${AUTO_RETRY_MINUTES.length}).`, "info");
+		this.autoTimer = setTimeout(() => {
+			this.autoTimer = undefined;
+			const now = this.run();
+			const ctx = this.ctx;
+			if (!ctx || !now || now.id !== run.id || !now.auto_mode || !isPaused(now) || !pauseReason(db, now.id)?.failure || now.pi_session_id !== this.sessionId) return;
+			this.autoTries++;
+			this.autoTriedAt = Date.now();
+			void this.resumeRun({ waitForIdle: async () => {}, ui: ctx.ui } as never, "", "auto").catch((error) => ctx.ui.notify(`pi-security auto mode: run #${run.id} could not be resumed: ${(error as Error).message}`, "error"));
+		}, delay);
+		this.autoTimer.unref?.();
+	}
+
+	/**
+	 * The run would wait for the user (nothing in progress while goals are open, or its rounds failed). In
+	 * auto mode the planner is started again instead, a bounded number of times. True when it was.
+	 */
+	private autoGoOn(runId: number, reason: "stalled" | "rounds_failed", detail?: string): boolean {
+		const run = this.run();
+		if (!run || run.id !== runId || !this.autoOn()) return false;
+		if (reason === "stalled") {
+			if (Date.now() - this.autoTriedAt > AUTO_TRIES_FORGOTTEN_MS) this.autoTries = 0;
+			if (this.autoTries >= AUTO_STALL_TRIES) return false;
+			this.autoTries++;
+			this.autoTriedAt = Date.now();
+			this.rounds.trigger({
+				force: true,
+				notice:
+					"Auto mode: goals are open, nothing is in progress, and the user is away. Do not leave it so. Dispatch work toward the open goals from a side not tried yet (another entry point, another tool, the source instead of the running target or the reverse, a way around what blocks it). Only when the recorded facts show a goal is technically out of reach, ask with request_user_decision whether to abandon it; the reviewer answers in the user's place.",
+			});
+			return true;
+		}
+		const delay = this.autoDelay(detail ?? "");
+		if (delay === undefined) return false;
+		this.autoStop();
+		this.autoTries++;
+		this.autoTriedAt = Date.now();
+		this.ctx?.ui.notify(`pi-security auto mode: the planner of run #${runId} is started again in ${Math.round(delay / 60_000) || "under 1"} min.`, "info");
+		this.autoTimer = setTimeout(() => {
+			this.autoTimer = undefined;
+			if (this.autoOn()) this.rounds.trigger({ force: true });
+		}, delay);
+		this.autoTimer.unref?.();
+		return true;
 	}
 
 	/** The question in pi: pi-security's own dialog in the terminal UI, else pi's confirm, select, and input. */
@@ -2195,7 +2509,7 @@ export class SecurityReviewController {
 	 * workers were stopped from outside, continues where it stopped: each held intent goes on in its
 	 * worker's session when it can be revived, or with a new worker that reads what was recorded.
 	 */
-	private async resumeRun(ctx: ExtensionCommandContext, message = ""): Promise<void> {
+	private async resumeRun(ctx: Pick<ExtensionCommandContext, "waitForIdle" | "ui">, message = "", by: "user" | "auto" = "user"): Promise<void> {
 		const db = this.ensureDb();
 		const live = getLiveRun(db);
 		if (!live) throw new Error("there is no paused or live run to resume. /security-review continue <message> reopens a run that has ended.");
@@ -2207,7 +2521,7 @@ export class SecurityReviewController {
 		let held: NodeRow[];
 		this.engine.resuming = true;
 		try {
-			if (wasPaused) setRunResumed(db, live.id, "user", message ? "by the user, with a message" : "by the user");
+			if (wasPaused) setRunResumed(db, live.id, by === "auto" ? "system" : "user", by === "auto" ? "by auto mode, after a model API failure" : message ? "by the user, with a message" : "by the user");
 			await this.enterMode(getRun(db, live.id)!);
 			await this.engine.reconcileWorkers();
 			// Workers stopped before pause existed: their intents failed only because of the stop.
@@ -2245,7 +2559,7 @@ export class SecurityReviewController {
 		});
 		this.rounds.trigger({
 			force: true,
-			notice: `The run was ${wasPaused ? "paused and the user resumed it" : "taken up again in another pi session"}.${
+			notice: `The run was ${wasPaused ? (by === "auto" ? "paused after a model API failure and auto mode resumed it" : "paused and the user resumed it") : "taken up again in another pi session"}.${
 				lines.length ? ` These intents were held, not failed; they continue as they were, do not re-plan, split, or resume them: ${lines.join("; ")}.` : ""
 			}${hint ? ` The user gave a direction with it (hint #${hint}): ${truncate(message, 600)}` : ""}`,
 		});
@@ -2457,22 +2771,27 @@ export class SecurityReviewController {
 		this.askOpen.add(key);
 		this.refresh(true);
 		let notice: string;
-		let via: "pi" | "web" = "pi";
+		let via: "pi" | "web" | "auto" = "pi";
 		try {
 			if (request.kind === "policy") {
 				let result: Record<string, unknown>;
 				try {
-					result = await this.decidePolicy(await this.preparePolicy(request.payload.params ?? {}), ctx);
+					result = await this.decidePolicy(await this.preparePolicy(request.payload.params ?? {}), ctx, "planner");
 				} catch (error) {
 					cancelRequest(db, id, `the draft can no longer be approved: ${(error as Error).message}`);
 					this.rounds.trigger({ notice: `Your policy request #${id} was not shown to the user: ${truncate((error as Error).message, 300)}. Nothing changed.` });
 					return;
 				}
-				if (!answerRequest(db, id, { approved: result.approved === true, ...(result.version ? { version: result.version } : {}), ...(result.feedback ? { feedback: result.feedback } : {}) }, "dialog")) return;
+				const auto = !!result.answered_by;
+				const who = auto ? "Auto mode's reviewer (the user did not answer)" : "The user";
+				if (!answerRequest(db, id, { approved: result.approved === true, ...(result.version ? { version: result.version } : {}), ...(result.feedback ? { feedback: result.feedback } : {}), ...(result.reason ? { reason: result.reason } : {}) }, auto ? "auto" : "dialog"))
+					return;
 				notice =
 					result.approved === true
-						? `The user approved your policy request #${id}: policy v${result.version} is in force. Tell running workers with steer_intent if it matters to their work.`
-						: `The user rejected your policy request #${id}${result.feedback && result.feedback !== "(no feedback given)" ? ` with this feedback: ${truncate(String(result.feedback), 300)}` : ""}. Nothing changed; do not propose the same rules again.`;
+						? `${who} approved your policy request #${id}: policy v${result.version} is in force. Tell running workers with steer_intent if it matters to their work.`
+						: `${who} rejected your policy request #${id}${result.feedback && result.feedback !== "(no feedback given)" ? ` with this feedback: ${truncate(String(result.feedback), 600)}` : ""}${
+								auto && result.reason ? ` Reason: ${truncate(String(result.reason), 400)}` : ""
+							}. Nothing changed; ${auto ? "request the rules again without what the feedback names, and do not" : "do not"} propose the same rules again.`;
 			} else if (request.kind === "login") {
 				// The window is opened here, by pi-security itself: no model has to pass the request on.
 				const params = (request.payload.params ?? {}) as { name?: string };
@@ -2487,7 +2806,7 @@ export class SecurityReviewController {
 					return;
 				}
 				const kept = { saved: result.saved === true, ...(result.logged_in !== undefined ? { logged_in: result.logged_in } : {}), ...(result.state_file ? { state_file: result.state_file } : {}), ...(result.note ? { note: result.note } : {}) };
-				if (!answerRequest(db, id, kept, "dialog")) return;
+				if (!answerRequest(db, id, kept, result.away ? "auto" : "dialog")) return;
 				const check = result.check as LoginCheck | undefined;
 				const hosts = ((result.observed_hosts ?? []) as Array<{ host: string; port?: number }>).slice(0, 30).map((o) => `${o.host}${o.port !== undefined ? `:${o.port}` : ""}`);
 				notice =
@@ -2503,17 +2822,29 @@ export class SecurityReviewController {
 							}`
 						: `Your login request #${id} ("${params.name}") ended without a saved login: ${truncate(String(result.note ?? "nothing was saved"), 600)}.${
 								check && !check.passed ? ` The logged-in check failed: ${check.url} ended at ${check.final_url || "an unreadable page"}.` : ""
-							} The saved logins are unchanged: do not dispatch work to check them, and do not ask for the same login again at once. Go on with work that does not need it, or ask the user with request_user_decision how to go on.`;
+							} The saved logins are unchanged: do not dispatch work to check them, and do not ask for the same login again at once. ${
+								result.away
+									? "Do not ask the user about it either. Go on with work that needs no login of the user, and look for other ways to a session (accounts in the repository, self-registration)."
+									: "Go on with work that does not need it, or ask the user with request_user_decision how to go on."
+							}`;
 			} else {
 				const options = (request.payload.options ?? []) as string[];
 				const descriptions = (request.payload.descriptions ?? []) as string[];
 				const other = "Other (type an answer)";
+				// Auto mode kept these goals twice already and nothing new was recorded since: the user decides.
+				const stuck = this.autoOn() ? autoKeptGoals(db, run.id, (request.payload.goal_ids ?? []) as number[]) : undefined;
+				const leave = !!stuck && stuck.times >= AUTO_KEEP_TRIES && !stuck.newFacts;
+				if (leave) {
+					addEvent(db, run.id, "auto_decision", "auto", `request #${id} is left to the user: the goal was kept ${stuck!.times} times and no fact was recorded since`);
+					ctx.ui.notify(`pi-security auto mode: request #${id} of the planner is left to you: it asks again to abandon a goal the reviewer kept ${stuck!.times} times, and nothing new was recorded since.`, "warning");
+				}
 				const answer = await this.ask(ctx, {
 					title: `pi-security: the planner of run #${run.id} asks`,
 					body: [String(request.payload.question ?? request.body), "", ...options.map((o, i) => `- ${o}${descriptions[i] ? `: ${descriptions[i]}` : ""}`)].join("\n"),
 					choices: [...options, other],
 					vertical: true,
 					feedback: { choice: options.length, prompt: "Your answer:", required: true },
+					...(leave ? {} : { auto: { review: "question" as const, askedBy: "planner" as const } }),
 					web: { who: "The planner", ...askTitle(String(request.payload.question ?? request.body), "The planner asks"), labels: [...options, "Something else…"], descriptions: [...descriptions, ""], quiet: [options.length], stack: true },
 				});
 				via = answer.via ?? "pi";
@@ -2522,8 +2853,11 @@ export class SecurityReviewController {
 					notice = `Your request #${id} ("${truncate(request.title, 120)}") was closed by the user without an answer. Do not ask the same again; go on with what the record supports.`;
 				} else {
 					const choice = answer.choice === options.length ? String(answer.feedback) : options[answer.choice]!;
-					if (!answerRequest(db, id, { choice, ...(answer.choice === options.length ? { typed: true } : {}) }, via === "web" ? "web" : "dialog")) return;
-					notice = `The user answered your request #${id} ("${truncate(request.title, 120)}"): ${truncate(choice, 300)}.`;
+					if (!answerRequest(db, id, { choice, ...(answer.choice === options.length ? { typed: true } : {}), ...(answer.reason ? { reason: answer.reason } : {}) }, via === "web" ? "web" : via === "auto" ? "auto" : "dialog")) return;
+					notice =
+						via === "auto"
+							? `Auto mode's reviewer answered your request #${id} ("${truncate(request.title, 120)}") in the place of the user, who did not answer: ${truncate(choice, 300)}. ${truncate(answer.reason ?? "", 1500)}`
+							: `The user answered your request #${id} ("${truncate(request.title, 120)}"): ${truncate(choice, 300)}.`;
 				}
 			}
 		} finally {
@@ -2573,6 +2907,7 @@ export class SecurityReviewController {
 					choices: [...labels, other],
 					vertical: true,
 					feedback: { choice: labels.length, prompt: "Your answer:", required: true },
+					auto: { review: "question", askedBy: "front" },
 					web: {
 						who: "Scope",
 						...askTitle(q.question, "A question about the scope"),
@@ -2598,6 +2933,7 @@ export class SecurityReviewController {
 					choices: YES_NO,
 					cancel: 1,
 					feedback: { choice: 1, prompt: "What should change? (optional)" },
+					auto: { review: "scope", askedBy: "front" },
 					web: {
 						who: "Scope",
 						title: "Confirm the scope and goals?",

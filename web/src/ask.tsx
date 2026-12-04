@@ -9,6 +9,8 @@ import type { Ask, AskRule } from "./types.ts";
 
 /** How long "answered in pi" stays before the window closes by itself. */
 const DONE_SHOWN_MS = 2600;
+/** An automatic answer comes with its reason: longer to read. */
+const AUTO_DONE_SHOWN_MS = 9000;
 
 /**
  * Which question the window shows. A waiting question opens by itself, one at a time, in the order
@@ -94,7 +96,7 @@ export function AskWindow({ ask, waiting, now, onClose, onNext, onSent }: { ask:
 	// Answered elsewhere while it was open here: say so, then close.
 	useEffect(() => {
 		if (!done) return;
-		const t = setTimeout(onNext, DONE_SHOWN_MS);
+		const t = setTimeout(onNext, ask.via === "auto" ? AUTO_DONE_SHOWN_MS : DONE_SHOWN_MS);
 		return () => clearTimeout(t);
 	}, [done]);
 	const measure = () => {
@@ -134,6 +136,9 @@ export function AskWindow({ ask, waiting, now, onClose, onNext, onSent }: { ask:
 		return () => document.removeEventListener("keydown", onKey, true);
 	}, [typing]);
 
+	// Auto mode: instead of how long it has waited, how long until it is answered without the user.
+	const left = ask.auto_at ? Math.max(0, Math.ceil((Date.parse(ask.auto_at) - now) / 1000)) : undefined;
+	const auto = left === undefined ? undefined : left > 0 ? `answered automatically in ${left} s` : "being answered automatically";
 	const place = ask.step ? `${ask.step[0]} of ${ask.step[1]}` : waiting > 1 ? `${plural(waiting - 1, "more question")} waiting` : "";
 	const has = !!(ask.text || ask.facts || ask.rules || ask.advisories || ask.warnings || ask.note);
 	const label = (i: number) => ask.choices[i]!.label;
@@ -145,11 +150,11 @@ export function AskWindow({ ask, waiting, now, onClose, onNext, onSent }: { ask:
 						<span>
 							{ask.run_id ? `Run ${ask.run_id} · ` : ""}
 							{ask.who}
-							{!done && <span class="num"> · {duration(ask.at, null, now)}</span>}
+							{!done && <span class={`num${auto ? " ask__auto" : ""}`}> · {auto ?? duration(ask.at, null, now)}</span>}
 						</span>
 						{place && <span class="num">{place}</span>}
 						{!done && (
-							<button type="button" class="btn btn--tertiary btn--small btn--icon" aria-label="Answer later" title="Answer later" onClick={onClose}>
+							<button type="button" class="btn btn--tertiary btn--small btn--icon" aria-label="Answer later" data-tip="Answer later (Esc)" onClick={onClose}>
 								<Icon name="close" />
 							</button>
 						)}
@@ -196,9 +201,10 @@ export function AskWindow({ ask, waiting, now, onClose, onNext, onSent }: { ask:
 				{done ? (
 					<div class="ask__actions">
 						<span class="ask__done">
-							Answered {ask.via === "web" ? "in another window" : "in pi"}
+							Answered {ask.via === "auto" ? "automatically" : ask.via === "web" ? "in another window" : "in pi"}
 							{ask.answered_at ? ` at ${clock(new Date(ask.answered_at))}` : ""}
 							{ask.answer?.label ? `: ${ask.answer.label}` : ""}
+							{ask.via === "auto" && ask.answer?.reason ? `. ${ask.answer.reason}` : ""}
 						</span>
 						<button type="button" class="btn btn--tertiary" onClick={onNext}>
 							Close

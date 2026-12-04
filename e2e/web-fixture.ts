@@ -6,7 +6,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { ActivityRecorder } from "../src/core/activity.ts";
-import { type AskRule, askTitle, askView, createAsk } from "../src/core/asks.ts";
+import { answerAsk, type AskRule, askTitle, askView, createAsk, shownAsks } from "../src/core/asks.ts";
 import { openDb } from "../src/core/db.ts";
 import { seqOf } from "../src/core/refs.ts";
 import { getPolicy, recordBlock, savePolicy, setEnforcement } from "../src/core/policy-store.ts";
@@ -19,6 +19,7 @@ import {
 	holdIntent,
 	releaseHeld,
 	MODEL_API_PAUSE,
+	setRunAuto,
 	setRunPaused,
 	setRunResumed,
 	finalizeIntent,
@@ -717,6 +718,7 @@ export function continueFixture(path: string, pending = false): number {
 export function addAsks(path: string): number[] {
 	const db = openDb(path);
 	const live = db.prepare("SELECT id FROM runs WHERE status = 'active' ORDER BY id DESC LIMIT 1").get() as { id: number };
+	const next = (getPolicy(db, live.id)?.version ?? 0) + 1;
 	const rule = (r: Partial<AskRule> & Pick<AskRule, "effect" | "action">): AskRule => ({ host: null, cidr: null, ports: null, methods: null, paths: null, note: null, ...r });
 	const idp = rule({ effect: "allow", action: "net.connect", host: "login.example-idp.com", ports: "443", note: 'observed during the login "alice"' });
 	const all = [
@@ -735,7 +737,7 @@ export function addAsks(path: string): number[] {
 			feedback: { choice: 1, prompt: "What should change in the policy? (optional)" },
 			web: {
 				who: "Rules of engagement",
-				title: "Approve policy version 3?",
+				title: `Approve policy version ${next}?`,
 				lead: "Reach the identity provider the login redirects to, so workers can renew the saved session.",
 				text: "",
 				rules: [{ ...idp, change: "added" as const }, rule({ effect: "allow", action: "http.request", host: "127.0.0.1", ports: "8080", methods: ["GET"], paths: ["/internal/*"], change: "removed" })],
@@ -847,7 +849,52 @@ export function addAsks(path: string): number[] {
 			},
 		},
 	];
-	const ids = specs.map((spec) => createAsk(db, askView(spec, live.id)));
+	// The first question is counted down, as in auto mode (docs/DESIGN.md §36).
+	const ids = specs.map((spec, i) => createAsk(db, { ...askView(spec, live.id), ...(i === 0 ? { auto_at: new Date(Date.now() + 45_000).toISOString() } : {}) }));
 	db.close();
 	return ids;
+}
+
+/**
+ * Auto mode on the live run (docs/DESIGN.md §36), as it looks after an evening away: switched on, a
+ * policy version its reviewer approved, a goal it kept, and a login nobody was there for.
+ */
+export function addAutoMode(path: string): void {
+	const db = openDb(path);
+	const live = db.prepare("SELECT id FROM runs WHERE status = 'active' ORDER BY id DESC LIMIT 1").get() as { id: number };
+	const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+	const event = (m: number, kind: string, actor: string, summary: string) => db.prepare("INSERT INTO run_events(run_id, at, kind, actor, summary) VALUES (?,?,?,?,?)").run(live.id, minutesAgo(m), kind, actor, summary);
+	setRunAuto(db, live.id, true);
+	db.prepare("UPDATE run_events SET at = ? WHERE id = (SELECT MAX(id) FROM run_events WHERE run_id = ? AND kind = 'auto_mode')").run(minutesAgo(30), live.id);
+	const current = getPolicy(db, live.id)!;
+	savePolicy(
+		db,
+		live.id,
+		validatePolicy({
+			rules: [...current.policy.rules.map(({ id: _id, ...r }) => r), { effect: "allow", action: "net.connect", host: "nvd.nist.gov", ports: "443", note: "Look up known vulnerabilities of the libraries in use" }],
+			advisories: current.policy.advisories,
+			advisories_off: current.policy.advisories_off,
+		}),
+		"The planner asked to reach the NVD to check the libraries in use for known vulnerabilities",
+		{ method: "auto", at: minutesAgo(18), digest: "fixture-auto" },
+	);
+	db.prepare("UPDATE run_policies SET approved_at = ? WHERE run_id = ? AND version = (SELECT MAX(version) FROM run_policies WHERE run_id = ?)").run(minutesAgo(18), live.id, live.id);
+	db.prepare("UPDATE run_events SET at = ? WHERE id = (SELECT MAX(id) FROM run_events WHERE run_id = ? AND kind = 'policy_approved')").run(minutesAgo(18), live.id);
+	event(18, "auto_decision", "auto", `Approve policy version ${current.version + 1}?: Approve. The user named the shop API and its libraries as the target and stated no limit on research sites; the NVD is one.`);
+	event(11, "auto_decision", "auto", "Abandon goal 3, or try the upload path another way?: Keep trying. Two intents tested the upload form only. Not tried yet: trace the stored file's content type in the source; upload through the JSON API the app uses; request the file from another account's session.");
+	event(6, "auto_decision", "auto", 'login "alice": not asked, the user is away');
+	db.close();
+}
+
+/** Auto mode's reviewer answers the first open question, as it does when nobody answers in time. */
+export function answerAutomatically(path: string): number | undefined {
+	const db = openDb(path);
+	try {
+		const ask = shownAsks(db).find((a) => a.state === "pending");
+		if (!ask) return undefined;
+		answerAsk(db, ask.id, { choice: ask.view.primary, reason: "The user named the shop API as the target and stated no limit on the hosts its login depends on." }, "auto");
+		return ask.id;
+	} finally {
+		db.close();
+	}
 }

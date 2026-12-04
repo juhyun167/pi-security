@@ -66,12 +66,20 @@ After you enter the request:
 | `/security-review pause` | Pauses the run in progress. |
 | `/security-review resume [message]` | Continues a paused run, or a run that stopped because pi exited. A message is kept as a direction for the planner. |
 | `/security-review stop` | Stops the run. You choose whether to keep or delete its results. |
+| `/security-review auto [on \| off]` | Switches auto mode for the run in progress (or, without one, for the next run), or says which it is. See below. |
 | `/security-review continue [message]` | Reopens a run that has ended and gives it further instructions. A completed run requires a message. |
 | `/security-review report` | Collects the findings of completed runs into `./security-review.md`. |
 | `/security-review runs` | Opens the list of runs in this directory. You can delete runs there. |
 | `/security-review web [open \| stop]` | Starts, opens, or stops the web UI, which shows the review record in a browser. |
 
 The web UI needs no access key: it listens on all network interfaces (`0.0.0.0`) and opens at `http://<IP>:<port>/`, from this machine or from another host. The port is fixed per directory (47100–47899), and the addresses appear in pi and at the bottom of the control panel. Only IP addresses are served, not host names. Questions the run asks you (scope, rules of engagement, decisions, logins) open in a window on the page as well as in pi; the first answer, from either place, is taken. Anyone who can reach the port can read the review records, which may contain tokens or credentials, and can answer those questions (approve rules included), and the traffic is not encrypted, so use it on trusted networks only and stop it with `/security-review web stop` when you do not need it.
+
+**Auto mode** keeps a run going while you are away. It is off unless you set `"autoMode": true` or enter `/security-review auto on`, which also works in the middle of a run. You still confirm the scope and the first rules of a run yourself. After that:
+
+- A question (new rules, a decision the planner asks for, what a continued run adds) waits 30 seconds for you, in pi and in the web UI. If nobody answers, a reviewer model answers in your place by what you wrote: your request, the confirmed scope, and your later directions. It approves rule changes unless they cross a limit you stated in so many words, and it keeps a goal unless the records show the goal is technically out of reach.
+- A login nobody answers within 30 seconds counts as not possible for now, and is not asked for again until you answer something or type a message.
+- A run paused by a model API failure is resumed by itself after 1, 2, 5, 10, and 15 minutes, up to six times; a refused key or an empty balance is not retried.
+- Every automatic decision is recorded with its reason and listed in the run's report. No fixed list of forbidden changes backs the reviewer: write the limits that matter to you into the request (for example "only staging.example.com; production must not be touched"). There is no cost limit either.
 
 `ctrl+]` opens the control panel. It shows the plan, tasks, findings, and rules, and lets you switch individual rules on and off.
 
@@ -109,6 +117,10 @@ Settings are read from `~/.pi/agent/pi-security.json` (all projects), then `<pro
 | `maxWorkers` | `8` | Number of workers that run at the same time (1 to 8). |
 | `outputLanguage` | `"auto"` | Language of records and reports. `"auto"` follows the language of the request. |
 | `sandbox` | `true` | `false` starts new runs without the sandbox and without asking. See below. |
+| `autoMode` | `false` | `true` starts new runs in auto mode (section 4). `/security-review auto on\|off` switches it for a run. |
+| `autoModeWaitSeconds` | `30` | Auto mode: how long a question waits for you before it is answered automatically (5 to 3600). |
+| `autoModeModel` | Session model | Auto mode: model of the reviewer that answers in your place, as `"provider/model"`. When pi does not know it, the session's model answers, and pi-security says so when auto mode starts. |
+| `autoModeThinking` | `"medium"` | Auto mode: thinking level of the reviewer, for example `"high"`. Clamped to what the model supports. |
 
 ### Turning off the sandbox
 

@@ -5,6 +5,7 @@ import { AskWindow, useAskWindow } from "./ask.tsx";
 import { connection, endReason, lastLive, reconnect, slow, useResource, useStore } from "./client.ts";
 import { Callout, Icon, Logo, StatusTag, useTick } from "./components.tsx";
 import { Dropdown } from "./dropdown.tsx";
+import { Hints } from "./hint.tsx";
 import { clock, plural, RUN_STATUS, runTime } from "./format.ts";
 import { href, NAV, navigate, onLink, type Route, VIEWS } from "./router.ts";
 import type { Ask, Meta, RunStatus, RunSummary } from "./types.ts";
@@ -19,7 +20,7 @@ function Enforcement({ status }: { status: RunStatus | undefined }) {
 	const e = status.enforcement;
 	const off = e.sandbox === "disabled";
 	return (
-		<div class={`nav__foot${off ? " nav__foot--off" : ""}`} aria-label="Enforcement">
+		<div class={`nav__foot${off ? " nav__foot--off" : e.sandbox === "enforced" ? " nav__foot--on" : ""}`} aria-label="Enforcement">
 			<span class="enforcement">
 				<strong>{off ? "Sandbox not enforced" : e.sandbox === "enforced" ? "Sandbox enforced" : "Sandbox not started"}</strong>
 			</span>
@@ -27,6 +28,20 @@ function Enforcement({ status }: { status: RunStatus | undefined }) {
 				{e.policy_version ? `Policy v${e.policy_version}${e.http_inspection ? ", HTTP inspected" : ""}` : "No approved policy: every connection refused"}
 			</span>
 			{e.refused > 0 && <span>{e.refused} refused</span>}
+		</div>
+	);
+}
+
+/**
+ * Auto mode (docs/DESIGN.md §36), said like the sandbox's state: what is on, then what it does. Shown
+ * only while it is on for a run that has not ended.
+ */
+function AutoMode({ status }: { status: RunStatus | undefined }) {
+	if (!status?.run.auto || status.run.ended_at) return null;
+	return (
+		<div class="nav__foot nav__foot--auto" aria-label="Auto mode" data-tip={"A question nobody answers in time is answered by a reviewer that goes by what you wrote.\n/security-review auto off switches it off."}>
+			<strong>Auto mode on</strong>
+			<span>Unanswered questions are answered for you</span>
 		</div>
 	);
 }
@@ -60,7 +75,7 @@ function Models({ status }: { status: RunStatus | undefined }) {
 				<div key={who} class="nav__model">
 					<dt>{who}</dt>
 					{models.map((model) => (
-						<dd key={model} title={model}>
+						<dd key={model} data-tip={model}>
 							{modelName(model)}
 						</dd>
 					))}
@@ -197,7 +212,7 @@ export function Shell(props: { route: Route; meta: Meta | undefined; runs: RunSu
 								<span class="nav-item__key">{i + 1}</span>
 								<span>{v.name}</span>
 								{n[v.slug] ? (
-									<span class="nav-item__count" title={v.slug === "findings" ? "Critical and high findings" : v.slug === "constraints" ? "Refused requests" : "Running workers"}>
+									<span class="nav-item__count" data-tip={v.slug === "findings" ? "Critical and high findings" : v.slug === "constraints" ? "Refused requests" : "Running workers"}>
 										{n[v.slug]}
 									</span>
 								) : null}
@@ -208,6 +223,7 @@ export function Shell(props: { route: Route; meta: Meta | undefined; runs: RunSu
 				<div class="nav__bottom">
 					<Models status={status} />
 					<Enforcement status={status} />
+					<AutoMode status={status} />
 				</div>
 			</nav>
 			<div class="main">
@@ -218,7 +234,7 @@ export function Shell(props: { route: Route; meta: Meta | undefined; runs: RunSu
 					<span class="topbar__brand" aria-hidden="true">
 						<Logo markOnly />
 					</span>
-					<span class="topbar__cwd" title={meta?.cwd}>
+					<span class="topbar__cwd" data-tip={meta?.cwd} data-tip-clip>
 						{meta?.cwd ?? ""}
 					</span>
 					{runs.length > 0 && (
@@ -255,6 +271,7 @@ export function Shell(props: { route: Route; meta: Meta | undefined; runs: RunSu
 					{props.children}
 				</main>
 			</div>
+			<Hints />
 			{win.open && <AskWindow key={win.open.id} ask={win.open} waiting={win.pending.length} now={now} onClose={win.close} onNext={win.next} onSent={win.sent} />}
 		</div>
 	);

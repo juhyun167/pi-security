@@ -289,7 +289,7 @@ function BrailleCell({ char }: { char: string }) {
  */
 export function Spinner({ title, class: cls }: { title?: string; class?: string }) {
 	return (
-		<span class={`spin${cls ? ` ${cls}` : ""}`} title={title} role={title ? "img" : undefined} aria-label={title} aria-hidden={title ? undefined : "true"}>
+		<span class={`spin${cls ? ` ${cls}` : ""}`} data-tip={title} role={title ? "img" : undefined} aria-label={title} aria-hidden={title ? undefined : "true"}>
 			<span class="spin__strip">
 				{SPIN_FRAMES.map((f) => (
 					<BrailleCell key={f} char={f} />

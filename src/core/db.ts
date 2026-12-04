@@ -65,6 +65,8 @@ function migrate(db: Db): void {
 		const runCols = new Set((db.prepare("PRAGMA table_info(runs)").all() as Array<{ name: string }>).map((c) => c.name));
 		if (!runCols.has("paused_at")) db.exec("ALTER TABLE runs ADD COLUMN paused_at TEXT");
 		if (!runCols.has("paused_ms")) db.exec("ALTER TABLE runs ADD COLUMN paused_ms INTEGER NOT NULL DEFAULT 0");
+		// v14: auto mode per run (docs/DESIGN.md §36). A new column only; existing runs have it off.
+		if (!runCols.has("auto_mode")) db.exec("ALTER TABLE runs ADD COLUMN auto_mode INTEGER NOT NULL DEFAULT 0");
 		numberNodes(db);
 		// v9: the model of each usage record's latest reply. A new column only; earlier records have none.
 		const usageCols = new Set((db.prepare("PRAGMA table_info(run_usage)").all() as Array<{ name: string }>).map((c) => c.name));

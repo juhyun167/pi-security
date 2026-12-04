@@ -321,6 +321,17 @@
 	font-size: var(--fs-small);
 	font-weight: 500;
 }
+/* Approved in the user's place by auto mode's reviewer (DESIGN.md §36): said, without a color of its own. */
+.kver__auto {
+	margin-right: var(--space-2);
+	padding: 0 6px;
+	border: 1px solid var(--line-strong);
+	border-radius: var(--radius-1);
+	color: var(--muted);
+	font-size: var(--fs-label);
+	line-height: 18px;
+	white-space: nowrap;
+}
 .kver p {
 	grid-column: 2 / 4;
 	color: var(--muted);

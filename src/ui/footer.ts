@@ -79,7 +79,7 @@ export function footerRender(db: Db, runId: number, opts: FooterOpts): { spin: b
 	else if (counts.running || counts.queued) phase = "waiting for workers";
 	else phase = "idle";
 
-	const parts = [run.status === "needs_attention" || phase === run.status ? "" : run.status, phase];
+	const parts = [run.status === "needs_attention" || phase === run.status ? "" : run.status, phase, run.auto_mode ? color("accent", "auto") : ""].filter((p, i) => i < 2 || p);
 	const pv = getPolicy(db, runId);
 	const refused = blockCursor(db, runId).total;
 	const sandboxOff = getEnforcement(db, runId)?.sandbox === "disabled";

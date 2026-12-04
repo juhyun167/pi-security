@@ -401,6 +401,8 @@ export function roundMessage(input: {
 	overview: string;
 	undispatched?: number[];
 	stall?: string;
+	/** Auto mode is on: how long a request waits for the user before the reviewer answers it. */
+	autoWaitSeconds?: number;
 }): string {
 	const section = (title: string, text: string) => (text ? `\n${title}\n${text}\n` : "");
 	const undispatched = input.undispatched?.length
@@ -412,11 +414,35 @@ ${input.lead}
 ${section("Changes since the last round:", input.changes || "- (none recorded; periodic check: look at running intents that need attention, then judge goals)")}${undispatched}${section("Notes:", input.notes)}${section("Requests to the user:", input.requests)}${section("Leads not followed up (turn into intents with the source intent in parent_ids, or close with dismiss_lead):", input.leads)}
 Run state:
 ${input.overview}
-${input.stall ? `\n${input.stall}\n` : ""}
+${input.stall ? `\n${input.stall}\n` : ""}${input.autoWaitSeconds ? `\n${autoModeNote(input.autoWaitSeconds)}\n` : ""}
 Next: resolve duplicate findings, settle disputed records, judge goals, mark
 finished plan steps with update_plan, turn worthwhile leads and plan steps whose
 inputs now exist into intents and dispatch them, record the planning judgments a
 later round must know with add_note, then end the round.`;
+}
+
+/**
+ * Told to every planner round while auto mode is on (docs/DESIGN.md §36). It is part of the round
+ * message, not of the instructions, so switching auto mode during a run changes it with the next round.
+ */
+export function autoModeNote(waitSeconds: number): string {
+	return `Auto mode is on: the user may be away for hours and wants the review to go on
+without them. A request to the user (rules, a question, a login) waits ${waitSeconds} s for
+them and is then answered in their place by a reviewer that goes by what the user
+wrote. So:
+- Do not wait for an answer, and ask only what the work needs.
+- Request the rules the work needs; the reviewer approves what the user's words
+  do not rule out.
+- Keep the goals as they are. A goal that looks out of reach is worked on from
+  other sides first: other entry points, other tools, the source instead of the
+  running target or the reverse, another account, a way around what blocks it.
+  Have workers record each approach and how it ended as facts. Ask to abandon a
+  goal only when those records show it is technically out of reach; the reviewer
+  keeps a goal they do not show that for, and tells you what is still untried.
+- A login nobody answers counts as not possible for now. Do not ask for it again
+  until you are told the user is back; look for ways that need no login of the
+  user (accounts in the repository, self-registration, what is reachable without
+  one), and leave what truly needs it for the user's return.`;
 }
 
 /** Added to a planner tool's result when the round is about to be stopped. */

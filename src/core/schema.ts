@@ -1,5 +1,5 @@
 // Review record schema. See docs/DESIGN.md §4.4.
-export const SCHEMA_VERSION = 13;
+export const SCHEMA_VERSION = 14;
 
 /** Relations between nodes. v4 added contradicts and confirms (a fact about another record, docs/DESIGN.md §27). */
 export const EDGE_RELS = ["serves", "derived_from", "yields", "proves", "duplicates", "contradicts", "confirms"] as const;
@@ -113,6 +113,7 @@ CREATE TABLE IF NOT EXISTS runs (
   pi_session_id        TEXT,
   created_at           TEXT NOT NULL,
   scope_confirmed_at   TEXT,
+  auto_mode   INTEGER NOT NULL DEFAULT 0, -- v14: questions nobody answers are answered automatically (docs/DESIGN.md §36)
   pending_confirmation TEXT,            -- JSON written by the extension when the user confirms in confirm_scope
   ended_at             TEXT,
   end_reason           TEXT,

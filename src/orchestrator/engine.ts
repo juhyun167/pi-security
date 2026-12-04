@@ -90,6 +90,8 @@ export interface EngineHost {
 	abortFront(): void;
 	refresh(force: boolean): void;
 	notify(text: string, level: "info" | "warning" | "error"): void;
+	/** The run was paused because the model API failed (auto mode tries to go on by itself). */
+	failurePause?(reason: string): void;
 	/** The run ended and its report (when not discarded) is written. final: the planner is told. */
 	finished(input: { runId: number; status: RunStatus; reportPath: string; final: boolean; discard: boolean }): void;
 }
@@ -547,6 +549,7 @@ First record anything you already learned with record_facts, then continue until
 		try {
 			const { running, kept } = await this.pauseLive(run.id, "system", reason);
 			this.host.notify(`pi-security: run #${run.id} paused: ${reason}.${this.stoppedWords(running, kept)} /security-review resume [message] continues it when the cause is gone.`, "warning");
+			this.host.failurePause?.(reason);
 		} catch (error) {
 			this.host.notify(`pi-security: run #${run.id} could not be paused after a model API failure: ${error instanceof Error ? error.message : String(error)}`, "error");
 		}

@@ -47,6 +47,8 @@ export interface RoundsHost {
 	/** The run waits for the user (its status is needs_attention): the user and the front session are told why. */
 	attention(runId: number, openGoals: number, reason: "stalled" | "rounds_failed", detail?: string): void;
 	notify(text: string, level: "info" | "warning" | "error"): void;
+	/** Auto mode is on for the run (docs/DESIGN.md §36): rounds are told that the user may be away. */
+	auto?(): boolean;
 }
 
 /** What the next round is told. */
@@ -294,6 +296,7 @@ export class PlannerRounds {
 				overview: renderOverviewText(db, run.id),
 				undispatched: listIntents(db, run.id, ["open"]).map((i) => i.seq),
 				...(stall ? { stall } : {}),
+				...(this.host.auto?.() ? { autoWaitSeconds: this.config.autoModeWaitSeconds } : {}),
 			});
 			let handle: ReturnType<RoundRunner["start"]>;
 			try {

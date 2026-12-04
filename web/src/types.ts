@@ -25,6 +25,8 @@ export interface RunSummary {
 	/** The times the run was reopened with /security-review continue. */
 	continuations?: Array<{ at: string; message: string; previous_status: string; confirmed: boolean; goal_ids: number[] }>;
 	end_reason: string | null;
+	/** Auto mode is on: questions nobody answers are answered by a reviewer. */
+	auto?: boolean;
 	severity: Record<Severity, number>;
 }
 
@@ -248,9 +250,11 @@ export interface Ask {
 	state: "pending" | "answered";
 	at: string;
 	answered_at: string | null;
-	/** Where it was answered: pi | web. */
+	/** Where it was answered: pi | web | auto. */
 	via: string | null;
-	answer: { label: string | null } | null;
+	answer: { label: string | null; reason?: string } | null;
+	/** Auto mode: when the question is answered automatically unless someone answers first. */
+	auto_at?: string;
 	who: string;
 	run_id: number | null;
 	title: string;

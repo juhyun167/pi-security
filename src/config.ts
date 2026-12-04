@@ -88,6 +88,19 @@ export interface PiSecurityConfig {
 	 * "commands" tool calls only, "off" nothing.
 	 */
 	activityLog: ActivityLevel;
+	/**
+	 * true: new runs start in auto mode (docs/DESIGN.md §36). After the scope and the first rules are
+	 * confirmed, a question nobody answers within autoModeWaitSeconds is answered by a reviewer model
+	 * that follows the user's stated intent, and a run stopped by a model API failure is resumed by
+	 * itself. /security-review auto on|off switches it for the live run.
+	 */
+	autoMode: boolean;
+	/** Auto mode: how long a question waits for the user before it is answered automatically. */
+	autoModeWaitSeconds: number;
+	/** Auto mode: the reviewer's model, e.g. "anthropic/claude-sonnet-5-5". Omit to use the session's model. */
+	autoModeModel?: string;
+	/** Auto mode: thinking level of the reviewer's calls: off, minimal, low, medium, high, xhigh, max. Clamped to the model. */
+	autoModeThinking: ReportThinking;
 }
 
 /** Thinking levels a planner round can be started with (pi-subagents' delegation request). */
@@ -114,6 +127,9 @@ export const DEFAULT_CONFIG: PiSecurityConfig = {
 	browserLoginChannel: "chromium",
 	browserLoginTimeoutMinutes: 15,
 	idaExecuteTimeoutSeconds: 120,
+	autoMode: false,
+	autoModeWaitSeconds: 30,
+	autoModeThinking: DEFAULT_REPORT_THINKING,
 };
 
 function readJson(path: string): Record<string, unknown> {
@@ -151,6 +167,13 @@ export function loadConfig(agentDir: string, projectConfigDir: string | undefine
 	num("browserIdleTimeoutSeconds", 60, 7200);
 	num("browserLoginTimeoutMinutes", 1, 120);
 	num("idaExecuteTimeoutSeconds", 10, 1800);
+	num("autoModeWaitSeconds", 5, 3600);
+	if (typeof merged.autoMode === "boolean") config.autoMode = merged.autoMode;
+	else if (merged.autoMode !== undefined) warnings.push("pi-security: autoMode must be true or false; using false");
+	if (typeof merged.autoModeModel === "string" && /^[^/\s]+\/\S+$/.test(merged.autoModeModel.trim())) config.autoModeModel = merged.autoModeModel.trim();
+	else if (merged.autoModeModel !== undefined) warnings.push('pi-security: autoModeModel must look like "provider/model-id"; using the session model');
+	if ((REPORT_THINKING_LEVELS as readonly unknown[]).includes(merged.autoModeThinking)) config.autoModeThinking = merged.autoModeThinking as ReportThinking;
+	else if (merged.autoModeThinking !== undefined) warnings.push(`pi-security: autoModeThinking must be one of ${REPORT_THINKING_LEVELS.join(", ")}; using ${DEFAULT_REPORT_THINKING}`);
 	if (typeof merged.idaMcpPath === "string" && merged.idaMcpPath.trim()) config.idaMcpPath = merged.idaMcpPath.trim();
 	else if (merged.idaMcpPath !== undefined) warnings.push("pi-security: idaMcpPath must be a directory path; ignoring it");
 	if (merged.webPort !== undefined) {

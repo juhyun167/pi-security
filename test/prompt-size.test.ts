@@ -19,7 +19,7 @@ import { recordFacts } from "../src/core/store.ts";
 import { activeRun, tempDb } from "./helpers.ts";
 import { browserToolDescription } from "../src/browser/tool.ts";
 import { idaToolDefinitions } from "../src/ida/tool.ts";
-import { frontPrompt, plannerPrompt, roundMessage, workerPrompt } from "../src/prompts.ts";
+import { autoModeNote, frontPrompt, plannerPrompt, roundMessage, workerPrompt } from "../src/prompts.ts";
 import { FakePi } from "./support/fake-pi.ts";
 
 interface ToolText {
@@ -69,6 +69,7 @@ const ATTENDING_BROWSER_MAX = 16_700;
 // Raised from 28,000: the planner asks for a login window itself (request_user_login), instead of asking the user
 // a question that opened nothing.
 const ROUND_MAX = 29_000;
+const AUTO_NOTE_MAX = 1_400;
 
 /** The tools of a planner round, as its agent declares them (src/orchestrator/planner-tools.ts). */
 const roundTools = (): ToolText[] => plannerToolDeclarations().map((t) => ({ name: t.name, text: `${t.name}${t.description}${JSON.stringify(t.parameters)}` }));
@@ -97,6 +98,9 @@ test("model-facing size per role and phase stays under its ceiling", async () =>
 	);
 	// With one session as planner (before planner rounds): scoping 15,400, active 25,050 (26,250 with the browser).
 	assert.ok(scoping <= SCOPING_MAX, `front session, scoping: ${scoping} characters`);
+	// Auto mode (docs/DESIGN.md §36) adds its note to every round's message while it is on, not to the instructions.
+	const auto = autoModeNote(30).length;
+	assert.ok(auto <= AUTO_NOTE_MAX, `auto mode note of a round: ${auto} characters`);
 	// A run continued with an instruction (docs/DESIGN.md §32) declares the scoping tools with its own section.
 	const continuing = frontPrompt("Portuguese", "continuing", { available: true }, true).length + size(scopingTools);
 	assert.ok(continuing <= scoping, `front session, continuing: ${continuing} characters`);

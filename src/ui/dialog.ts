@@ -27,6 +27,14 @@ export interface DialogSpec {
 	cancel?: number;
 	/** After this choice, ask for one line of text in the same dialog, with the body still readable. */
 	feedback?: { choice: number; prompt: string; /** The web UI does not send this choice without text. */ required?: boolean };
+	/**
+	 * Auto mode (docs/DESIGN.md §36): how this question is answered when nobody answers it in time: by
+	 * the reviewer (src/orchestrator/auto.ts), or with a fixed answer (a login nobody is there for).
+	 * Without it the question always waits for the user.
+	 */
+	auto?: { review: "rules" | "scope" | "question"; askedBy: "planner" | "front" } | { answer: DialogResult };
+	/** Shown under the choices: that and when the question is answered automatically. */
+	autoNote?: string;
 	/** How the web UI shows this question in its own window, where that differs from the terminal (src/core/asks.ts). */
 	web?: AskWeb;
 }
@@ -35,8 +43,10 @@ export interface DialogResult {
 	/** Index into choices; undefined when the dialog was dismissed without one. */
 	choice: number | undefined;
 	feedback?: string;
-	/** Where the answer was given: in pi, or in the web UI's window. */
-	via?: "pi" | "web";
+	/** Where the answer was given: in pi, in the web UI's window, or by auto mode's reviewer. */
+	via?: "pi" | "web" | "auto";
+	/** Auto mode: the reviewer's reason, and what it tells the one who asked. */
+	reason?: string;
 }
 
 export const YES_NO = ["Yes", "No"];
@@ -194,6 +204,7 @@ export class SecurityDialog implements Component, Focusable {
 			const keys = choices.length > 1 && body.length + fixed.length + 4 <= budget ? "↑↓" : "←→";
 			hint = `${keys} choose · Enter confirm · Esc ${this.spec.cancel === undefined ? "cancel" : `= ${this.spec.choices[this.spec.cancel]}`}`;
 		}
+		if (this.spec.autoNote) fixed.push(...wrapTextWithAnsi(t.fg("warning", this.spec.autoNote), inner));
 		// Frame: top border, separator (when there is a body), hint, bottom border. On a terminal too short
 		// for everything the key hint goes first, then the start of the question; the choices always stay.
 		const borders = 2 + (body.length ? 1 : 0);

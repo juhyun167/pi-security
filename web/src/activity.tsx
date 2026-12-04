@@ -287,7 +287,7 @@ function ToolLine({ i, now, who }: { i: ActivityItem; now: number; who?: number 
 		<li class={`tool tool--${i.state ?? "ok"}${open ? " tool--open" : ""}${who !== undefined ? " tool--who" : ""}`}>
 			<button type="button" class="tool__line" aria-expanded={canOpen ? open : undefined} disabled={!canOpen} onClick={() => setOpen(!open)}>
 				{who !== undefined && <span class="tool__who num">#{who ?? "?"}</span>}
-				<span class="tool__name" title={i.tool ?? undefined}>
+				<span class="tool__name" data-tip={i.tool ?? undefined} data-tip-clip>
 					{TOOL_NAME[i.tool ?? ""] ?? i.tool}
 				</span>
 				<span class="tool__summary mono">{i.summary ? <Highlight text={i.summary} lang={i.tool === "bash" ? "shell" : null} /> : "\u00a0"}</span>
@@ -439,7 +439,7 @@ function TurnView({ t, names, channel, now, onChannel }: { t: Extract<Turn, { ki
 			<div class="turn__body">
 				<div class="turn__head">
 					{t.actor === "worker" && channel === "all" && t.intent !== null && !t.mixed ? (
-						<button type="button" class="turn__name turn__name--link" onClick={() => onChannel(t.intent!)} title="Show only this worker">
+						<button type="button" class="turn__name turn__name--link" onClick={() => onChannel(t.intent!)} data-tip="Show only this worker">
 							{who.name}
 						</button>
 					) : (
@@ -482,6 +482,7 @@ function TurnView({ t, names, channel, now, onChannel }: { t: Extract<Turn, { ki
 
 /** What a run-level event is about, as the label of its line. */
 function runLabel(i: ActivityItem): { label: string; tone: "" | "good" | "warn" } {
+	if (i.kind === "auto_decision" || i.kind === "auto_mode") return { label: "Auto", tone: "" };
 	if (i.kind === "policy_block" || i.kind === "policy_rejected") return { label: "Rules", tone: "warn" };
 	if (i.kind.startsWith("policy")) return { label: "Rules", tone: "good" };
 	if (i.kind === "goal_state") return { label: "Goal", tone: / met$/.test(i.summary) ? "good" : "" };

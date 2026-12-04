@@ -51,6 +51,8 @@ export interface AskView {
 	stack: boolean;
 	feedback?: { choice: number; prompt: string; required: boolean };
 	step?: [number, number];
+	/** Auto mode: when the question is answered automatically unless the user answers first. */
+	auto_at?: string;
 }
 
 /** How a dialog of pi looks on the page, where it differs from the terminal (src/ui/dialog.ts DialogSpec.web). */
@@ -137,6 +139,8 @@ export interface AskAnswer {
 	choice: number | null;
 	feedback?: string;
 	label?: string;
+	/** Auto mode: why the reviewer chose this. */
+	reason?: string;
 }
 
 export interface Ask {
@@ -144,7 +148,7 @@ export interface Ask {
 	view: AskView;
 	state: "pending" | "answered" | "closed";
 	answer: AskAnswer | null;
-	/** Where the answer came from: pi | web. */
+	/** Where the answer came from: pi | web | auto. */
 	via: string | null;
 	created_at: string;
 	answered_at: string | null;
@@ -198,7 +202,7 @@ export class AskError extends Error {}
  * Record the answer once. Returns false when the question was already settled (answered in the other
  * place, or closed). Throws AskError for an answer the question does not offer.
  */
-export function answerAsk(db: Db, id: number, input: { choice: number | null; feedback?: string }, via: "pi" | "web"): boolean {
+export function answerAsk(db: Db, id: number, input: { choice: number | null; feedback?: string; reason?: string }, via: "pi" | "web" | "auto"): boolean {
 	const ask = getAsk(db, id);
 	if (!ask) throw new AskError(`question #${id} does not exist`);
 	const { choices, feedback: fb } = ask.view;
@@ -210,7 +214,7 @@ export function answerAsk(db: Db, id: number, input: { choice: number | null; fe
 		if (text.length > FEEDBACK_MAX_CHARS) throw new AskError(`the text is ${text.length} characters; at most ${FEEDBACK_MAX_CHARS} are taken`);
 		const typed = fb?.choice === input.choice;
 		if (typed && fb!.required && !text && via === "web") throw new AskError("this answer needs its text");
-		answer = { choice: input.choice, label: choices[input.choice]!.label, ...(typed ? { feedback: text } : {}) };
+		answer = { choice: input.choice, label: choices[input.choice]!.label, ...(typed ? { feedback: text } : {}), ...(input.reason ? { reason: input.reason } : {}) };
 	}
 	const r = db
 		.prepare("UPDATE open_asks SET state = ?, answer = ?, via = ?, answered_at = ? WHERE id = ? AND state = 'pending'")
@@ -221,4 +225,10 @@ export function answerAsk(db: Db, id: number, input: { choice: number | null; fe
 /** The asking session gave up on the question (an error, the session ending) without an answer. */
 export function closeAsk(db: Db, id: number): void {
 	db.prepare("UPDATE open_asks SET state = 'closed', answered_at = ? WHERE id = ? AND state = 'pending'").run(nowIso(), id);
+}
+
+/** Auto mode: say on the question when it will be answered automatically (undefined: it will not be). */
+export function setAskAutoAt(db: Db, id: number, at: string | undefined): void {
+	if (at) db.prepare("UPDATE open_asks SET view = json_set(view, '$.auto_at', ?) WHERE id = ? AND state = 'pending'").run(at, id);
+	else db.prepare("UPDATE open_asks SET view = json_remove(view, '$.auto_at') WHERE id = ? AND state = 'pending'").run(id);
 }

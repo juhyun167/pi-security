@@ -31,7 +31,7 @@ export function asks(db: Db) {
 		// records written before questions were kept in the database
 		rows = [];
 	}
-	return { asks: rows.map((a) => ({ id: a.id, state: a.state, at: a.created_at, answered_at: a.answered_at, via: a.via, answer: a.answer ? { label: a.answer.label ?? null } : null, ...a.view })) };
+	return { asks: rows.map((a) => ({ id: a.id, state: a.state, at: a.created_at, answered_at: a.answered_at, via: a.via, answer: a.answer ? { label: a.answer.label ?? null, ...(a.via === "auto" && a.answer.reason ? { reason: a.answer.reason } : {}) } : null, ...a.view })) };
 }
 
 /** The page's answer to a question. db is a connection that can write. */
@@ -61,6 +61,7 @@ function runSummary(db: Db, r: RunRow) {
 		ended_at: r.ended_at,
 		paused_at: r.paused_at ?? null,
 		paused_ms: r.paused_ms ?? 0,
+		auto: !!r.auto_mode,
 		// Pauses that ended and the time before a continuation (docs/DESIGN.md §32): the timeline leaves them out.
 		gaps: uncountedSpans(db, r.id),
 		// The times the run was reopened with /security-review continue, with the user's instruction.

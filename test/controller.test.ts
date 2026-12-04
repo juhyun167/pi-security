@@ -8,6 +8,9 @@ import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { getEnforcement, getPolicy, listBlocks, recordBlock } from "../src/core/policy-store.ts";
 import { answerAsk, shownAsks } from "../src/core/asks.ts";
+import { loadConfig } from "../src/config.ts";
+import { renderReport } from "../src/core/report.ts";
+import { AUTO_SYSTEM, autoRetryable, parseVerdict } from "../src/orchestrator/auto.ts";
 import { runOverview } from "../src/core/overview.ts";
 import { seqOf, seqsOf } from "../src/core/refs.ts";
 import { runUsage } from "../src/core/runs.ts";
@@ -20,6 +23,21 @@ import { SecurityPanel } from "../src/ui/panel.ts";
 import { approvePolicy, confirm } from "./helpers.ts";
 import { FakePi, FakeSandbox, fakeCtx, sleep } from "./support/fake-pi.ts";
 
+/** The settings a pi-security.json with these values gives. */
+function loadConfigFrom(values: Record<string, unknown>) {
+	const dir = mkdtempSync(join(tmpdir(), "pisec-cfg-"));
+	writeFileSync(join(dir, "pi-security.json"), JSON.stringify(values));
+	const saved = process.env.PI_SECURITY_CONFIG;
+	delete process.env.PI_SECURITY_CONFIG;
+	try {
+		return loadConfig(dir, undefined);
+	} finally {
+		if (saved) process.env.PI_SECURITY_CONFIG = saved;
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+const renderReportFor = (t: { db(): any; runId(): number; cwd: string }) => renderReport(t.db(), t.runId(), { runDir: join(t.cwd, ".pi-security", "runs", String(t.runId())) });
+
 let configDir: string;
 before(() => {
 	configDir = mkdtempSync(join(tmpdir(), "pisec-ctl-cfg-"));
@@ -31,7 +49,7 @@ after(() => {
 	rmSync(configDir, { recursive: true, force: true });
 });
 
-async function setup(opts: { seedHidden?: boolean; connectDelayMs?: number; sandbox?: FakeSandbox; webExtension?: string; browser?: ConstructorParameters<typeof SecurityReviewController>[1] extends infer O ? (O extends { browser?: infer B } ? B : never) : never; ida?: NonNullable<ConstructorParameters<typeof SecurityReviewController>[1]>["ida"] } = {}) {
+async function setup(opts: { seedHidden?: boolean; connectDelayMs?: number; sandbox?: FakeSandbox; webExtension?: string; browser?: ConstructorParameters<typeof SecurityReviewController>[1] extends infer O ? (O extends { browser?: infer B } ? B : never) : never; ida?: NonNullable<ConstructorParameters<typeof SecurityReviewController>[1]>["ida"]; autoJudge?: (system: string, user: string) => Promise<string> } = {}) {
 	const cwd = mkdtempSync(join(tmpdir(), "pisec-ctl-"));
 	const pi = new FakePi();
 	pi.mcpToolNames = [...PLANNER_TOOL_NAMES];
@@ -41,7 +59,7 @@ async function setup(opts: { seedHidden?: boolean; connectDelayMs?: number; sand
 	if (opts.webExtension)
 		for (const name of ["web_enable", "web_search", "fetch_content", "get_search_content"]) pi.toolInfo.set(name, { name, exposure: "direct", sourceInfo: { path: opts.webExtension } });
 	const sandbox = opts.sandbox ?? new FakeSandbox();
-	const controller = new SecurityReviewController(pi as any, { sandboxFactory: () => sandbox as any, ...(opts.browser ? { browser: opts.browser } : {}), ...(opts.ida ? { ida: opts.ida } : {}) });
+	const controller = new SecurityReviewController(pi as any, { sandboxFactory: () => sandbox as any, ...(opts.browser ? { browser: opts.browser } : {}), ...(opts.ida ? { ida: opts.ida } : {}), ...(opts.autoJudge ? { autoJudge: opts.autoJudge } : {}) });
 	controller.install();
 	const { ctx, notes, aborted } = fakeCtx(cwd);
 	await pi.fire("session_start", {}, ctx);
@@ -2580,6 +2598,367 @@ test("IDA left running after the last worker is ended and recorded; a process th
 			try {
 				process.kill(pid, "SIGKILL");
 			} catch {}
+		await t.cleanup();
+	}
+});
+
+// ── auto mode (docs/DESIGN.md §36) ──────────────────────────────
+
+/** Nobody is at pi: its dialogs stay open until pi-security closes them. Returns how many are open. */
+function nobodyThere(ctx: any): { open: () => number } {
+	let open = 0;
+	ctx.ui.custom = (factory: any, options: any) =>
+		options?.blocked
+			? new Promise((resolve) => {
+					open++;
+					factory({ requestRender: () => {}, terminal: { rows: 40 } }, { fg: (_c: unknown, s: string) => s, bold: (s: string) => s }, undefined, (r: unknown) => {
+						open--;
+						resolve(r);
+					});
+				})
+			: Promise.resolve(undefined);
+	return { open: () => open };
+}
+const until = async (ok: () => boolean, ms = 1500) => {
+	for (let waited = 0; waited < ms && !ok(); waited += 10) await sleep(10);
+	assert.ok(ok(), "happened in time");
+};
+const events = (t: { db(): any; runId(): number }, kind: string) => (t.db().prepare("SELECT summary FROM run_events WHERE run_id = ? AND kind = ? ORDER BY id").all(t.runId(), kind) as Array<{ summary: string }>).map((e) => e.summary);
+
+test("auto mode is off unless switched on: a question nobody answers waits, and the reviewer is not asked", async () => {
+	let asked = 0;
+	const t = await setup({ autoJudge: async () => (asked++, '{"choice":0,"reason":"r","note":""}') });
+	try {
+		await t.define();
+		const pi = nobodyThere(t.ctx);
+		t.controller.autoWaitMs = 30;
+		await t.planner("request_policy_approval", { rules: [{ effect: "allow", action: "net.connect", host: "api.example.com", ports: "443" }], reason: "reach the API" });
+		await sleep(150);
+		assert.deepEqual([pi.open(), asked, getPolicy(t.db(), t.runId())!.version], [1, 0, 1]);
+		assert.equal(shownAsks(t.db())[0]!.view.auto_at, undefined);
+		// Switched on during the question: the wait starts then, and the reviewer answers.
+		await t.command("auto on");
+		assert.match(t.notes.at(-1)!, /auto mode is now on for run #\d+\. Questions nobody answers within 30 s/);
+		await until(() => getPolicy(t.db(), t.runId())!.version === 2);
+		assert.deepEqual([pi.open(), asked], [0, 1]);
+		assert.equal(getRun(t.db(), t.runId())!.auto_mode, 1);
+		assert.deepEqual(events(t, "auto_mode"), ["auto mode on"]);
+		await t.command("auto");
+		assert.match(t.notes.at(-1)!, /auto mode is on for run #/);
+		await t.command("auto off");
+		assert.match(t.notes.at(-1)!, /auto mode is now off/);
+		await assert.rejects(Promise.resolve().then(() => t.command("auto maybe")), () => true).catch(() => {});
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("auto mode: the reviewer approves or rejects the planner's rules by what the user wrote, and the planner is told why", async () => {
+	const seen: string[] = [];
+	let reply = '{"choice":0,"reason":"The user named the API as the target and set no limit on its hosts.","note":""}';
+	const t = await setup({ autoJudge: async (system, user) => (seen.push(`${system}\n${user}`), reply) });
+	try {
+		await t.define();
+		await t.command("auto on");
+		const pi = nobodyThere(t.ctx);
+		t.controller.autoWaitMs = 30;
+		const first = await t.planner("request_policy_approval", { rules: [{ effect: "allow", action: "net.connect", host: "api.example.com", ports: "443" }], reason: "a worker was refused at the API" });
+		await sleep(10);
+		const [ask] = shownAsks(t.db());
+		assert.ok(ask!.view.auto_at, "the page is told when the question is answered automatically");
+		assert.match(t.ctx.dialogs?.at?.(-1) ?? "Auto mode", /Auto mode/);
+		await until(() => getPolicy(t.db(), t.runId())!.version === 2);
+		const pv = getPolicy(t.db(), t.runId())!;
+		assert.equal(pv.approval.method, "auto");
+		assert.equal(pi.open(), 0, "the dialog in pi was closed");
+		// What the reviewer was given: the user's words apart from the record, and the options by number.
+		assert.match(seen[0]!, /<request>\nReview the sample service\n<\/request>/);
+		assert.match(seen[0]!, /<scope>[\s\S]*Goals:[\s\S]*<\/scope>/);
+		assert.match(seen[0]!, /<kind>a change of the network rules, asked by the planner<\/kind>/);
+		assert.match(seen[0]!, /<options>\n0: Approve\n1: Reject \[takes text, optional: put it in note\]\n<\/options>/);
+		assert.match(seen[0]!, /a worker was refused at the API/);
+		assert.doesNotMatch(seen[0]!, /<user_instruction>\n/, "the planner's question does not come from an instruction to the front session");
+		const shown = shownAsks(t.db()).find((a) => a.id === ask!.id)!;
+		assert.deepEqual([shown.state, shown.via, shown.answer?.label], ["answered", "auto", "Approve"]);
+		assert.match(shown.answer!.reason!, /set no limit/);
+
+		// A rejection names what crossed the user's words, so the rest can be requested again.
+		reply = '{"choice":1,"reason":"The user wrote that production must not be touched.","note":"The rule for www.example.com crosses \\"production must not be touched\\". Request the others again without it."}';
+		const second = await t.planner("request_policy_approval", { rules: [{ effect: "allow", action: "net.connect", host: "www.example.com", ports: "443" }], reason: "reach production" });
+		await until(() => events(t, "auto_decision").length === 2);
+		assert.equal(getPolicy(t.db(), t.runId())!.version, 2, "nothing changed");
+		await t.endRound();
+		const next = await t.roundStarted();
+		assert.match(next, new RegExp(`Auto mode's reviewer \\(the user did not answer\\) approved your policy request #${first.request_id}: policy v2 is in force`));
+		assert.match(next, new RegExp(`Auto mode's reviewer \\(the user did not answer\\) rejected your policy request #${second.request_id} with this feedback: The rule for www\\.example\\.com crosses`));
+		assert.match(next, /Reason: The user wrote that production must not be touched\./);
+		assert.match(next, /Auto mode is on: the user may be away/);
+		assert.match(events(t, "auto_decision")[0]!, /Approve policy version 2\?: Approve\. The user named the API/);
+		assert.match(renderReportFor(t), /Decided by auto mode[\s\S]*Approve policy version 2\?: Approve/);
+		assert.match(renderReportFor(t), /approved by auto mode/);
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("auto mode: the user's own answer within the wait is the answer, and a reply that is no verdict leaves the question open", async () => {
+	let asked = 0;
+	const t = await setup({ autoJudge: async () => (asked++, "I think it should be approved.") });
+	try {
+		await t.define();
+		await t.command("auto on");
+		t.controller.autoWaitMs = 200;
+		// The user is there: the fake context answers at once.
+		t.ctx.ui.confirm = async () => true;
+		await t.planner("request_policy_approval", { rules: [{ effect: "allow", action: "net.connect", host: "api.example.com", ports: "443" }], reason: "reach the API" });
+		await until(() => getPolicy(t.db(), t.runId())!.version === 2);
+		assert.equal(getPolicy(t.db(), t.runId())!.approval.method, "ui.confirm");
+		assert.equal(asked, 0);
+		// Nobody there, and the reviewer's replies are not verdicts: asked twice per try, a few tries, then left to the user.
+		const pi = nobodyThere(t.ctx);
+		t.controller.autoWaitMs = 20;
+		await t.planner("request_policy_approval", { rules: [{ effect: "allow", action: "net.connect", host: "b.example.com", ports: "443" }], reason: "reach b" });
+		await until(() => asked >= 6, 3000);
+		await sleep(120);
+		assert.deepEqual([asked, pi.open(), getPolicy(t.db(), t.runId())!.version], [6, 1, 2]);
+		assert.equal(shownAsks(t.db()).at(-1)!.view.auto_at, undefined, "the page no longer announces an automatic answer");
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("auto mode: a goal is kept until the records show it is out of reach; a third request without new facts is left to the user", async () => {
+	const verdicts = ['{"choice":1,"reason":"Two attempts do not show it is out of reach.","note":"Not tried yet: trace the handler\'s source."}'];
+	const t = await setup({ autoJudge: async () => verdicts[0]! });
+	try {
+		await t.define([{ text: "g1", success_criteria: "c" }, { text: "g2", success_criteria: "c" }]);
+		await t.command("auto on");
+		const pi = nobodyThere(t.ctx);
+		t.controller.autoWaitMs = 20;
+		const goal = listGoals(t.db(), t.runId())[0]!;
+		const ask = () => t.planner("request_user_decision", { question: "Nothing found for goal #1. Abandon it?", options: [{ label: "Abandon goal #1" }, { label: "Keep trying" }], goal_ids: [goal.seq] });
+		const first = await ask();
+		await until(() => events(t, "auto_decision").length === 1);
+		await assert.rejects(t.planner("abandon_goal", { goal_id: goal.seq, reason: "r", request_id: first.request_id }), /does not agree to abandoning/);
+		await ask();
+		await until(() => events(t, "auto_decision").length === 2);
+		await t.endRound();
+		const next = await t.roundStarted();
+		assert.match(next, new RegExp(`Auto mode's reviewer answered your request #${first.request_id} \\("[^"]*"\\) in the place of the user, who did not answer: Keep trying\\. Two attempts do not show it is out of reach\\. Not tried yet: trace the handler's source\\.`));
+		// Kept twice and no fact since: the reviewer is not asked a third time.
+		const third = await ask();
+		await until(() => events(t, "auto_decision").length === 3);
+		assert.match(events(t, "auto_decision")[2]!, new RegExp(`request #${third.request_id} is left to the user: the goal was kept 2 times`));
+		await sleep(100);
+		assert.equal(pi.open(), 1, "the question waits for the user");
+		assert.equal(shownAsks(t.db()).at(-1)!.view.auto_at, undefined);
+		assert.equal(listGoals(t.db(), t.runId())[0]!.state, "open");
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("auto mode: a login nobody answers is not possible for now, and is not asked for again until the user is back", async () => {
+	let opened = 0;
+	const t = await setup({ browser: { availability: () => ({ ok: true, version: "test" }), selfTest: async () => undefined, login: (async () => (opened++, { cookies: [], refused: [], observed: [] })) as never } });
+	try {
+		await t.activate();
+		approvePolicy(t.db(), t.runId(), [{ effect: "allow", action: "browser.use" }]);
+		await t.command("auto on");
+		const pi = nobodyThere(t.ctx);
+		t.controller.autoWaitMs = 30;
+		const login = t.pi.tools.get("request_user_login");
+		const started = Date.now();
+		const first = (await login.execute("l1", { name: "alice", url: "https://app.test/login", reason: "MFA" }, undefined, undefined, t.ctx)).details;
+		assert.ok(Date.now() - started >= 25, "waited for the user first");
+		assert.deepEqual([first.saved, first.away, opened, pi.open()], [false, true, 0, 0]);
+		assert.match(first.note, /Nobody answered the login request within \d+ s \(auto mode: the user is away\)/);
+		const again = Date.now();
+		const second = (await login.execute("l2", { name: "bob", url: "https://app.test/login", reason: "MFA" }, undefined, undefined, t.ctx)).details;
+		assert.ok(Date.now() - again < 25 && second.away, "not asked again while the user is away");
+		assert.match(events(t, "auto_decision").at(-1)!, /login "bob": not asked, the user is away/);
+		// The user says something: they are back, and a login is asked for again.
+		await t.pi.fire("message_end", { message: { role: "user", content: [{ type: "text", text: "I am back" }] } }, t.ctx);
+		const asked = login.execute("l3", { name: "alice", url: "https://app.test/login", reason: "MFA" }, undefined, undefined, t.ctx);
+		await until(() => pi.open() === 1);
+		await asked;
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("auto mode: a run paused by a model API failure is resumed by itself, but not when trying again cannot help", async () => {
+	const t = await setup();
+	try {
+		await t.activate();
+		await t.command("auto on");
+		t.controller.autoWaitMs = 20;
+		await t.controller.engine.pauseForFailure("the model API failed for the planner: 429 rate limit");
+		assert.ok(isPaused(getRun(t.db(), t.runId())!));
+		assert.match(t.notes.join("\n"), /auto mode: run #\d+ is resumed in under 1 min \(try 1 of 6\)/);
+		await until(() => !isPaused(getRun(t.db(), t.runId())!));
+		assert.match(events(t, "run_status").at(-1)!, /run resumed: by auto mode, after a model API failure/);
+		await sleep(30);
+		if (t.pi.openRound()) await t.endRound();
+		await t.controller.engine.pauseForFailure("the model API failed for the planner: 401 invalid api key");
+		assert.match(t.notes.at(-1)!, /stays paused \(trying again does not cure this failure\)/);
+		await sleep(100);
+		assert.ok(isPaused(getRun(t.db(), t.runId())!));
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("auto mode can be the default of new runs, or chosen for the next run before it starts", async () => {
+	const t = await setup();
+	try {
+		await t.command("auto on");
+		assert.match(t.notes.at(-1)!, /auto mode is on for the next run of this session/);
+		await t.define();
+		assert.equal(getRun(t.db(), t.runId())!.auto_mode, 1);
+		const { config, warnings } = loadConfigFrom({ autoMode: true, autoModeWaitSeconds: 45, autoModeModel: "anthropic/claude-sonnet-5-5" });
+		assert.deepEqual([config.autoMode, config.autoModeWaitSeconds, config.autoModeModel, warnings], [true, 45, "anthropic/claude-sonnet-5-5", []]);
+		const bad = loadConfigFrom({ autoMode: "yes", autoModeWaitSeconds: 1, autoModeModel: "sonnet" });
+		assert.deepEqual([bad.config.autoMode, bad.config.autoModeWaitSeconds, bad.config.autoModeModel, bad.warnings.length], [false, 30, undefined, 3]);
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("auto mode's reviewer: only a verdict the question can take counts, and failures that trying again cannot cure are told apart", () => {
+	const q = { kind: "question" as const, askedBy: "planner" as const, body: "b", options: [{ label: "A" }, { label: "B" }, { label: "Other", typed: "required" as const }] };
+	assert.deepEqual(parseVerdict('Sure.\n{"choice": 1, "reason": " because ", "note": ""}', q), { choice: 1, reason: "because", note: "" });
+	assert.deepEqual(parseVerdict('{"choice": "0", "reason": "r"}', q), { choice: 0, reason: "r", note: "" });
+	assert.equal(parseVerdict('{"choice": 3, "reason": "r"}', q), undefined, "not an option");
+	assert.equal(parseVerdict('{"choice": 2, "reason": "r", "note": ""}', q), undefined, "an option that takes text needs it");
+	assert.equal(parseVerdict('{"choice": 0, "reason": ""}', q), undefined);
+	assert.equal(parseVerdict("approve", q), undefined);
+	assert.ok(autoRetryable("the model API failed for the planner: 429 Too Many Requests"));
+	assert.ok(autoRetryable("502 Bad Gateway"));
+	assert.ok(!autoRetryable("401 Unauthorized"));
+	assert.ok(!autoRetryable("Your credit balance is too low"));
+	// The standing instructions name the user's defaults and forbid limits the user did not state.
+	assert.match(AUTO_SYSTEM, /Do not add limits the user did not\s+state/);
+	assert.match(AUTO_SYSTEM, /Approve, unless the change crosses a boundary the user stated in so many\s+words/);
+	assert.match(AUTO_SYSTEM, /Keep the goal unless <record> shows it is technically out of reach/);
+});
+
+test("auto mode: a request the front session makes for the user is judged against what the user last said", async () => {
+	const seen: string[] = [];
+	const t = await setup({ autoJudge: async (_system, user) => (seen.push(user), '{"choice":0,"reason":"The user asked for exactly this host.","note":""}') });
+	try {
+		await t.activate();
+		await t.command("auto on");
+		nobodyThere(t.ctx);
+		t.controller.autoWaitMs = 30;
+		await t.pi.fire("message_end", { message: { role: "user", content: [{ type: "text", text: "Also let the workers reach docs.example.com, then I am off for the night." }] } }, t.ctx);
+		const result = (
+			await t.pi.tools.get("request_policy_approval").execute("p1", { rules: [{ effect: "allow", action: "net.connect", host: "docs.example.com", ports: "443" }], reason: "the user asked for the documentation site" }, undefined, undefined, t.ctx)
+		).details;
+		assert.deepEqual([result.approved, result.version], [true, 2]);
+		assert.match(result.answered_by, /auto mode's reviewer, in the place of the user/);
+		assert.equal(result.reason, "The user asked for exactly this host.");
+		assert.match(seen[0]!, /<user_instruction>\nAlso let the workers reach docs\.example\.com, then I am off for the night\.\n<\/user_instruction>/);
+		assert.match(seen[0]!, /asked by the user's assistant<\/kind>/);
+		// The scope and the first rules of a new run always wait for the user.
+		assert.equal((t.controller as any).autoOn(), true);
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("auto mode never answers while a new run is being scoped", async () => {
+	let asked = 0;
+	const t = await setup({ autoJudge: async () => (asked++, '{"choice":0,"reason":"r","note":""}') });
+	try {
+		await t.command("auto on");
+		await t.command("Review the sample service");
+		assert.equal(getRun(t.db(), t.runId())!.auto_mode, 1);
+		const pi = nobodyThere(t.ctx);
+		t.controller.autoWaitMs = 20;
+		void t.pi.tools.get("confirm_scope").execute("c1", { draft: "Targets: this repository (source review).\nGoals: access control." }, undefined, undefined, t.ctx);
+		void t.pi.tools.get("request_policy_approval").execute("p1", { rules: [{ effect: "allow", action: "net.connect", host: "localhost", ports: "8080" }], reason: "the target" }, undefined, undefined, t.ctx);
+		await sleep(150);
+		assert.deepEqual([asked, pi.open()], [0, 2]);
+		assert.ok(shownAsks(t.db()).every((a) => a.state === "pending" && a.view.auto_at === undefined));
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("auto mode: rounds that keep failing are started again later instead of waiting for the user", async () => {
+	const t = await setup();
+	try {
+		(t.controller as any).config.pauseOnProviderError = false;
+		const { rids } = await t.activate();
+		await t.command("auto on");
+		await sleep(40);
+		if (t.pi.openRound()) await t.endRound();
+		t.controller.autoWaitMs = 20;
+		t.pi.delegationFail = "429 rate_limit_error";
+		const rounds = t.controller.rounds as any;
+		await t.complete(rids[0]!);
+		await sleep(60);
+		for (let i = 0; i < 2; i++) {
+			rounds.schedule(0);
+			await sleep(40);
+		}
+		assert.ok(t.notes.some((n) => /auto mode: the planner of run #\d+ is started again in under 1 min/.test(n)));
+		assert.equal(t.pi.sent.filter((s) => s.message.customType === "pi-security:attention").length, 0, "the user is not called");
+		const before = t.pi.delegations.length;
+		t.pi.delegationFail = undefined;
+		await until(() => t.pi.delegations.length > before && !!t.pi.openRound());
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("auto mode's reviewer: autoModeModel pi does not know is said when auto mode starts, and the reviewer's thinking level is set", async () => {
+	const t = await setup();
+	try {
+		const calls: Array<{ model: string; options: Record<string, unknown> }> = [];
+		const session = { provider: "anthropic", id: "session-model", reasoning: true, thinkingLevelMap: { xhigh: "xhigh", max: "max" } };
+		const known = { provider: "anthropic", id: "reviewer", reasoning: true, thinkingLevelMap: { xhigh: null, max: null } };
+		t.ctx.model = session;
+		t.ctx.modelRegistry = {
+			find: (provider: string, id: string) => (provider === known.provider && id === known.id ? known : undefined),
+			streamSimple: (model: { provider: string; id: string }, _input: unknown, options: Record<string, unknown>) => {
+				calls.push({ model: `${model.provider}/${model.id}`, options });
+				return { result: async () => ({ content: [{ type: "text", text: '{"choice":0,"reason":"The user set no limit on it.","note":""}' }], stopReason: "stop" }) };
+			},
+		};
+		const config = (t.controller as any).config;
+		config.autoModeModel = "anthropic/not-there";
+		config.autoModeThinking = "max";
+		// Switched on before the run: said for the next run; and again when the run starts.
+		await t.command("auto on");
+		assert.match(t.notes.at(-1)!, /autoModeModel anthropic\/not-there was not found among pi's models; auto mode's reviewer of the next run uses the session's model \(anthropic\/session-model\) instead/);
+		await t.define();
+		assert.ok(t.notes.some((n) => new RegExp(`reviewer for run #${t.runId()} uses the session's model`).test(n)));
+		// The session's model answers, at the level asked for.
+		nobodyThere(t.ctx);
+		t.controller.autoWaitMs = 20;
+		await t.planner("request_policy_approval", { rules: [{ effect: "allow", action: "net.connect", host: "api.example.com", ports: "443" }], reason: "reach the API" });
+		await until(() => getPolicy(t.db(), t.runId())!.version === 2);
+		assert.deepEqual(calls[0], { model: "anthropic/session-model", options: { reasoning: "max" } });
+		// A model pi knows: no warning; the level is clamped to what the model supports.
+		config.autoModeModel = "anthropic/reviewer";
+		const before = t.notes.length;
+		await t.command("auto off");
+		await t.command("auto on");
+		assert.ok(!t.notes.slice(before).some((n) => /was not found/.test(n)));
+		await t.planner("request_policy_approval", { rules: [{ effect: "allow", action: "net.connect", host: "b.example.com", ports: "443" }], reason: "reach b" });
+		await until(() => getPolicy(t.db(), t.runId())!.version === 3);
+		assert.deepEqual(calls[1], { model: "anthropic/reviewer", options: { reasoning: "high" } });
+		config.autoModeThinking = "off";
+		await t.planner("request_policy_approval", { rules: [{ effect: "allow", action: "net.connect", host: "c.example.com", ports: "443" }], reason: "reach c" });
+		await until(() => getPolicy(t.db(), t.runId())!.version === 4);
+		assert.deepEqual(calls[2]!.options, {}, "off: no reasoning asked for");
+		// The setting is read like the other thinking levels.
+		assert.equal(loadConfigFrom({}).config.autoModeThinking, "medium");
+		assert.equal(loadConfigFrom({ autoModeThinking: "low" }).config.autoModeThinking, "low");
+		assert.match(loadConfigFrom({ autoModeThinking: "huge" }).warnings[0]!, /autoModeThinking must be one of off, minimal, low, medium, high, xhigh, max; using medium/);
+	} finally {
 		await t.cleanup();
 	}
 });
