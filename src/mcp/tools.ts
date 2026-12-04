@@ -301,7 +301,7 @@ export const PLANNER_TOOLS: ToolDef[] = [
 	{
 		name: "define_run",
 		description:
-			"Record the user-confirmed scope, goals, and initial plan, and move the run from scoping to active. Requires a completed ask_user_question confirmation in this run (pi-security stores the confirmation itself) and a policy approved through request_policy_approval. Each goal needs text and success_criteria. May be called again only before any intent has been dispatched (it replaces the goals).",
+			"Record the user-confirmed scope, goals, and initial plan, and move the run from scoping to active. Requires the user's confirmation through confirm_scope in this run (pi-security stores it itself) and a policy approved through request_policy_approval. Each goal needs text and success_criteria. May be called again only before any intent has been dispatched (it replaces the goals).",
 		input: {
 			scope: scopeSchema.optional(),
 			goals: z.array(z.object({ text: z.string(), success_criteria: z.string() })).max(8),

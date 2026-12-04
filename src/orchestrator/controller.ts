@@ -51,6 +51,7 @@ import {
 	type NodeRow,
 	ReviewError,
 	type RunRow,
+	clearPendingConfirmation,
 	setPendingConfirmation,
 	setRunSession,
 	setRunResumed,
@@ -91,6 +92,7 @@ import {
 } from "../prompts.ts";
 import { footerRender, SPINNER_INTERVAL_MS, type Phase } from "../ui/footer.ts";
 import { type DialogResult, type DialogSpec, SecurityDialog, YES_NO } from "../ui/dialog.ts";
+import { answerAsk, type AskRule, askTitle, askView, closeAsk, createAsk, getAsk } from "../core/asks.ts";
 import { policyApprovalSections } from "../ui/policy-view.ts";
 import { SecurityPanel, type PanelTab, type WebEntry } from "../ui/panel.ts";
 import { CONTROL_NOTICE_TYPE, guardContext, isWorkerNotice, WORKER_AGENT, WORKER_BROWSER_AGENT, workerAgentName } from "./context-guard.ts";
@@ -117,7 +119,11 @@ const READ_TOOLS = ["run_overview", "list_runs", "get_run_overview", "search_his
  * Tools the front session declares while the run is scoping (or a reopened run waits for what the
  * user's instruction adds): reading the record and prior runs, the policy dialog, and define_run.
  */
-export const SCOPING_TOOLS = [...READ_TOOLS, `${MCP_TOOL_PREFIX}define_run`, "request_policy_approval"];
+export const SCOPING_TOOLS = [...READ_TOOLS, `${MCP_TOOL_PREFIX}define_run`, "confirm_scope", "request_policy_approval"];
+/** pi-security's own scope confirmation dialog; declared only while the run is scoping. */
+export const CONFIRM_TOOL = "confirm_scope";
+/** Question tools of other extensions: taken away while a run is live, so the user is asked through pi-security only. */
+export const FOREIGN_ASK_TOOLS = ["ask_user_question"];
 /**
  * Tools the front session declares while the planner's rounds run: reading the record, passing the
  * user's directions on, and correcting or stopping a worker. Planning tools belong to the rounds.
@@ -125,6 +131,30 @@ export const SCOPING_TOOLS = [...READ_TOOLS, `${MCP_TOOL_PREFIX}define_run`, "re
 export const ATTENDING_TOOLS = [...READ_TOOLS, `${MCP_TOOL_PREFIX}get_worker_report`, ...CONTROL_TOOLS];
 /** Answers to "Open the login window?" when the window's connections can be told apart. */
 const LOGIN_CHOICES = ["Yes, and let other hosts through for this login", "Yes, with the policy's rules only", "No"] as const;
+
+/** A policy rule as the web UI's question window draws it. */
+function askRule(r: PolicyRule, change?: "added" | "removed"): AskRule {
+	return {
+		effect: r.effect,
+		action: r.action,
+		host: r.host ?? null,
+		cidr: r.cidr ?? null,
+		ports: r.ports ?? null,
+		methods: r.methods ?? null,
+		paths: r.paths ?? null,
+		note: r.note ?? null,
+		...(r.disabled ? { off: true } : {}),
+		...(change ? { change } : {}),
+	};
+}
+
+/** The rules a new version adds and removes; empty when only advisories changed. */
+function ruleChanges(previous: Policy, next: Policy): AskRule[] {
+	const key = (r: PolicyRule) => ruleLine({ ...r, id: "", disabled: false });
+	const before = new Set(previous.rules.map(key));
+	const after = new Set(next.rules.map(key));
+	return [...next.rules.filter((r) => !before.has(key(r))).map((r) => askRule(r, "added")), ...previous.rules.filter((r) => !after.has(key(r))).map((r) => askRule(r, "removed"))];
+}
 
 /** Shown (in English) when the sandbox cannot be used; the user decides whether to continue without it. */
 export function sandboxWarning(reason: string): string {
@@ -152,6 +182,8 @@ export const SANDBOX_SETTING_OFF = 'turned off by the setting "sandbox": false i
 /** pi-subagents attention signals (needs_attention) for async runs. */
 const CONTROL_EVENT = "subagent:control-event";
 const PLANNER_TOOLS_TIMEOUT_MS = 10_000;
+/** How often an open question is checked for an answer from the web UI. */
+const ASK_POLL_MS = 250;
 const STATUS_KEY = "pi-security";
 /** Review records live in a hidden directory so they stay out of the target's tree and out of default searches. */
 export const DATA_DIR_NAME = ".pi-security";
@@ -170,8 +202,6 @@ const NOTICE_TYPE = "pi-security:notice";
 const ATTENTION_TYPE = "pi-security:attention";
 /** The front session's first message in a run reopened with /security-review continue (docs/DESIGN.md §32). */
 const CONTINUE_TYPE = "pi-security:continue";
-const ASK_TOOL = "ask_user_question";
-const ASK_BLOCKED_EVENT = "rpiv:ask-user:blocked";
 
 export class SecurityReviewController {
 	/** Worker pump, worker completion, pause, refusals, and the end of a run (src/orchestrator/engine.ts). */
@@ -469,6 +499,55 @@ export class SecurityReviewController {
 		});
 
 		pi.registerTool({
+			name: CONFIRM_TOOL,
+			label: "Confirm scope",
+			description:
+				"Show the drafted scope and goals to the user for confirmation. The user first answers questions (open ambiguities), then confirms or rejects the draft with those answers. Returns confirmed true with the answers (apply them in define_run), or confirmed false with the user's feedback (revise and call again).",
+			defaultActive: false,
+			parameters: {
+				type: "object",
+				properties: {
+					draft: {
+						type: "string",
+						minLength: 20,
+						description: "Targets, modes, in and out of scope, assumptions, and goals with success criteria, as plain text",
+					},
+					questions: {
+						type: "array",
+						maxItems: 3,
+						description: "Open ambiguities only the user can resolve",
+						items: {
+							type: "object",
+							properties: {
+								question: { type: "string", minLength: 5 },
+								options: {
+									type: "array",
+									minItems: 2,
+									maxItems: 4,
+									items: {
+										type: "object",
+										properties: { label: { type: "string", minLength: 1 }, description: { type: "string" } },
+										required: ["label"],
+										additionalProperties: false,
+									},
+								},
+							},
+							required: ["question", "options"],
+							additionalProperties: false,
+						},
+					},
+				},
+				required: ["draft"],
+				additionalProperties: false,
+			} as never,
+			execute: async (id, input: any, _signal, _onUpdate, ctx) => {
+				const params = restoreEscapes(input);
+				const result = await this.confirmScope(id, params, ctx as ExtensionContext);
+				return { content: [{ type: "text", text: JSON.stringify(result, null, 1) }], details: result };
+			},
+		});
+
+		pi.registerTool({
 			name: "add_hint",
 			label: "Add hint",
 			description: `Record a direction of the user for the planner of the live security review run (what to focus on, what to leave out, priorities, how to read the request). The planner reads every active hint at the start of each round and follows it; it cannot withdraw one. Write it in the user's words, complete enough to be understood without this conversation (at most ${HINT_MAX_CHARS} characters).`,
@@ -677,10 +756,6 @@ export class SecurityReviewController {
 				};
 			return undefined;
 		});
-		pi.on("tool_result", async (event) => {
-			if (event.toolName !== ASK_TOOL || event.isError || !this.plannerMode()) return;
-			this.recordConfirmation(event.toolCallId, event.input, event.content);
-		});
 		pi.on("tool_execution_start", async (event) => this.activity.toolStart(event.toolCallId, event.toolName, event.args));
 		pi.on("tool_execution_end", async (event) => {
 			this.activity.toolEnd(event.toolCallId, event.toolName, event.result, event.isError, event.durationMs);
@@ -756,15 +831,6 @@ export class SecurityReviewController {
 		this.registerWorkerAgent();
 		this.unsubs.push(this.pi.events.on(ASYNC_COMPLETE_EVENT, (payload) => void this.engine.onWorkerComplete(payload as AsyncCompletePayload)));
 		this.unsubs.push(this.pi.events.on(CONTROL_EVENT, (payload) => this.engine.onControlEvent(payload)));
-		this.unsubs.push(
-			this.pi.events.on(ASK_BLOCKED_EVENT, (payload) => {
-				const p = payload as { active?: boolean; toolCallId?: string };
-				const key = p.toolCallId ?? "?";
-				if (p.active) this.askOpen.add(key);
-				else this.askOpen.delete(key);
-				this.refresh(true);
-			}),
-		);
 
 		if (!existsSync(this.dbPath)) return;
 		try {
@@ -1104,6 +1170,8 @@ export class SecurityReviewController {
 		this.refresh(true);
 		let approved = false;
 		let feedback = "";
+		let via: "pi" | "web" = "pi";
+		const changes = previous ? ruleChanges(previous.policy, policy) : [];
 		try {
 			const answer = await this.ask(ctx, {
 				title: `pi-security: rules of engagement for run #${run.id} (version ${version})`,
@@ -1120,9 +1188,22 @@ export class SecurityReviewController {
 				choices: YES_NO,
 				cancel: 1,
 				feedback: { choice: 1, prompt: "What should change in the policy? (optional)" },
+				web: {
+					who: "Rules of engagement",
+					title: `Approve policy version ${version}?`,
+					lead: reason,
+					text: "",
+					// A new version shows what changes; the whole policy is one click away.
+					...(changes.length ? { rules: changes, allRules: policy.rules.map((r) => askRule(r)) } : { rules: policy.rules.map((r) => askRule(r)) }),
+					advisories: policy.advisories.filter((a) => !policy.advisories_off.includes(a)),
+					warnings: [proxyNote, browserNote, idaNote, ...tunnelNotes].filter((n): n is string => !!n).map((n) => n.replace(/^(Warning|Note): /, "")),
+					note: "An approved policy takes effect at once for this session and every worker of this run.",
+					labels: ["Approve", "Reject"],
+				},
 			});
 			approved = answer.choice === 0;
 			feedback = answer.feedback ?? "";
+			via = answer.via ?? "pi";
 		} finally {
 			this.askOpen.delete(key);
 		}
@@ -1138,7 +1219,7 @@ export class SecurityReviewController {
 		}
 		// The run ended while the dialog was open: there is nothing left to enforce the policy on.
 		if (!isLive(getRun(db, run.id))) return { approved: false, feedback: "the run has ended", in_force: "none", next: "Nothing changed." };
-		const saved = savePolicy(db, run.id, policy, reason, { method: "ui.confirm", at: nowIso(), digest: createHash("sha256").update(`${body}\n\n${question}`).digest("hex") });
+		const saved = savePolicy(db, run.id, policy, reason, { method: via === "web" ? "web" : "ui.confirm", at: nowIso(), digest: createHash("sha256").update(`${body}\n\n${question}`).digest("hex") });
 		// Which IDA and ida-mcp the workers use, for the record (docs/DESIGN.md §34.3).
 		if (idaNote) addEvent(db, run.id, "ida_allowed", "system", idaNote.replace(/^Note: /, ""));
 		this.refresh(true);
@@ -1252,6 +1333,27 @@ export class SecurityReviewController {
 				question: "Open the login window?",
 				choices: canObserve ? [...LOGIN_CHOICES] : YES_NO,
 				cancel: canObserve ? 2 : 1,
+				web: {
+					who: "Login",
+					title: `Open a login window for "${name}"?`,
+					lead: reason,
+					text: "",
+					facts: [["Login page", url], ...(checkUrl ? ([["Checked with", checkUrl]] as Array<[string, string]>) : []), ["Saved as", stateFile]],
+					note: `The window opens on the machine pi runs on, and only you control it. ${
+						disabled ? "This run has no sandbox: its connections are not restricted." : `Its connections follow policy v${pv!.version}.`
+					} Choose Done here when you have logged in.`,
+					...(canObserve
+						? {
+								labels: ["Open, and let other hosts through", "Open with the policy's rules only", "Do not open"],
+								descriptions: [
+									"Hosts no rule covers (an identity provider, CDNs) are let through for this window only and recorded. Afterwards you are asked once which of them workers may reach.",
+									"Such hosts are refused; the login may not complete.",
+									"",
+								],
+								quiet: [2],
+							}
+						: { labels: ["Open the window", "Do not open"] }),
+				},
 			});
 			const observe = canObserve && consent.choice === 0;
 			if (consent.choice !== 0 && !(canObserve && consent.choice === 1)) {
@@ -1285,6 +1387,17 @@ export class SecurityReviewController {
 											choices: ["Back to the window (log in, then choose Done again)", "Save anyway", "Cancel the login"],
 											vertical: true,
 											cancel: 2,
+											web: {
+												who: "Login",
+												title: `"${name}" does not look logged in`,
+												lead: "A state saved now would most likely be a session that is not logged in, and workers could not use it.",
+												text: "",
+												facts: [
+													["Check page", check.url],
+													["Ended at", check.final_url ? `${check.final_url}${check.title ? ` ("${check.title}")` : ""}` : "could not be read (was the window closed?)"],
+												],
+												labels: ["Back to the window", "Save anyway", "Cancel"],
+											},
 										})
 									).choice ?? 2
 								]!,
@@ -1297,7 +1410,16 @@ export class SecurityReviewController {
 						body: `${requested}\n\nLog in in the browser window that opened. Choose Done when the logged-in page is shown, or Cancel to close the window without saving. When the login failed (for example the site answered 429 Too Many Requests), choose "Report a problem" to close the window without saving and tell the planner what happened. The window closes on its own after ${this.config.browserLoginTimeoutMinutes} min.`,
 						choices: ["Done", "Cancel", "Report a problem"],
 						cancel: 1,
-						feedback: { choice: 2, prompt: "What happened? (passed to the planner)" },
+						feedback: { choice: 2, prompt: "What happened? (passed to the planner)", required: true },
+						web: {
+							who: "Login",
+							title: `Log in as "${name}" in the browser window`,
+							lead: "Choose Done when the logged-in page is shown. The cookies and storage are then saved for the workers.",
+							text: "",
+							facts: [["Account", reason], ["Login page", url]],
+							note: `When the login failed, report the problem: the window closes without saving and the planner is told. The window closes on its own after ${this.config.browserLoginTimeoutMinutes} min.`,
+							labels: ["Done", "Cancel", "Report a problem…"],
+						},
 					});
 					if (answer.choice === 0) return true;
 					return answer.choice === 2 && answer.feedback ? { message: answer.feedback } : false;
@@ -1522,7 +1644,7 @@ export class SecurityReviewController {
 		if (phase)
 			opts.sections[PLANNER_SECTION_KEY] = frontPrompt(this.plannerLanguage(phase), phase, this.browserState(), !!this.webTools?.tools.length, this.detectedLanguage(), this.idaState());
 		else if (opts.sections[PLANNER_SECTION_KEY] !== undefined) delete opts.sections[PLANNER_SECTION_KEY];
-		const ownTools = [...PLANNER_TOOL_NAMES, ...CONTROL_TOOLS];
+		const ownTools = [...PLANNER_TOOL_NAMES, ...CONTROL_TOOLS, CONFIRM_TOOL];
 		// request_user_login only while the policy allows the browser.
 		const db = this.db;
 		const run = this.run();
@@ -1535,9 +1657,10 @@ export class SecurityReviewController {
 			ownTools,
 			phaseTools: phase === "attending" ? attending : SCOPING_TOOLS,
 			ownPrefix: MCP_TOOL_PREFIX,
-			extraPlannerTools: [ASK_TOOL],
-			// IDA tools of other extensions or MCP servers are taken away while the run is live (docs/DESIGN.md §34.7).
-			plannerDenied: ["edit", "write", ...this.pi.getAllTools().map((t) => t.name).filter(isForeignIdaTool)],
+			extraPlannerTools: [],
+			// IDA tools of other extensions or MCP servers are taken away while the run is live (docs/DESIGN.md §34.7),
+			// and so are question tools of other extensions: the user is asked through pi-security's own dialogs.
+			plannerDenied: ["edit", "write", ...FOREIGN_ASK_TOOLS, ...this.pi.getAllTools().map((t) => t.name).filter(isForeignIdaTool)],
 			removed: this.removedTools,
 		});
 		opts.selectedTools = selected;
@@ -1602,6 +1725,7 @@ export class SecurityReviewController {
 					choices: YES_NO,
 					initial: 1,
 					cancel: 1,
+					web: { title: `Overwrite ${CONSOLIDATED_REPORT_FILE}?`, lead: `${target} exists and was not written by pi-security. The consolidated report would replace it.`, text: "", labels: ["Overwrite", "Keep the file"], danger: [0] },
 				});
 				if (answer.choice !== 0) return;
 			}
@@ -1667,14 +1791,12 @@ export class SecurityReviewController {
 		);
 	}
 
-	/** What a run needs before the planner starts: the user, pi-subagents, the worker agent, and ask_user_question. */
+	/** What a run needs before the planner starts: the user, pi-subagents, and the worker agent. */
 	private async checkPrerequisites(ctx: ExtensionCommandContext): Promise<void> {
 		if (!ctx.hasUI) throw new Error("/security-review needs an interactive session (scope confirmation requires the user)");
 		if (!(await this.engine.subagents.available())) throw new Error("pi-subagents is not available. Install it with: pi install npm:pi-subagents");
 		if (!this.agentRegistration) this.registerWorkerAgent();
 		if (!this.agentRegistration) throw new Error(`cannot register the security-worker agent: ${this.agentError}`);
-		if (!this.pi.getAllTools().some((t) => t.name === ASK_TOOL))
-			throw new Error("ask_user_question is not available. Install it with: pi install npm:@juicesharp/rpiv-ask-user-question");
 	}
 
 	/**
@@ -1772,6 +1894,14 @@ export class SecurityReviewController {
 				choices: YES_NO,
 				initial: 1,
 				cancel: 1,
+				web: {
+					title: "Continue without the sandbox?",
+					lead: `The sandbox is unavailable: ${failure}. Bash commands of this review (this session's and the workers') will not be restricted by the approved policy; its rules reach them only as instructions to the model.`,
+					text: "",
+					note: `To enable it: ${sandboxHelp(failure)}`,
+					labels: ["Continue without it", "Do not start"],
+					danger: [0],
+				},
 			});
 			if (answer.choice !== 0) throw new Error(`run not started: the sandbox is unavailable (${failure}). ${sandboxHelp(failure)}`);
 		}
@@ -1808,10 +1938,35 @@ export class SecurityReviewController {
 		const keep = "Stop and keep the run (partial report)";
 		const discard = "Stop and delete the run";
 		const options = [keep, discard, "Cancel (keep running)"];
-		const choice = options[(await this.ask(ctx, { title: `Stop security review run #${live.id}?`, body: "", choices: options, vertical: true, cancel: 2 })).choice ?? 2];
+		const choice =
+			options[
+				(
+					await this.ask(ctx, {
+						title: `Stop security review run #${live.id}?`,
+						body: "",
+						choices: options,
+						vertical: true,
+						cancel: 2,
+						web: {
+							title: `Stop run ${live.id}?`,
+							lead: "Its workers are stopped at once. A kept run gets a partial report and can be continued later; a deleted run is removed with its records.",
+							labels: ["Stop and keep", "Stop and delete", "Keep running"],
+							danger: [1],
+						},
+					})
+				).choice ?? 2
+			];
 		if (choice !== keep && choice !== discard) return;
 		if (choice === discard) {
-			const answer = await this.ask(ctx, { title: `Delete run #${live.id}?`, body: this.deletionMessage(live.id), question: "Delete this run?", choices: YES_NO, initial: 1, cancel: 1 });
+			const answer = await this.ask(ctx, {
+				title: `Delete run #${live.id}?`,
+				body: this.deletionMessage(live.id),
+				question: "Delete this run?",
+				choices: YES_NO,
+				initial: 1,
+				cancel: 1,
+				web: { title: `Delete run ${live.id}?`, lead: this.deletionMessage(live.id), text: "", labels: ["Delete", "Keep the run"], danger: [0] },
+			});
 			if (answer.choice !== 0) return;
 		}
 		if (this.runId !== live.id) {
@@ -1837,7 +1992,14 @@ export class SecurityReviewController {
 	private async cancelContinuing(ctx: ExtensionCommandContext, runId: number, previous: string): Promise<void> {
 		const back = `Cancel the continuation (run #${runId} stays ${previous})`;
 		const options = [back, "Keep going"];
-		const choice = options[(await this.ask(ctx, { title: `Stop security review run #${runId}?`, body: "", choices: options, vertical: true, cancel: 1 })).choice ?? 1];
+		const choice = options[(await this.ask(ctx, {
+					title: `Stop security review run #${runId}?`,
+					body: "",
+					choices: options,
+					vertical: true,
+					cancel: 1,
+					web: { title: `Cancel the continuation of run ${runId}?`, lead: `The run goes back to ${previous}, as it was before /security-review continue. Its report is unchanged.`, labels: ["Cancel the continuation", "Keep going"] },
+				})).choice ?? 1];
 		if (choice !== back) return;
 		this.runId = runId;
 		this.engine.finishing = true;
@@ -1857,10 +2019,66 @@ export class SecurityReviewController {
 		return withThinkingFrame(theme as never, () => this.pi.getThinkingLevel()) as never;
 	}
 
+	/**
+	 * Ask in pi and, through the open_asks table, in the web UI's window (src/core/asks.ts). The answer
+	 * that comes first is the answer; the dialog in pi closes when the page answered.
+	 */
 	private async ask(ctx: any, spec: DialogSpec): Promise<DialogResult> {
+		const db = this.db;
+		let id: number | undefined;
+		try {
+			if (db) id = createAsk(db, askView(spec, this.runId));
+		} catch {
+			// the question is still asked in pi
+		}
+		let dismiss: ((result: DialogResult) => void) | undefined;
+		const local = this.askInPi(ctx, spec, (d) => (dismiss = d)).then((result) => ({ result, via: "pi" as const }));
+		if (!db || id === undefined) return (await local).result;
+		const ask = id;
+		const fromWeb = (): DialogResult | undefined => {
+			const a = getAsk(db, ask);
+			if (a?.state !== "answered" || a.via !== "web" || !a.answer || a.answer.choice === null) return undefined;
+			return { choice: a.answer.choice, ...(a.answer.feedback !== undefined ? { feedback: a.answer.feedback } : {}), via: "web" };
+		};
+		let timer: ReturnType<typeof setInterval> | undefined;
+		const remote = new Promise<{ result: DialogResult; via: "web" }>((resolve) => {
+			timer = setInterval(() => {
+				try {
+					const result = fromWeb();
+					if (result) resolve({ result, via: "web" });
+				} catch {
+					// database busy or closed: the dialog in pi still answers
+				}
+			}, ASK_POLL_MS);
+			timer.unref?.();
+		});
+		try {
+			const first = await Promise.race([local, remote]);
+			if (first.via === "web") {
+				dismiss?.(first.result);
+				return first.result;
+			}
+			// Answered in pi; when the page answered in the same moment, its answer was recorded first and stands.
+			if (!answerAsk(db, ask, { choice: first.result.choice ?? null, ...(first.result.feedback !== undefined ? { feedback: first.result.feedback } : {}) }, "pi")) return fromWeb() ?? first.result;
+			return { ...first.result, via: "pi" };
+		} finally {
+			if (timer) clearInterval(timer);
+			try {
+				closeAsk(db, ask);
+			} catch {
+				// the database was closed with the session
+			}
+		}
+	}
+
+	/** The question in pi: pi-security's own dialog in the terminal UI, else pi's confirm, select, and input. */
+	private async askInPi(ctx: any, spec: DialogSpec, onDismiss: (dismiss: (result: DialogResult) => void) => void): Promise<DialogResult> {
 		if (ctx.mode === "tui" && typeof ctx.ui.custom === "function") {
 			const result = await ctx.ui.custom(
-				(tui: never, theme: never, _kb: unknown, done: (r: DialogResult) => void) => new SecurityDialog(tui, this.windowTheme(theme), spec, done),
+				(tui: never, theme: never, _kb: unknown, done: (r: DialogResult) => void) => {
+					onDismiss(done);
+					return new SecurityDialog(tui, this.windowTheme(theme), spec, done);
+				},
 				{
 					overlay: true,
 					overlayOptions: { anchor: "center", width: "80%", minWidth: 60, maxHeight: "90%", margin: 1 } as never,
@@ -2239,6 +2457,7 @@ export class SecurityReviewController {
 		this.askOpen.add(key);
 		this.refresh(true);
 		let notice: string;
+		let via: "pi" | "web" = "pi";
 		try {
 			if (request.kind === "policy") {
 				let result: Record<string, unknown>;
@@ -2294,14 +2513,16 @@ export class SecurityReviewController {
 					body: [String(request.payload.question ?? request.body), "", ...options.map((o, i) => `- ${o}${descriptions[i] ? `: ${descriptions[i]}` : ""}`)].join("\n"),
 					choices: [...options, other],
 					vertical: true,
-					feedback: { choice: options.length, prompt: "Your answer:" },
+					feedback: { choice: options.length, prompt: "Your answer:", required: true },
+					web: { who: "The planner", ...askTitle(String(request.payload.question ?? request.body), "The planner asks"), labels: [...options, "Something else…"], descriptions: [...descriptions, ""], quiet: [options.length], stack: true },
 				});
+				via = answer.via ?? "pi";
 				if (answer.choice === undefined || (answer.choice === options.length && !answer.feedback)) {
 					if (!cancelRequest(db, id, "the user closed the question without an answer")) return;
 					notice = `Your request #${id} ("${truncate(request.title, 120)}") was closed by the user without an answer. Do not ask the same again; go on with what the record supports.`;
 				} else {
 					const choice = answer.choice === options.length ? String(answer.feedback) : options[answer.choice]!;
-					if (!answerRequest(db, id, { choice, ...(answer.choice === options.length ? { typed: true } : {}) }, "dialog")) return;
+					if (!answerRequest(db, id, { choice, ...(answer.choice === options.length ? { typed: true } : {}) }, via === "web" ? "web" : "dialog")) return;
 					notice = `The user answered your request #${id} ("${truncate(request.title, 120)}"): ${truncate(choice, 300)}.`;
 				}
 			}
@@ -2315,20 +2536,109 @@ export class SecurityReviewController {
 
 	// ── confirmation and compaction ───────────────────────────────
 
-	private recordConfirmation(toolCallId: string, input: unknown, content: unknown): void {
+	/**
+	 * confirm_scope: the open questions one by one, then the draft with the answers for confirmation. Only an
+	 * explicit Yes is recorded as the confirmation define_run needs; a rejection withdraws an earlier one.
+	 */
+	async confirmScope(toolCallId: string, params: { draft?: unknown; questions?: unknown }, ctx: ExtensionContext): Promise<Record<string, unknown>> {
 		const db = this.db;
 		const run = this.run();
-		if (!db || !run) return;
-		const dispatched = listIntents(db, run.id).some((i) => i.state !== "open");
-		if (run.status !== "scoping" && dispatched) return;
-		const answers = Array.isArray(content)
-			? (content as Array<{ type: string; text?: string }>)
-					.filter((c) => c.type === "text")
-					.map((c) => c.text ?? "")
-					.join("\n")
-			: String(content ?? "");
-		if (!answers.trim()) return;
-		setPendingConfirmation(db, run.id, { tool_call_id: toolCallId, questions: (input as { questions?: unknown })?.questions ?? input, answers, at: new Date().toISOString() });
+		if (!db || !run || !isLive(run)) throw new ReviewError("there is no live security review run in this session");
+		if (!ctx?.hasUI) throw new ReviewError("scope confirmation needs an interactive session");
+		if (run.status !== "scoping" && listIntents(db, run.id).some((i) => i.state !== "open"))
+			throw new ReviewError("the scope can no longer be confirmed because intents have already been dispatched");
+		const draft = String(params?.draft ?? "").trim();
+		if (draft.length < 20) throw new ReviewError("draft is required: the scope and goals as the user should read them");
+		const questions = (Array.isArray(params?.questions) ? params.questions : []) as Array<{ question?: unknown; options?: unknown }>;
+		if (questions.length > 3) throw new ReviewError("ask at most 3 questions");
+		const asked = questions.map((q, i) => {
+			const question = String(q?.question ?? "").trim();
+			const options = (Array.isArray(q?.options) ? q.options : []) as Array<{ label?: unknown; description?: unknown }>;
+			if (!question || options.length < 2 || options.length > 4) throw new ReviewError(`question ${i + 1} needs its text and 2-4 options`);
+			return { question, options: options.map((o) => ({ label: String(o?.label ?? "").trim(), description: String(o?.description ?? "").trim() })) };
+		});
+		const key = `confirm-${toolCallId}`;
+		this.askOpen.add(key);
+		this.refresh(true);
+		const answers: Array<{ question: string; answer: string }> = [];
+		let confirmed = false;
+		let feedback = "";
+		try {
+			for (const [i, q] of asked.entries()) {
+				const other = "Other (type an answer)";
+				const labels = q.options.map((o) => o.label);
+				const answer = await this.ask(ctx, {
+					title: `pi-security: scope of run #${run.id} (question ${i + 1} of ${asked.length})`,
+					body: [q.question, "", ...q.options.map((o) => `- ${o.label}${o.description ? `: ${o.description}` : ""}`)].join("\n"),
+					choices: [...labels, other],
+					vertical: true,
+					feedback: { choice: labels.length, prompt: "Your answer:", required: true },
+					web: {
+						who: "Scope",
+						...askTitle(q.question, "A question about the scope"),
+						labels: [...labels, "Something else…"],
+						descriptions: [...q.options.map((o) => o.description), ""],
+						quiet: [labels.length],
+						stack: true,
+						step: [i + 1, asked.length + 1],
+					},
+				});
+				const text = answer.choice === undefined ? "" : answer.choice === labels.length ? (answer.feedback ?? "") : labels[answer.choice]!;
+				if (!text) {
+					feedback = `the user closed question ${i + 1} without an answer`;
+					break;
+				}
+				answers.push({ question: q.question, answer: text });
+			}
+			if (answers.length === asked.length) {
+				const answer = await this.ask(ctx, {
+					title: `pi-security: scope and goals of run #${run.id}`,
+					body: [draft, ...(answers.length ? ["", "Your answers:", ...answers.map((a) => `- ${a.question} → ${a.answer}`)] : [])].join("\n"),
+					question: answers.length ? "Confirm this scope and these goals, with your answers applied?" : "Confirm this scope and these goals?",
+					choices: YES_NO,
+					cancel: 1,
+					feedback: { choice: 1, prompt: "What should change? (optional)" },
+					web: {
+						who: "Scope",
+						title: "Confirm the scope and goals?",
+						text: draft,
+						facts: answers.map((a) => [a.question, a.answer] as [string, string]),
+						labels: ["Confirm", "Ask for changes"],
+						...(asked.length ? { step: [asked.length + 1, asked.length + 1] as [number, number] } : {}),
+					},
+				});
+				confirmed = answer.choice === 0;
+				if (!confirmed) feedback = answer.feedback || "(no feedback given)";
+			}
+		} finally {
+			this.askOpen.delete(key);
+		}
+		const now = getRun(db, run.id);
+		if (!isLive(now)) return { confirmed: false, feedback: "the run has ended", next: "Nothing was recorded." };
+		if (!confirmed) {
+			clearPendingConfirmation(db, run.id, `scope draft not confirmed: ${truncate(feedback, 200)}`);
+			this.refresh(true);
+			return {
+				confirmed: false,
+				feedback,
+				...(answers.length ? { answers } : {}),
+				next: "Nothing was recorded. Revise the draft with the user's feedback and call confirm_scope again, or ask the user what they want.",
+			};
+		}
+		setPendingConfirmation(db, run.id, {
+			tool_call_id: toolCallId,
+			questions: { draft, questions: asked },
+			answers: ["Confirmed.", ...answers.map((a) => `${a.question} → ${a.answer}`)].join("\n"),
+			at: nowIso(),
+		});
+		this.refresh(true);
+		return {
+			confirmed: true,
+			...(answers.length ? { answers } : {}),
+			next: getPolicy(db, run.id)
+				? "Call define_run with the confirmed scope and goals" + (answers.length ? ", with the answers applied." : ".")
+				: "Call request_policy_approval with the rules that follow from the confirmed scope, then define_run" + (answers.length ? " with the answers applied." : "."),
+		};
 	}
 
 	private async onBeforeCompact(event: any, ctx: ExtensionContext): Promise<any> {

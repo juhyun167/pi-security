@@ -15,7 +15,8 @@ const span = (a: string, b: string) => (time(a) === time(b) ? time(a) : `${time(
 const M = ({ children }: { children: ComponentChildren }) => <span class="mono">{children}</span>;
 
 /** A rule as a sentence; the values stay in the code face. */
-function RuleText({ r }: { r: ConstraintRule }) {
+/** A rule in words, with what it names in the code face. The question window draws drafted rules with it too. */
+export function RuleText({ r }: { r: Pick<ConstraintRule, "effect" | "action" | "host" | "cidr" | "ports" | "methods" | "paths"> }) {
 	if (r.action === "browser.use") return <>{r.effect === "allow" ? "Workers may use a headless browser" : "Workers may not use a headless browser"}</>;
 	if (r.action === "ida.use") return <>{r.effect === "allow" ? "Workers may analyze binaries with IDA Pro (its Python runs outside the sandbox)" : "Workers may not use IDA Pro"}</>;
 	const where = r.host === "*" ? "any host" : (r.host ?? r.cidr ?? "");

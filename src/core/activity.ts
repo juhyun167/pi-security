@@ -11,7 +11,7 @@ import type { Db } from "./db.ts";
  * Tools that wait for the person running pi: the run does not go on until they answer. The web UI
  * tells the user while one of them is open (docs/web-ui/DESIGN.md §7).
  */
-export const USER_WAIT_TOOLS = ["ask_user_question", "request_policy_approval", "request_user_login"] as const;
+export const USER_WAIT_TOOLS = ["confirm_scope", "ask_user_question", "request_policy_approval", "request_user_login"] as const;
 
 export type ActivityLevel = "full" | "commands" | "off";
 export const ACTIVITY_LEVELS: readonly ActivityLevel[] = ["full", "commands", "off"];
@@ -149,6 +149,9 @@ export function toolSummary(toolName: string, input: unknown): string {
 			s = [ids.length ? ids.map((i: unknown) => (/^\d+$/.test(str(i)) ? `#${str(i)}` : str(i))).join(", ") : "", str(a.message ?? a.reason)].filter(Boolean).join(": ");
 			break;
 		}
+		case "confirm_scope":
+			s = [str(a.draft).split("\n").find((l: string) => l.trim()) ?? "", ...(Array.isArray(a.questions) ? a.questions.map((q: any) => str(q?.question)) : [])].filter(Boolean).join(" / ");
+			break;
 		case "ask_user_question":
 			s = Array.isArray(a.questions) ? a.questions.map((q: any) => str(q?.question)).filter(Boolean).join(" / ") : "";
 			break;

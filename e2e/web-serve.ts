@@ -1,5 +1,5 @@
 // Serve the web UI of a directory outside pi, for looking at it (docs/web-ui/ARCHITECTURE.md §8).
-//   node --no-warnings --import ./test/support/register.mjs e2e/web-serve.ts <dir> [--fixture] [--ticking]
+//   node --no-warnings --import ./test/support/register.mjs e2e/web-serve.ts <dir> [--fixture] [--ticking] [--asks]
 // Prints one JSON line with the origin and the address of the page, then serves until stopped.
 // Every further line on stdin prints the address again; the line "finding" instead records a new finding, and
 // "pause" and "resume" pause and resume the live run (--paused starts it paused); "fail" pauses it as a
@@ -10,11 +10,13 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { WebServer } from "../src/web/server.ts";
-import { addArrival, addHostile, addWaiting, buildFixture, continueFixture, pauseFixture, resumeFixture, tickUsage } from "./web-fixture.ts";
+import { addArrival, addAsks, addHostile, addWaiting, buildFixture, continueFixture, pauseFixture, resumeFixture, tickUsage } from "./web-fixture.ts";
 
 const dir = resolve(process.argv[2] ?? mkdtempSync(join(tmpdir(), "pisec-web-")));
 if (process.argv.includes("--fixture")) buildFixture(dir);
 if (process.argv.includes("--waiting")) addWaiting(join(dir, ".pi-security", "security.db"));
+// --asks: one open question of each kind, to look at the question window and answer in it.
+if (process.argv.includes("--asks")) addAsks(join(dir, ".pi-security", "security.db"));
 if (process.argv.includes("--paused")) pauseFixture(join(dir, ".pi-security", "security.db"));
 // --continued: run #1 reopened with /security-review continue; --continuing: still waiting for the user's confirmation.
 if (process.argv.includes("--continued") || process.argv.includes("--continuing")) continueFixture(join(dir, ".pi-security", "security.db"), process.argv.includes("--continuing"));

@@ -1,6 +1,6 @@
 // End-to-end run of pi-security inside a real pi (RPC mode).
 //   node e2e/run.mjs [--planner provider/model] [--worker provider/model] [--timeout-min 20] [--runs 2] [--stop-after 15]
-// Requires: pi on PATH, rpiv-ask-user-question installed in pi, and pi-subagents either installed in pi
+// Requires: pi on PATH, and pi-subagents either installed in pi
 // or at spikes/vendor/pi-subagents (or PI_SUBAGENTS_DIR). Uses real model calls.
 import { spawn, spawnSync } from "node:child_process";
 import { cpSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -205,7 +205,7 @@ function handle(rec) {
 	}
 	if (rec.type === "tool_execution_start") {
 		// The auto-answers may let the planner ask in circles: QUESTION_LOOP questions with no other tool between end the run.
-		consecutiveAsks = rec.toolName === "ask_user_question" ? consecutiveAsks + 1 : 0;
+		consecutiveAsks = rec.toolName === "confirm_scope" ? consecutiveAsks + 1 : 0;
 		if (consecutiveAsks >= QUESTION_LOOP && !stats.questionLoop) {
 			stats.questionLoop = true;
 			note(`QUESTION LOOP: ${consecutiveAsks} questions in a row without other tool calls; ending the test`);

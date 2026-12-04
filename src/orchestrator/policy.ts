@@ -41,7 +41,7 @@ export interface ToolSelectionInput {
 	phaseTools?: readonly string[];
 	/** Prefix of pi-security MCP tools, removed outside planner mode even if not listed. */
 	ownPrefix: string;
-	/** Always-available tools the planner needs (ask_user_question). */
+	/** Tools outside ownTools the front session always gets in planner mode. */
 	extraPlannerTools: readonly string[];
 	/** Tools the planner must not have (edit, write). */
 	plannerDenied: readonly string[];

@@ -2,6 +2,7 @@
 // functions the control panel uses, and holds only the fields the page shows: rows are never sent
 // as they are stored.
 import { USER_WAIT_TOOLS } from "../core/activity.ts";
+import { answerAsk, AskError, shownAsks } from "../core/asks.ts";
 import type { Db } from "../core/db.ts";
 import { blockCursor, getEnforcement, getPolicy, listBlocks, listPolicies, type PolicyBlock } from "../core/policy-store.ts";
 import { allRuns, runModels, type RunUsage, runUsage, usageShares, ZERO_USAGE } from "../core/runs.ts";
@@ -19,6 +20,33 @@ export class ApiError extends Error {
 		this.status = status;
 		this.code = code;
 	}
+}
+
+/** Questions waiting for the user in a pi session that still runs, and those answered a moment ago (src/core/asks.ts). */
+export function asks(db: Db) {
+	let rows: ReturnType<typeof shownAsks>;
+	try {
+		rows = shownAsks(db);
+	} catch {
+		// records written before questions were kept in the database
+		rows = [];
+	}
+	return { asks: rows.map((a) => ({ id: a.id, state: a.state, at: a.created_at, answered_at: a.answered_at, via: a.via, answer: a.answer ? { label: a.answer.label ?? null } : null, ...a.view })) };
+}
+
+/** The page's answer to a question. db is a connection that can write. */
+export function answer(db: Db, id: number, body: unknown) {
+	const b = (body ?? {}) as { choice?: unknown; feedback?: unknown };
+	if (typeof b.choice !== "number") throw new ApiError(400, "bad_answer", "choice must be the number of one of the question's choices");
+	if (b.feedback !== undefined && typeof b.feedback !== "string") throw new ApiError(400, "bad_answer", "feedback must be text");
+	try {
+		if (!answerAsk(db, id, { choice: b.choice, ...(typeof b.feedback === "string" ? { feedback: b.feedback } : {}) }, "web"))
+			throw new ApiError(409, "already_answered", "this question was already answered");
+	} catch (error) {
+		if (error instanceof AskError) throw new ApiError(/does not exist/.test(error.message) ? 404 : 400, "bad_answer", error.message);
+		throw error;
+	}
+	return { ok: true };
 }
 
 const notFound = (what: string) => new ApiError(404, "not_found", `${what} does not exist in this directory's records`);
@@ -410,7 +438,7 @@ function componentMap(db: Db, runId: number, intents: Array<{ iid: number; state
 }
 
 /** What a request of the planner that waits for the user is shown as: the tool that asks for that kind of answer. */
-const REQUEST_TOOLS: Record<string, string> = { decision: "request_user_decision", policy: "request_policy_approval", login: "request_user_login", questions: "ask_user_question" };
+const REQUEST_TOOLS: Record<string, string> = { decision: "request_user_decision", policy: "request_policy_approval", login: "request_user_login" };
 
 /**
  * What waits for the user's answer right now: open calls of the front session or a worker, and requests

@@ -254,6 +254,7 @@ const TOOL_NAME: Record<string, string> = {
 	dispatch_intents: "dispatch",
 	upsert_components: "components",
 	set_finding_state: "triage",
+	confirm_scope: "confirm scope",
 	ask_user_question: "ask user",
 	steer_intent: "steer",
 	stop_intent: "stop",
@@ -394,18 +395,18 @@ function Avatar({ kind, live = false }: { kind: "planner" | "worker"; live?: boo
 	);
 }
 
-/** A call that waits for the user (a question, rules, a login): shown as the kind of answer it waits for, until answered. What it asks is read in pi. */
+/** A call that waits for the user (a question, rules, a login): shown as the kind of answer it waits for, until answered. What it asks is in the question window, and in pi. */
 function WaitBox({ i, now }: { i: ActivityItem; now: number }) {
-	const what: Record<string, string> = { ask_user_question: "Waiting for your answer", request_policy_approval: "Waiting for your approval", request_user_login: "Waiting for your login" };
+	const what: Record<string, string> = { confirm_scope: "Waiting for your confirmation", ask_user_question: "Waiting for your answer", request_policy_approval: "Waiting for your approval", request_user_login: "Waiting for your login" };
 	return (
 		<div class="waitbox">
 			<span class="waitbox__label">{what[i.tool ?? ""] ?? "Waiting for you"}</span>
-			<span class="waitbox__note">Answer in pi to continue. Waiting for {seconds(Math.max(0, now - Date.parse(i.at)))}.</span>
+			<span class="waitbox__note">Waiting for {seconds(Math.max(0, now - Date.parse(i.at)))}.</span>
 		</div>
 	);
 }
 
-const WAITS = new Set(["ask_user_question", "request_policy_approval", "request_user_login"]);
+const WAITS = new Set(["confirm_scope", "ask_user_question", "request_policy_approval", "request_user_login"]);
 
 function TurnView({ t, names, channel, now, onChannel }: { t: Extract<Turn, { kind: "turn" }>; names: Map<number, IntentBrief>; channel: Channel; now: number; onChannel: (c: Channel) => void }) {
 	const who = speaker(t, names, channel);

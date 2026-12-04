@@ -4,6 +4,7 @@
 import type { Component, Focusable, TUI } from "@earendil-works/pi-tui";
 import { Input, matchesKey, truncateToWidth, visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 
+import type { AskWeb } from "../core/asks.ts";
 import { type DetailLine, FRAME, renderSections, RULE, type ThemeLike, wrapWords } from "./style.ts";
 
 export interface DialogSpec {
@@ -25,13 +26,17 @@ export interface DialogSpec {
 	/** Choice that Esc gives. Without it Esc gives no choice at all. */
 	cancel?: number;
 	/** After this choice, ask for one line of text in the same dialog, with the body still readable. */
-	feedback?: { choice: number; prompt: string };
+	feedback?: { choice: number; prompt: string; /** The web UI does not send this choice without text. */ required?: boolean };
+	/** How the web UI shows this question in its own window, where that differs from the terminal (src/core/asks.ts). */
+	web?: AskWeb;
 }
 
 export interface DialogResult {
 	/** Index into choices; undefined when the dialog was dismissed without one. */
 	choice: number | undefined;
 	feedback?: string;
+	/** Where the answer was given: in pi, or in the web UI's window. */
+	via?: "pi" | "web";
 }
 
 export const YES_NO = ["Yes", "No"];

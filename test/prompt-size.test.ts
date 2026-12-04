@@ -58,7 +58,9 @@ function controlTools(): ToolText[] {
 const size = (tools: ToolText[]) => tools.reduce((n, t) => n + t.text.length, 0);
 
 // Ceilings in characters. They keep later edits from growing the requests unnoticed.
-const SCOPING_MAX = 15_700;
+// Raised from 15,700: the scope confirmation is pi-security's own tool (confirm_scope), counted here. The
+// ask_user_question tool of another extension it replaces was not counted, and its description was longer.
+const SCOPING_MAX = 16_700;
 const ATTENDING_MAX = 15_500;
 const ATTENDING_BROWSER_MAX = 16_700;
 // Raised from 25,500: with behavioral_test in the scope, only a proof of concept that was run confirms a finding.
@@ -165,7 +167,7 @@ const FRONT_GUIDANCE: Array<[string, RegExp, Array<"scoping" | "attending">]> = 
 	["no catch-all deny", /never add a catch-all deny/, ["scoping", "attending"]],
 	["record tools have a prefix, control tools do not", /have no\s+prefix/, ["scoping", "attending"]],
 	["prior runs", /get_run_overview/, ["scoping"]],
-	["one confirmation", /exactly once using ask_user_question/, ["scoping"]],
+	["confirmation dialog", /using confirm_scope before recording it/, ["scoping"]],
 	["goal example", /tenant-scoped endpoint/, ["scoping"]],
 	["limits go into the record", /Limits the\s+user set for the review[^.]*go into the plan\s+or the scope's assumptions/, ["scoping"]],
 	["answers come from the record", /Never\s+state a result the record does not show/, ["attending"]],

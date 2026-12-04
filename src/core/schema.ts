@@ -1,5 +1,5 @@
 // Review record schema. See docs/DESIGN.md §4.4.
-export const SCHEMA_VERSION = 12;
+export const SCHEMA_VERSION = 13;
 
 /** Relations between nodes. v4 added contradicts and confirms (a fact about another record, docs/DESIGN.md §27). */
 export const EDGE_RELS = ["serves", "derived_from", "yields", "proves", "duplicates", "contradicts", "confirms"] as const;
@@ -62,6 +62,21 @@ CREATE TABLE IF NOT EXISTS user_requests (
 CREATE INDEX IF NOT EXISTS idx_requests_run ON user_requests(run_id, state);
 `;
 
+/** v13: questions open in a session right now, for the web UI to show and answer (src/core/asks.ts). */
+export const ASKS_SQL = `
+CREATE TABLE IF NOT EXISTS open_asks (
+  id          INTEGER PRIMARY KEY,
+  run_id      INTEGER REFERENCES runs(id) ON DELETE CASCADE,
+  view        TEXT NOT NULL,              -- JSON: what the page shows (AskView)
+  state       TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','answered','closed')),
+  answer      TEXT,                       -- JSON: choice, label, feedback
+  via         TEXT,                       -- pi | web
+  pid         INTEGER NOT NULL,           -- the asking pi process; its questions end with it
+  created_at  TEXT NOT NULL,
+  answered_at TEXT
+);
+`;
+
 /** v11: the front session is an actor of its own; the CHECK of an older table does not accept it. */
 export const ACTIVITY_SQL = `
 -- ── activity (schema v5, docs/DESIGN.md §30) ─────────────────
@@ -98,7 +113,7 @@ CREATE TABLE IF NOT EXISTS runs (
   pi_session_id        TEXT,
   created_at           TEXT NOT NULL,
   scope_confirmed_at   TEXT,
-  pending_confirmation TEXT,            -- JSON written by the extension from ask_user_question
+  pending_confirmation TEXT,            -- JSON written by the extension when the user confirms in confirm_scope
   ended_at             TEXT,
   end_reason           TEXT,
   report_path          TEXT,
@@ -308,6 +323,7 @@ CREATE TABLE IF NOT EXISTS planner_rounds (
 ${NOTES_SQL}
 
 ${REQUESTS_SQL}
+${ASKS_SQL}
 -- ── search ────────────────────────────────────────────────────
 CREATE VIRTUAL TABLE IF NOT EXISTS node_fts USING fts5(
   title, body, content='nodes', content_rowid='id', tokenize='trigram'

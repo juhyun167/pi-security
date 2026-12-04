@@ -6,6 +6,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { ActivityRecorder } from "../src/core/activity.ts";
+import { type AskRule, askTitle, askView, createAsk } from "../src/core/asks.ts";
 import { openDb } from "../src/core/db.ts";
 import { seqOf } from "../src/core/refs.ts";
 import { getPolicy, recordBlock, savePolicy, setEnforcement } from "../src/core/policy-store.ts";
@@ -153,7 +154,7 @@ function build(dir: string, now: number): string {
 	const r2 = createRun(db, { request: "Review the shop API at http://127.0.0.1:8080 for access-control and injection issues", sessionId: "s1", language: { name: "English", fixed: false } });
 	const p2 = recorder(r2.id);
 	say(p2, 0.3, "I'll review the shop API on 127.0.0.1:8080 and its source in this directory. Before any request, here is the scope and the rules I propose.");
-	call(p2, 0.5, 52, "ask_user_question", { questions: [{ question: "Confirm the scope and rules?" }] }, "Approve");
+	call(p2, 0.5, 52, "confirm_scope", { draft: "Targets: the shop API at http://127.0.0.1:8080 and its source.\nGoals: access control and injection." }, '{"confirmed": true}');
 	at(1.5);
 	const r2Rules: Parameters<typeof validatePolicy>[0]["rules"] = [
 		{ effect: "allow", action: "net.connect", host: "127.0.0.1", ports: "8080", note: "The shop API under review" },
@@ -629,13 +630,13 @@ export function addHostile(path: string): number {
 	return id;
 }
 
-/** The planner asks the user something and waits: an open ask_user_question, for the waiting notice. */
+/** The front session asks the user something and waits: an open request_user_login, for the waiting notice. */
 export function addWaiting(path: string): void {
 	const db = openDb(path);
 	const live = db.prepare("SELECT id FROM runs WHERE status = 'active' ORDER BY id DESC LIMIT 1").get() as { id: number };
 	const rec = new ActivityRecorder({ db: () => db, runId: () => live.id, actor: "planner", level: "full" });
-	rec.message({ role: "assistant", content: "The avatar upload accepts SVG under another name. Testing whether the stored file runs script needs a second account's browser session; I need your decision first." });
-	rec.toolStart("wait-1", "ask_user_question", { questions: [{ question: "May a worker open the uploaded file in a browser logged in as the second test account?" }] });
+	rec.message({ role: "assistant", content: "The avatar upload accepts SVG under another name. Testing whether the stored file runs script needs a second account's browser session; I need you to log in as that account first." });
+	rec.toolStart("wait-1", "request_user_login", { name: "second", url: "http://127.0.0.1:8080/login", reason: "Log in as the second test account, so a worker can open the uploaded file in its browser" });
 	db.close();
 }
 
@@ -708,3 +709,145 @@ export function continueFixture(path: string, pending = false): number {
 	}
 }
 
+
+/**
+ * Questions open for the user, one of each kind, as the controller writes them while their dialogs are
+ * open in pi (src/core/asks.ts). They belong to this process, so the page offers them while it serves.
+ */
+export function addAsks(path: string): number[] {
+	const db = openDb(path);
+	const live = db.prepare("SELECT id FROM runs WHERE status = 'active' ORDER BY id DESC LIMIT 1").get() as { id: number };
+	const rule = (r: Partial<AskRule> & Pick<AskRule, "effect" | "action">): AskRule => ({ host: null, cidr: null, ports: null, methods: null, paths: null, note: null, ...r });
+	const idp = rule({ effect: "allow", action: "net.connect", host: "login.example-idp.com", ports: "443", note: 'observed during the login "alice"' });
+	const all = [
+		rule({ effect: "deny", action: "http.request", host: "127.0.0.1", ports: "8080", methods: ["DELETE"], note: '"do not delete data"' }),
+		rule({ effect: "allow", action: "net.connect", host: "127.0.0.1", ports: "8080", note: "The shop API under review" }),
+		rule({ effect: "allow", action: "browser.use" }),
+		idp,
+	];
+	const YES_NO = ["Yes", "No"];
+	const specs = [
+		{
+			title: "pi-security: rules of engagement",
+			body: "",
+			question: "Approve this policy?",
+			choices: YES_NO,
+			feedback: { choice: 1, prompt: "What should change in the policy? (optional)" },
+			web: {
+				who: "Rules of engagement",
+				title: "Approve policy version 3?",
+				lead: "Reach the identity provider the login redirects to, so workers can renew the saved session.",
+				text: "",
+				rules: [{ ...idp, change: "added" as const }, rule({ effect: "allow", action: "http.request", host: "127.0.0.1", ports: "8080", methods: ["GET"], paths: ["/internal/*"], change: "removed" })],
+				allRules: all,
+				advisories: ["At most 5 requests per second against the API."],
+				warnings: ["With HTTP inspection on, SSH is refused for hosts that also have HTTP rules: 127.0.0.1."],
+				note: "An approved policy takes effect at once for this session and every worker of this run.",
+				labels: ["Approve", "Reject"],
+			},
+		},
+		{
+			title: "pi-security: the planner asks",
+			body: "",
+			choices: ["Try it through the browser", "Abandon goal 2", "Other (type an answer)"],
+			feedback: { choice: 2, prompt: "Your answer:", required: true },
+			web: {
+				who: "The planner",
+				...askTitle("Abandon goal 2, or try the order search through the browser? Three intents traced every query parameter to a parameterized statement; the one path left is built in the page's JavaScript.", "The planner asks"),
+				labels: ["Try it through the browser", "Abandon goal 2", "Something else…"],
+				descriptions: ["One more intent; the browser is already allowed", "It is closed with the facts recorded so far", ""],
+				quiet: [2],
+				stack: true,
+			},
+		},
+		{
+			title: "pi-security: scope",
+			body: "",
+			question: "Confirm this scope and these goals?",
+			choices: YES_NO,
+			feedback: { choice: 1, prompt: "What should change? (optional)" },
+			web: {
+				who: "Scope",
+				title: "Confirm the scope and goals?",
+				text: [
+					"Targets",
+					"- Shop API at http://127.0.0.1:8080 (behavioral test and source review)",
+					"- Repository ~/work/shop-api (source review)",
+					"",
+					"Out of scope",
+					"- The admin console on port 9090",
+					"- Denial of service and load tests",
+					"",
+					"Goals",
+					"1. Every tenant-scoped endpoint enforces tenant ownership. Success: each endpoint in scope is reviewed, with a finding or a negative fact recorded.",
+					"2. No injection in the order search. Success: every query parameter is traced to its SQL statement.",
+					"3. Uploaded files cannot run script for another user. Success: every upload path is traced to where the file is served, with its content type.",
+					"4. Sessions end on logout and on a password change. Success: tokens issued before either are refused afterwards.",
+				].join("\n"),
+				facts: [["Which accounts may the workers use?", "The two seeded test users"]] as Array<[string, string]>,
+				labels: ["Confirm", "Ask for changes"],
+				step: [2, 2] as [number, number],
+			},
+		},
+		{
+			title: "pi-security: log in",
+			body: "",
+			question: "Open the login window?",
+			choices: ["Yes, and let other hosts through for this login", "Yes, with the policy's rules only", "No"],
+			web: {
+				who: "Login",
+				title: 'Open a login window for "alice"?',
+				lead: "The tenant A test user, to review what a signed-in customer can reach.",
+				text: "",
+				facts: [["Login page", "http://127.0.0.1:8080/login"], ["Checked with", "http://127.0.0.1:8080/account"], ["Saved as", ".pi-security/runs/2/logins/alice.json"]] as Array<[string, string]>,
+				note: "The window opens on the machine pi runs on, and only you control it. Its connections follow policy v2. Choose Done here when you have logged in.",
+				labels: ["Open, and let other hosts through", "Open with the policy's rules only", "Do not open"],
+				descriptions: ["Hosts no rule covers (an identity provider, CDNs) are let through for this window only and recorded. Afterwards you are asked once which of them workers may reach.", "Such hosts are refused; the login may not complete.", ""],
+				quiet: [2],
+			},
+		},
+		{
+			title: "pi-security: log in",
+			body: "",
+			choices: ["Done", "Cancel", "Report a problem"],
+			feedback: { choice: 2, prompt: "What happened? (passed to the planner)", required: true },
+			web: {
+				who: "Login",
+				title: 'Log in as "alice" in the browser window',
+				lead: "Choose Done when the logged-in page is shown. The cookies and storage are then saved for the workers.",
+				text: "",
+				facts: [["Account", "The tenant A test user"], ["Login page", "http://127.0.0.1:8080/login"]] as Array<[string, string]>,
+				labels: ["Done", "Cancel", "Report a problem…"],
+			},
+		},
+		{
+			title: "Stop security review run?",
+			body: "",
+			choices: ["Stop and keep the run (partial report)", "Stop and delete the run", "Cancel (keep running)"],
+			web: {
+				title: `Stop run ${live.id}?`,
+				lead: "Its workers are stopped at once. A kept run gets a partial report and can be continued later; a deleted run is removed with its records.",
+				labels: ["Stop and keep", "Stop and delete", "Keep running"],
+				danger: [1],
+			},
+		},
+		{
+			title: "pi-security: sandbox unavailable",
+			body: "",
+			question: "Continue this run without the sandbox?",
+			choices: YES_NO,
+			initial: 1,
+			web: {
+				title: "Continue without the sandbox?",
+				lead: "The sandbox is unavailable: bubblewrap cannot create the user namespaces the Linux sandbox needs. Bash commands of this review (this session's and the workers') will not be restricted by the approved policy; its rules reach them only as instructions to the model.",
+				text: "",
+				note: "To enable it: run scripts/setup-ubuntu-bwrap.sh from the pi-security package with sudo once, then start the review again.",
+				labels: ["Continue without it", "Do not start"],
+				danger: [0],
+			},
+		},
+	];
+	const ids = specs.map((spec) => createAsk(db, askView(spec, live.id)));
+	db.close();
+	return ids;
+}

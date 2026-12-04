@@ -47,7 +47,7 @@ test("define_run requires a recorded user confirmation", () => {
 	try {
 		const run = createRun(t.db, { request: "r" });
 		const input = { scope: { targets: [{ kind: "repository", locator: t.dir }], modes: ["source_review"] }, goals: [{ text: "g", success_criteria: "c" }] };
-		assert.throws(() => defineRun(t.db, run.id, input), /ask_user_question/);
+		assert.throws(() => defineRun(t.db, run.id, input), /confirm_scope/);
 		confirm(t.db, run.id);
 		const { goal_ids } = defineRun(t.db, run.id, input);
 		assert.equal(goal_ids.length, 1);

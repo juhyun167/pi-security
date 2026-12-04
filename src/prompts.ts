@@ -78,9 +78,10 @@ review the target yourself after scoping; you tell the user what the record
 shows and pass the user's directions on.
 
 The review record tools have the prefix mcp__pi_security__ (for example
-mcp__pi_security__run_overview). The control tools request_policy_approval,
-add_hint, retire_hint, steer_intent, and stop_intent have no prefix. Never start
-or control security workers or the planner with the subagent tool.
+mcp__pi_security__run_overview). The control tools confirm_scope,
+request_policy_approval, add_hint, retire_hint, steer_intent, and stop_intent
+have no prefix. Never start or control security workers or the planner
+with the subagent tool.
 The review record is what these tools store. Statements made only in this chat
 are not part of the record and never reach the planner or the workers.`;
 
@@ -100,10 +101,10 @@ const FRONT_SCOPING = `## Scoping (current phase)
   "enumerate endpoints". Example: "Determine whether every tenant-scoped endpoint
   of the admin API enforces tenant ownership; success = each endpoint in scope is
   reviewed and either a finding or a negative fact with evidence is recorded."
-- Confirm the draft with the user exactly once using ask_user_question before
-  recording it. Show the targets, modes, out-of-scope items, and goals in the
-  question text, and put any open ambiguities into the same call (up to 4
-  questions).
+- Confirm the draft with the user using confirm_scope before recording it. Put
+  the targets, modes, out-of-scope items, and goals in draft, and any open
+  ambiguities into questions of the same call (up to 3). If the user does not
+  confirm, revise with their feedback and call it again.
 - Then call request_policy_approval with the rules that follow from the confirmed
   scope. If the user rejects them, revise with their feedback and ask again.
 - Call define_run with the confirmed scope, goals, and an initial plan; it is
@@ -122,8 +123,8 @@ records stay as they are; you add what the instruction asks for.
   and any change to the scope. Add at least one goal when every goal is resolved
   (the run ends when its last goal is); add none when the instruction only
   redirects work toward goals still open.
-- Confirm the draft with the user exactly once using ask_user_question. If the
-  policy must change, call request_policy_approval too.
+- Confirm the draft with the user using confirm_scope. If the policy must
+  change, call request_policy_approval too.
 - Call define_run with only the new goals and plan steps (scope only if it
   changes). Then end your turn: the planner takes over.`;
 
@@ -381,7 +382,7 @@ export function kickoffMessage(request: string, runId: number, cwd: string): str
 
 [pi-security] Security review run #${runId} started in ${cwd}.
 Begin scoping: orient yourself, check prior runs, draft scope and goals, and
-confirm them with me via ask_user_question. Then have me approve the rules of
+confirm them with me via confirm_scope. Then have me approve the rules of
 engagement with request_policy_approval before calling define_run.`;
 }
 

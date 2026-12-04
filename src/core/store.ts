@@ -588,11 +588,19 @@ export function setReportPath(db: Db, runId: number, path: string): void {
 	db.prepare("UPDATE runs SET report_path = ? WHERE id = ?").run(path, runId);
 }
 
-/** Recorded by the extension from an ask_user_question result; define_run consumes it. */
+/** Recorded by the extension when the user confirms the draft in confirm_scope; define_run consumes it. */
 export function setPendingConfirmation(db: Db, runId: number, confirmation: Confirmation): void {
 	transaction(db, () => {
 		db.prepare("UPDATE runs SET pending_confirmation = ? WHERE id = ?").run(JSON.stringify(confirmation), runId);
-		addEvent(db, runId, "user_confirmation", "user", "user answered a scoping question");
+		addEvent(db, runId, "user_confirmation", "user", "user confirmed the scope and goals");
+	});
+}
+
+/** The user did not confirm a draft: an earlier confirmation no longer stands. */
+export function clearPendingConfirmation(db: Db, runId: number, summary: string): void {
+	transaction(db, () => {
+		db.prepare("UPDATE runs SET pending_confirmation = NULL WHERE id = ?").run(runId);
+		addEvent(db, runId, "scope_rejected", "user", summary);
 	});
 }
 
@@ -684,7 +692,7 @@ export function defineRun(
 		if (!isLive(run)) fail(`run #${runId} is not live`);
 		if (!run!.pending_confirmation)
 			fail(
-				"define_run requires the user's confirmation of the scope and goals. Present the draft with ask_user_question first; pi-security records the answer automatically.",
+				"define_run requires the user's confirmation of the scope and goals. Present the draft with confirm_scope first; pi-security records the confirmation itself.",
 			);
 		if (!db.prepare("SELECT 1 FROM run_policies WHERE run_id = ? LIMIT 1").get(runId))
 			fail(

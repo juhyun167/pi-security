@@ -11,7 +11,7 @@ pi-security는 [pi](https://github.com/earendil-works/pi) 코딩 에이전트에
 | 운영체제 | macOS 또는 Linux |
 | pi | 1.5 이상 |
 | Node.js | 22.19 이상 |
-| pi 확장 기능 | [pi-subagents](https://github.com/nicobailon/pi-subagents) 0.90 이상과 [@juicesharp/rpiv-ask-user-question](https://www.npmjs.com/package/@juicesharp/rpiv-ask-user-question)이 필요합니다. |
+| pi 확장 기능 | [pi-subagents](https://github.com/nicobailon/pi-subagents) 0.90 이상이 필요합니다. |
 | 샌드박스 도구 | Linux에서는 `bubblewrap`, `socat`, `ripgrep`이 필요합니다. |
 | 선택 기능 | worker가 웹 검색을 사용하려면 [pi-web-access](https://www.npmjs.com/package/pi-web-access)가 필요합니다. 바이너리를 분석하려면 IDA Pro 9.4 이상, [uv](https://github.com/astral-sh/uv), [ida-mcp](https://github.com/HexRaysSA/ida-mcp)가 필요합니다. |
 
@@ -19,7 +19,6 @@ pi-security는 [pi](https://github.com/earendil-works/pi) 코딩 에이전트에
 
 ```bash
 pi install npm:pi-subagents
-pi install npm:@juicesharp/rpiv-ask-user-question
 
 cd /path/to/pi-security
 npm install
@@ -72,7 +71,7 @@ npm run setup-browser -- --login         # Linux에서 시스템 라이브러리
 | `/security-review runs` | 이 디렉토리에서 진행한 run 목록을 엽니다. 여기에서 run을 삭제할 수 있습니다. |
 | `/security-review web [open \| stop]` | 점검 기록을 브라우저에서 볼 수 있는 웹 UI를 시작하거나, 열거나, 종료합니다. |
 
-웹 UI는 접속 키 없이 사용합니다. 웹 UI는 모든 네트워크 인터페이스(`0.0.0.0`)에서 수신하므로, 이 컴퓨터나 다른 호스트에서 `http://<IP>:<포트>/`로 열 수 있습니다. 포트는 디렉토리마다 고정되며(47100~47899), 주소는 pi의 알림과 제어판 하단에 표시됩니다. IP 주소로만 접속할 수 있고 호스트 이름으로는 접속할 수 없습니다. 포트에 접근할 수 있는 사람은 누구나 점검 기록을 읽을 수 있고, 기록에는 토큰이나 계정 정보가 포함될 수 있으며 통신도 암호화되지 않습니다. 따라서 신뢰할 수 있는 네트워크에서만 사용하고, 필요하지 않을 때는 `/security-review web stop`으로 종료해야 합니다.
+웹 UI는 접속 키 없이 사용합니다. 웹 UI는 모든 네트워크 인터페이스(`0.0.0.0`)에서 수신하므로, 이 컴퓨터나 다른 호스트에서 `http://<IP>:<포트>/`로 열 수 있습니다. 포트는 디렉토리마다 고정되며(47100~47899), 주소는 pi의 알림과 제어판 하단에 표시됩니다. IP 주소로만 접속할 수 있고 호스트 이름으로는 접속할 수 없습니다. run이 사용자에게 묻는 질문(범위, 점검 규칙, 결정, 로그인)은 pi뿐 아니라 웹 페이지의 창에도 표시되며, 어느 쪽에서든 먼저 한 답변이 반영됩니다. 포트에 접근할 수 있는 사람은 누구나 점검 기록을 읽을 수 있고 이 질문들에 답할 수 있습니다(규칙 승인 포함). 기록에는 토큰이나 계정 정보가 포함될 수 있으며 통신도 암호화되지 않습니다. 따라서 신뢰할 수 있는 네트워크에서만 사용하고, 필요하지 않을 때는 `/security-review web stop`으로 종료해야 합니다.
 
 `ctrl+]`를 누르면 제어판이 열립니다. 제어판에서는 계획, 작업, finding, 점검 규칙을 확인할 수 있고, 규칙을 하나씩 켜고 끌 수 있습니다.
 

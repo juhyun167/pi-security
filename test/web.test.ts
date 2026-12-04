@@ -6,6 +6,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
+import { askTitle, askView, createAsk, getAsk } from "../src/core/asks.ts";
 import { reportFinding } from "../src/core/store.ts";
 import { reachesThisMachine, WEB_UI_REFUSAL, webUiRefusal } from "../src/web/guard.ts";
 import { currentWebServer, keepFor, onSessionShutdown, startWeb, WEB_ASSETS } from "../src/web/host.ts";
@@ -100,6 +101,41 @@ test("another Host or Origin is refused (DNS rebinding, other pages)", { skip },
 	assert.equal((await call(server.port, "/api/meta", { headers: { origin: "http://127.0.0.1:8080" } })).status, 403);
 	assert.equal((await call(server.port, "/api/meta", { headers: { origin: `http://127.0.0.1:${server.port}` } })).status, 200);
 	assert.equal((await call(server.port, "/api/meta", { method: "POST" })).status, 405, "read-only");
+});
+
+test("a question open in pi is shown and answered once, from the page's own origin only", { skip }, async () => {
+	const origin = `http://127.0.0.1:${server.port}`;
+	const json = { "content-type": "application/json", origin };
+	const spec = { title: "pi-security: rules", body: "Rules ...", question: "Approve this policy?", choices: ["Yes", "No"], feedback: { choice: 1, prompt: "What should change?" }, web: { title: "Approve policy version 1?", text: "", labels: ["Approve", "Reject"] } };
+	const id = createAsk(t.db, askView(spec, runId));
+	const other = createAsk(t.db, askView({ title: "Which?", body: "", choices: ["A", "B", "Other"], feedback: { choice: 2, prompt: "Your answer:", required: true } }, runId));
+	// A question of a pi session that is gone is not offered.
+	createAsk(t.db, askView(spec, runId), 2 ** 30);
+
+	const shown = JSON.parse((await call(server.port, "/api/asks")).body).asks as Array<Record<string, any>>;
+	assert.deepEqual(shown.map((a) => a.id), [id, other]);
+	assert.deepEqual([shown[0]!.title, shown[0]!.state, shown[0]!.run_id, shown[0]!.primary, shown[0]!.stack], ["Approve policy version 1?", "pending", runId, 0, false]);
+	assert.deepEqual(shown[0]!.choices, [{ label: "Approve" }, { label: "Reject" }]);
+	assert.equal(shown[0]!.text, undefined, "the terminal's text is replaced where the page has its own parts");
+
+	const post = (n: number, body: unknown, headers: Record<string, string> = json) => call(server.port, `/api/asks/${n}/answer`, { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) });
+	assert.equal((await post(id, { choice: 0 }, { "content-type": "application/json" })).status, 403, "no Origin: not the page");
+	assert.equal((await post(id, { choice: 0 }, { ...json, origin: "http://evil.test" })).status, 403, "another page");
+	assert.equal((await post(id, { choice: 0 }, { origin, "content-type": "text/plain" })).status, 415, "a form of another site cannot send JSON");
+	assert.equal((await post(id, "{", json)).status, 400);
+	assert.equal((await post(id, { choice: 5 })).status, 400, "not one of the choices");
+	assert.equal((await post(id, { choice: "0" })).status, 400);
+	assert.equal((await post(999_999, { choice: 0 })).status, 404);
+	assert.equal((await post(other, { choice: 2, feedback: "  " })).status, 400, "an answer that is text needs it");
+	assert.equal(getAsk(t.db, id)!.state, "pending", "nothing refused was recorded");
+
+	assert.equal((await post(id, { choice: 1, feedback: " keep rule 3 " })).status, 200);
+	const a = getAsk(t.db, id)!;
+	assert.deepEqual([a.state, a.via, a.answer], ["answered", "web", { choice: 1, label: "Reject", feedback: "keep rule 3" }]);
+	assert.equal((await post(id, { choice: 0 })).status, 409, "answered once");
+	const after = JSON.parse((await call(server.port, "/api/asks")).body).asks as Array<Record<string, any>>;
+	assert.deepEqual(after.find((x) => x.id === id)!.answer, { label: "Reject" }, "what was typed is not sent back to pages");
+	assert.equal((await post(other, { choice: 2, feedback: "neither" })).status, 200);
 });
 
 test("every answer carries the security headers and none allows other origins", { skip }, async () => {
@@ -285,4 +321,13 @@ test("the web UI's record cannot be changed from the sandbox or with pi's file t
 	} finally {
 		t4.cleanup();
 	}
+});
+
+test("a long question of a model becomes a title and a paragraph, not one long title", () => {
+	assert.deepEqual(askTitle("Include the billing service?", "x"), { title: "Include the billing service?", text: "" });
+	const long = `Abandon goal 2, or try the search through the browser? ${"Three intents traced every parameter. ".repeat(4).trim()}`;
+	assert.deepEqual(askTitle(long, "x"), { title: "Abandon goal 2, or try the search through the browser?", lead: long.slice(55), text: "" });
+	const flat = "a".repeat(200);
+	assert.deepEqual(askTitle(flat, "The planner asks"), { title: "The planner asks", text: flat });
+	assert.deepEqual(askTitle("Which one?\n- a\n- b", "The planner asks"), { title: "The planner asks", text: "Which one?\n- a\n- b" });
 });

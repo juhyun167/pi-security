@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, before, test } from "node:test";
 import { getEnforcement, getPolicy, listBlocks, recordBlock } from "../src/core/policy-store.ts";
+import { answerAsk, shownAsks } from "../src/core/asks.ts";
 import { runOverview } from "../src/core/overview.ts";
 import { seqOf, seqsOf } from "../src/core/refs.ts";
 import { runUsage } from "../src/core/runs.ts";
@@ -126,11 +127,105 @@ test("startRun waits until planner tools are reachable, not merely listed as hid
 		assert.ok(Date.now() - startedAt >= 140, "waited for the server to connect");
 		assert.equal(t.pi.userMessages.length, 1, "kickoff sent after tools became reachable");
 		const { opts } = await t.startTurn();
-		for (const name of [...SCOPING_TOOLS, "ask_user_question"]) assert.ok(opts.selectedTools.includes(name), `${name} selected`);
+		for (const name of [...SCOPING_TOOLS, "confirm_scope"]) assert.ok(opts.selectedTools.includes(name), `${name} selected`);
+		assert.ok(!opts.selectedTools.includes("ask_user_question"), "other extensions' question tool is not declared");
 		for (const name of [`${MCP_TOOL_PREFIX}add_intents`, "dispatch_intents", "steer_intent", "resume_intent"])
 			assert.ok(!opts.selectedTools.includes(name), `${name} waits for the execution phase`);
 		assert.ok(!opts.selectedTools.includes("edit") && !opts.selectedTools.includes("write"), "planner cannot edit");
 		assert.ok(opts.sections.security_review_planner, "planner section set");
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("confirm_scope asks the open questions, then the draft; only a Yes is the confirmation define_run needs", async () => {
+	const t = await setup();
+	try {
+		await t.command("Review the sample service");
+		const tool = t.pi.tools.get("confirm_scope");
+		const input = { scope: { targets: [{ kind: "repository", locator: t.cwd }], modes: ["source_review"] }, goals: [{ text: "g", success_criteria: "c" }] };
+		const draft = "Targets: this repository (source review).\nGoals: access control of the admin API.";
+		const questions = [{ question: "Include the billing service?", options: [{ label: "Yes", description: "review it too" }, { label: "No" }] }];
+
+		// Rejected with feedback: nothing is recorded, and the feedback goes back to the model.
+		t.ctx.ui.select = async (_title: string, options: string[]) => options[1];
+		t.ctx.ui.confirm = async () => false;
+		t.ctx.ui.input = async () => "leave the mobile app out";
+		let result = (await tool.execute("c1", { draft, questions }, undefined, undefined, t.ctx)).details;
+		assert.equal(result.confirmed, false);
+		assert.equal(result.feedback, "leave the mobile app out");
+		assert.deepEqual(result.answers, [{ question: "Include the billing service?", answer: "No" }]);
+		assert.throws(() => defineRun(t.db(), t.runId(), input), /confirm_scope/);
+		assert.match(t.ctx.dialogs.at(-1), /Your answers:/);
+
+		// A typed answer, then Yes: the confirmation is stored with the draft and the answers.
+		t.ctx.ui.select = async (_title: string, options: string[]) => options.at(-1);
+		t.ctx.ui.input = async () => "only its invoice endpoints";
+		t.ctx.ui.confirm = async () => true;
+		result = (await tool.execute("c2", { draft, questions }, undefined, undefined, t.ctx)).details;
+		assert.equal(result.confirmed, true);
+		assert.deepEqual(result.answers, [{ question: "Include the billing service?", answer: "only its invoice endpoints" }]);
+		assert.match(result.next, /request_policy_approval/);
+		const stored = JSON.parse(getRun(t.db(), t.runId())!.pending_confirmation!);
+		assert.equal(stored.tool_call_id, "c2");
+		assert.equal(stored.questions.draft, draft);
+		assert.match(stored.answers, /only its invoice endpoints/);
+
+		// A later draft the user does not confirm withdraws the earlier confirmation.
+		t.ctx.ui.confirm = async () => false;
+		t.ctx.ui.input = async () => "";
+		result = (await tool.execute("c3", { draft }, undefined, undefined, t.ctx)).details;
+		assert.equal(result.confirmed, false);
+		assert.equal(getRun(t.db(), t.runId())!.pending_confirmation, null);
+
+		await assert.rejects(tool.execute("c4", { draft, questions: [{ question: "Which?", options: [{ label: "only one" }] }] }, undefined, undefined, t.ctx), /2-4 options/);
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("a question is open in pi and for the web UI at once; the page's answer closes the dialog in pi", async () => {
+	const t = await setup();
+	try {
+		await t.command("Review the sample service");
+		// The dialog in pi stays open until something closes it, as with a user who is looking at the web UI.
+		let open = 0;
+		t.ctx.ui.custom = (factory: any, options: any) =>
+			options?.blocked
+				? new Promise((resolve) => {
+						open++;
+						factory({ requestRender: () => {}, terminal: { rows: 40 } }, { fg: (_c: unknown, s: string) => s, bold: (s: string) => s }, undefined, (r: unknown) => {
+							open--;
+							resolve(r);
+						});
+					})
+				: Promise.resolve(undefined);
+		const draft = "Targets: this repository (source review).\nGoals: access control of the admin API.";
+		const waiting = t.pi.tools.get("confirm_scope").execute("c1", { draft }, undefined, undefined, t.ctx);
+		await sleep(20);
+		const [ask] = shownAsks(t.db());
+		assert.ok(ask && open === 1, "asked in both places");
+		assert.deepEqual([ask.view.who, ask.view.title, ask.view.text, ask.view.run_id], ["Scope", "Confirm the scope and goals?", draft, t.runId()]);
+		assert.deepEqual(ask.view.choices.map((c) => c.label), ["Confirm", "Ask for changes"]);
+		assert.equal(ask.view.feedback?.required, false);
+
+		assert.ok(answerAsk(t.db(), ask.id, { choice: 1, feedback: "leave the mobile app out" }, "web"));
+		const result = (await waiting).details;
+		assert.deepEqual([result.confirmed, result.feedback], [false, "leave the mobile app out"]);
+		assert.equal(open, 0, "the dialog in pi was closed");
+		assert.equal(shownAsks(t.db()).filter((a) => a.state === "pending").length, 0);
+
+		// Answered in pi: the page is told where, and can no longer answer.
+		t.ctx.ui.custom = (factory: any, options: any) =>
+			new Promise((resolve) => {
+				const dialog = factory({ requestRender: () => {}, terminal: { rows: 40 } }, { fg: (_c: unknown, s: string) => s, bold: (s: string) => s }, undefined, resolve);
+				if (options?.blocked) setTimeout(() => dialog.handleInput("\r"), 20);
+			});
+		const again = (await t.pi.tools.get("confirm_scope").execute("c2", { draft }, undefined, undefined, t.ctx)).details;
+		assert.equal(again.confirmed, true);
+		const last = shownAsks(t.db()).at(-1)!;
+		assert.deepEqual([last.state, last.via, last.answer?.label], ["answered", "pi", "Confirm"]);
+		assert.equal(answerAsk(t.db(), last.id, { choice: 1 }, "web"), false);
 	} finally {
 		await t.cleanup();
 	}

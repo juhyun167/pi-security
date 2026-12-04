@@ -14,6 +14,7 @@ import { ApiError } from "./api.ts";
 import { type AccessLinks, accessLinks, candidatePorts, machineAddresses, removeWebRecord, writeWebRecord } from "./instance.ts";
 
 export const MAX_STREAMS = 8;
+const MAX_ANSWER_BYTES = 16_384;
 const HEARTBEAT_MS = 15_000;
 
 export const SECURITY_HEADERS: Record<string, string> = {
@@ -70,6 +71,8 @@ export class WebServer {
 	private sockets = new Set<Socket>();
 	private streams = new Set<ServerResponse>();
 	private db: Db | undefined;
+	/** Opened with the first answer the page sends; everything else reads through db. */
+	private writeDb: Db | undefined;
 	private version = 0;
 	private lastData = -1;
 	private poller: ReturnType<typeof setInterval> | undefined;
@@ -168,6 +171,12 @@ export class WebServer {
 			// already closed
 		}
 		this.db = undefined;
+		try {
+			this.writeDb?.close();
+		} catch {
+			// already closed
+		}
+		this.writeDb = undefined;
 	}
 
 	/** The read-only connection, opened once the database exists (ARCHITECTURE.md §3.3). */
@@ -249,12 +258,15 @@ export class WebServer {
 		if (origin !== undefined && origin !== url.origin) return this.fail(res, 403, "wrong_origin", "requests from other pages are refused");
 		const path = url.pathname;
 		if (path === "/api/ping" && req.method === "GET") return this.send(res, 200, { instance: this.instance });
-		if (req.method !== "GET") return this.fail(res, 405, "method", "the web UI is read-only");
+		let m: RegExpExecArray | null;
+		// The one thing the page writes: its answer to a question that waits for the user.
+		if (req.method === "POST" && (m = /^\/api\/asks\/(\d+)\/answer$/.exec(path))) return await this.answer(req, res, Number(m[1]), origin);
+		if (req.method !== "GET") return this.fail(res, 405, "method", "the web UI only reads, except for answers to questions");
 		if (path === "/api/events") return this.openStream(req, res);
 		const db = this.database();
 		if (path === "/api/meta") return this.reply(req, res, () => api.meta(db, this.cwd, this.opts.version));
 		if (!db) return this.fail(res, 404, "no_records", "there are no review records in this directory yet");
-		let m: RegExpExecArray | null;
+		if (path === "/api/asks") return this.reply(req, res, () => api.asks(db));
 		if (path === "/api/runs") return this.reply(req, res, () => api.runs(db));
 		if ((m = /^\/api\/runs\/(\d+)\/status$/.exec(path))) return this.reply(req, res, () => api.runStatus(db, Number(m![1])));
 		if ((m = /^\/api\/runs\/(\d+)\/findings$/.exec(path))) return this.reply(req, res, () => api.findings(db, Number(m![1])));
@@ -265,6 +277,34 @@ export class WebServer {
 		if ((m = /^\/api\/runs\/(\d+)\/refusals\/(\d+)$/.exec(path))) return this.reply(req, res, () => api.refusal(db, Number(m![1]), Number(m![2])));
 		if ((m = /^\/api\/runs\/(\d+)\/findings\/(\d+)$/.exec(path))) return this.reply(req, res, () => api.finding(db, Number(m![1]), Number(m![2])));
 		return this.fail(res, 404, "not_found", "no such API");
+	}
+
+	/**
+	 * POST /api/asks/<id>/answer: only from this page (the Origin must be the server's own, which other
+	 * sites cannot forge), as JSON, and small. Whoever can open the page can answer; see LINK_NOTE.
+	 */
+	private async answer(req: IncomingMessage, res: ServerResponse, id: number, origin: string | undefined): Promise<void> {
+		if (origin === undefined) return this.fail(res, 403, "wrong_origin", "answers are taken from the web UI's own page only");
+		if (!/^application\/json\b/i.test(req.headers["content-type"] ?? "")) return this.fail(res, 415, "not_json", "the answer must be JSON");
+		let text = "";
+		for await (const chunk of req) {
+			text += chunk;
+			if (text.length > MAX_ANSWER_BYTES) return this.fail(res, 413, "too_large", "the answer is too large");
+		}
+		let body: unknown;
+		try {
+			body = JSON.parse(text);
+		} catch {
+			return this.fail(res, 400, "bad_answer", "the answer is not valid JSON");
+		}
+		try {
+			if (!existsSync(this.opts.dbPath)) throw new ApiError(404, "not_found", "there are no review records in this directory yet");
+			this.writeDb ??= openDb(this.opts.dbPath);
+			this.send(res, 200, api.answer(this.writeDb, id, body));
+		} catch (error) {
+			if (error instanceof ApiError) return this.fail(res, error.status, error.code, error.message);
+			this.fail(res, 503, "database", `the answer could not be written: ${(error as Error).message}`);
+		}
 	}
 
 	/** JSON with an ETag of its content; an unchanged resource ends with 304. */

@@ -1,12 +1,13 @@
 // The frame of every view (docs/web-ui/DESIGN.md §5.1): navigation, top bar, connection state.
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { connection, endReason, lastLive, reconnect, slow, useStore } from "./client.ts";
+import { AskWindow, useAskWindow } from "./ask.tsx";
+import { connection, endReason, lastLive, reconnect, slow, useResource, useStore } from "./client.ts";
 import { Callout, Icon, Logo, StatusTag, useTick } from "./components.tsx";
 import { Dropdown } from "./dropdown.tsx";
-import { clock, duration, RUN_STATUS, runTime } from "./format.ts";
+import { clock, plural, RUN_STATUS, runTime } from "./format.ts";
 import { href, NAV, navigate, onLink, type Route, VIEWS } from "./router.ts";
-import type { Meta, RunStatus, RunSummary } from "./types.ts";
+import type { Ask, Meta, RunStatus, RunSummary } from "./types.ts";
 
 function counts(status: RunStatus | undefined): Partial<Record<string, number>> {
 	if (!status) return {};
@@ -118,92 +119,6 @@ function ConnectionNotice() {
 	return null;
 }
 
-type Waiting = RunStatus["waiting"][number];
-
-const WAIT_WORDS: Record<string, string> = {
-	ask_user_question: "is asking you a question",
-	request_user_decision: "is asking you a question",
-	request_policy_approval: "asks you to approve rules",
-	request_user_login: "needs you to log in",
-};
-
-/** Who waits and for what kind of answer. What is asked (the question, the rules, the login) is read in pi, where it is answered. */
-function waitText(w: Waiting): string {
-	const who = w.actor === "worker" && w.intent_id ? `Worker #${w.intent_id}` : "The planner";
-	return `${who} ${WAIT_WORDS[w.tool] ?? "is waiting for you"}.`;
-}
-
-const canNotify = () => typeof Notification === "function";
-
-/** What is asked, in one line: the request's title, or the call's arguments. */
-const waitSubject = (w: Waiting) => (w.summary.length > 160 ? `${w.summary.slice(0, 159)}…` : w.summary);
-
-type Permission = NotificationPermission;
-
-/** The browser's permission for desktop notifications, and the question that asks for it. */
-function useNotifyPermission(): [Permission, () => void] {
-	const [permission, setPermission] = useState<Permission>(canNotify() ? Notification.permission : "denied");
-	return [permission, () => void Notification.requestPermission().then(setPermission)];
-}
-
-/**
- * Offered in the navigation until the user decided: a request of the run is easy to miss while the
- * page is in another tab, and the browser only allows notifications the user asked for.
- */
-function NotifyOffer({ permission, ask }: { permission: Permission; ask: () => void }) {
-	if (permission !== "default") return null;
-	return (
-		<div class="nav__notify">
-			<span>Get notified when the run waits for you in pi.</span>
-			<button type="button" class="btn btn--secondary btn--small" onClick={ask}>
-				Turn on notifications
-			</button>
-		</div>
-	);
-}
-
-/**
- * The run waits for the user (a question, rules to approve, a login): a notice in the strip, the tab's
- * title, and a desktop notification when the user turned them on (DESIGN.md §7). Calls already open
- * when the page loads only get the notice; new ones also get the notification.
- */
-function useWaitingAlerts(waiting: Waiting[], permission: Permission): void {
-	const seen = useRef<Set<number> | undefined>(undefined);
-	useEffect(() => {
-		const ids = new Set(waiting.map((w) => w.id));
-		if (seen.current && canNotify() && permission === "granted")
-			for (const w of waiting)
-				if (!seen.current.has(w.id)) {
-					const n = new Notification("pi-security is waiting for you", { body: `${waitText(w)} ${waitSubject(w)}\nAnswer in pi to continue the run.`, tag: `pisec-wait-${w.id}` });
-					n.onclick = () => {
-						window.focus();
-						n.close();
-					};
-				}
-		seen.current = ids;
-		document.title = waiting.length ? `(${waiting.length}) Waiting for you · Pi Security` : "Pi Security";
-	}, [waiting.map((w) => w.id).join(",")]);
-}
-
-function WaitingNotice({ waiting, now, permission, askPermission }: { waiting: Waiting[]; now: number; permission: Permission; askPermission: () => void }) {
-	if (!waiting.length) return null;
-	const w = waiting[0]!;
-	const ask =
-		permission === "default" ? (
-			<button type="button" class="btn btn--secondary btn--small" onClick={askPermission}>
-				Notify me next time
-			</button>
-		) : undefined;
-	return (
-		<Callout tone="warning" action={ask}>
-			<strong class="callout__lead">{waitText(w)}</strong>
-			{w.summary && <span class="callout__said">{waitSubject(w)}</span>}
-			The run continues after you answer in pi
-			{waiting.length > 1 ? `; ${waiting.length - 1} more ${waiting.length === 2 ? "call is" : "calls are"} waiting` : ""}. Waiting for {duration(w.at, null, now)}.
-		</Callout>
-	);
-}
-
 /**
  * The run was paused because the model API failed (docs/DESIGN.md §35): who it failed for, what the
  * provider said, and how to go on. A pause by the user needs no notice; the run's state says it.
@@ -228,13 +143,8 @@ function FailureNotice({ status }: { status: RunStatus | undefined }) {
  * Notices in a strip under the top bar, across the whole width, that stays while the page scrolls. Its
  * height is published as --banner-h so panes fixed to the window's right side start below it.
  */
-function Notices({ status, now, permission, askPermission }: { status: RunStatus | undefined; now: number; permission: Permission; askPermission: () => void }) {
-	const conn = useStore(connection);
+function Notices({ status }: { status: RunStatus | undefined }) {
 	const strip = useRef<HTMLDivElement>(null);
-	// After pi quit, an open call is no longer waiting for anyone.
-	const waiting = conn === "ended" || conn === "disconnected" ? [] : (status?.waiting ?? []);
-	useWaitingAlerts(waiting, permission);
-	const wait = <WaitingNotice waiting={waiting} now={now} permission={permission} askPermission={askPermission} />;
 	const lost = <ConnectionNotice />;
 	useLayoutEffect(() => {
 		const root = document.documentElement.style;
@@ -249,7 +159,6 @@ function Notices({ status, now, permission, askPermission }: { status: RunStatus
 	return (
 		<div class="banner" ref={strip} aria-live="polite">
 			<FailureNotice status={status} />
-			{wait}
 			{lost}
 		</div>
 	);
@@ -261,11 +170,19 @@ export function Shell(props: { route: Route; meta: Meta | undefined; runs: RunSu
 	const busy = useStore(slow);
 	const conn = useStore(connection);
 	const run = status?.run;
+	// Questions that wait for the user, of any run and of none (the sandbox question comes before a run exists).
+	const online = conn !== "ended" && conn !== "disconnected";
+	const asked = useResource<{ asks: Ask[] }>(meta ? "/api/asks" : null);
+	const win = useAskWindow(online ? (asked.data?.asks ?? []) : []);
 	const ticking = !!run && !run.ended_at && !run.paused_at && conn === "live";
-	const now = useTick(ticking);
+	const now = useTick(ticking || !!win.open);
 	const perRun = VIEWS.find((v) => v.slug === route.view)!.perRun;
 	const n = counts(status);
-	const [permission, askPermission] = useNotifyPermission();
+	// Questions are not announced: the window opens. With the window closed, the top bar and the tab's title say that some wait.
+	const waits = win.pending.length;
+	useEffect(() => {
+		document.title = waits ? `(${waits}) Waiting for you · Pi Security` : "Pi Security";
+	}, [waits]);
 	useEffect(() => setMenu(false), [route.view]);
 	return (
 		<div class="shell">
@@ -289,7 +206,6 @@ export function Shell(props: { route: Route; meta: Meta | undefined; runs: RunSu
 					))}
 				</ul>
 				<div class="nav__bottom">
-					{ticking && <NotifyOffer permission={permission} ask={askPermission} />}
 					<Models status={status} />
 					<Enforcement status={status} />
 				</div>
@@ -324,16 +240,22 @@ export function Shell(props: { route: Route; meta: Meta | undefined; runs: RunSu
 							{run && <span class="topbar__elapsed small num">{runTime(run, now)}</span>}
 						</div>
 					)}
-					<span class={runs.length ? undefined : "topbar__push"}>
+					{waits > 0 && !win.open && (
+						<button type="button" class={`btn btn--secondary btn--small${runs.length ? "" : " topbar__push"}`} onClick={() => win.show(win.pending[0]!.id)}>
+							{plural(waits, "question")} waiting
+						</button>
+					)}
+					<span class={runs.length || (waits > 0 && !win.open) ? undefined : "topbar__push"}>
 						<ConnectionIndicator />
 					</span>
 					{busy && <span class="progress" aria-hidden="true" />}
 				</header>
-				<Notices status={status} now={now} permission={permission} askPermission={askPermission} />
+				<Notices status={status} />
 				<main class="view" id="view">
 					{props.children}
 				</main>
 			</div>
+			{win.open && <AskWindow key={win.open.id} ask={win.open} waiting={win.pending.length} now={now} onClose={win.close} onNext={win.next} onSent={win.sent} />}
 		</div>
 	);
 }

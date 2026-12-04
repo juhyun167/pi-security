@@ -23,7 +23,6 @@ PACKAGES=(
 	"npm:pi-web-access"
 	"npm:pi-subagents"
 	"npm:@gotgenes/pi-anthropic-auth"
-	"npm:@juicesharp/rpiv-ask-user-question"
 	"git:github.com/juhyun167/pi-claude-usage"
 	"git:github.com/juhyun167/pi-claude-web-search"
 )
