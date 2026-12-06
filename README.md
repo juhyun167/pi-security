@@ -107,6 +107,8 @@ pi-security creates a `.gitignore` in `.pi-security/` so the directory is not co
 
 Settings are read from `~/.pi/agent/pi-security.json` (all projects), then `<project>/.pi/pi-security.json` (projects that pi trusts), then the file named by the `PI_SECURITY_CONFIG` environment variable. A later file overrides an earlier one. Every setting is optional.
 
+Settings are read again when pi starts and when a run is resumed or continued, so you can pause a run, change the file, and resume it. A resumed run uses the new settings: workers started from then on use the new worker settings, and a paused worker that was launched with other settings is replaced by a new worker, which reads what was already recorded. `autoMode`, `sandbox`, and `outputLanguage` apply to the run itself only when the file changed them since the run last read them, so `/security-review auto on|off` for a run stays as you set it. If the file turns the sandbox on and it cannot start, the run stays paused. `panelShortcut` and `webPort` take effect after `/reload`.
+
 | Setting | Default | Description |
 |---|---|---|
 | `workerModel` | pi-subagents default | Model for workers. |
@@ -128,7 +130,7 @@ Settings are read from `~/.pi/agent/pi-security.json` (all projects), then `<pro
 { "sandbox": false }
 ```
 
-With `"sandbox": false`, new runs start without the sandbox, and pi-security shows a warning when each run starts. Shell commands of your session and the workers, and the workers' browser, are then not restricted by the approved rules: the rules reach the agents only as instructions. Runs that started with the sandbox keep it when they are resumed. Use this setting only when the sandbox cannot run on your machine and you accept that the rules are not enforced.
+With `"sandbox": false`, new runs start without the sandbox, and pi-security shows a warning when each run starts. Shell commands of your session and the workers, and the workers' browser, are then not restricted by the approved rules: the rules reach the agents only as instructions. A paused run follows a change of this setting when it is resumed. Use this setting only when the sandbox cannot run on your machine and you accept that the rules are not enforced.
 
 ## 8. Troubleshooting
 

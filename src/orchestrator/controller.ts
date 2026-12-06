@@ -41,6 +41,7 @@ import {
 	getNodeRow,
 	getRun,
 	getRunLanguage,
+	getRunSettings,
 	getScope,
 	intentCounts,
 	holdIntent,
@@ -55,7 +56,10 @@ import {
 	clearPendingConfirmation,
 	setPendingConfirmation,
 	setRunAuto,
+	setRunLanguage,
 	setRunSession,
+	setRunSettings,
+	type RunSettings,
 	setRunResumed,
 	strandedIntents,
 	truncate,
@@ -490,7 +494,7 @@ export class SecurityReviewController {
 	}
 
 	/** The worker agent and binding for an intent: the browser and IDA when the policy allows them and they are installed. */
-	private workerLaunch(run: RunRow, intent: NodeRow, artifactDir: string): { agent: string; extensionBindings: Record<string, unknown> } {
+	private workerLaunch(run: RunRow, intent: NodeRow, artifactDir: string): { agent: string; extensionBindings: Record<string, unknown>; fingerprint: string } {
 		const db = this.db!;
 		const binding: WorkerBinding = {
 			runId: run.id,
@@ -514,7 +518,24 @@ export class SecurityReviewController {
 		const ida = !!idaState?.ok && this.idaAgentRegistrations.has(workerAgentName({ browser, ida: true }));
 		if (ida && idaState?.ok)
 			binding.ida = { server: idaState.server, uv: idaState.uv, ...(idaState.uvx ? { uvx: idaState.uvx } : {}), root: this.idaRoot, executeTimeoutSeconds: this.config.idaExecuteTimeoutSeconds };
-		return { agent: workerAgentName({ browser, ida }), extensionBindings: { [BINDING_NAMESPACE]: binding } };
+		const agent = workerAgentName({ browser, ida });
+		// What a worker of this run is launched with, whatever its intent: a paused worker launched otherwise
+		// is not revived on resume, so that settings changed meanwhile apply to it.
+		const { intentId: _intent, artifactDir: _dir, ...shared } = binding;
+		const fingerprint = createHash("sha256")
+			.update(
+				JSON.stringify({
+					agent,
+					model: this.config.workerModel ?? null,
+					thinking: this.config.workerThinking ?? null,
+					extensions: this.config.workerExtensions,
+					timeoutMinutes: this.config.workerTimeoutMinutes,
+					binding: shared,
+				}),
+			)
+			.digest("hex")
+			.slice(0, 16);
+		return { agent, extensionBindings: { [BINDING_NAMESPACE]: binding }, fingerprint };
 	}
 
 	// ── installation ──────────────────────────────────────────────
@@ -847,10 +868,7 @@ export class SecurityReviewController {
 		this.ctx = ctx;
 		this.cwd = ctx.cwd;
 		this.sessionId = ctx.sessionManager.getSessionId();
-		const projectDir = ctx.isProjectTrusted() ? join(ctx.cwd, CONFIG_DIR_NAME) : undefined;
-		const loaded = loadConfig(getAgentDir(), projectDir);
-		this.config = loaded.config;
-		for (const w of loaded.warnings) ctx.ui.notify(w, "warning");
+		this.reloadConfig(ctx);
 		if (existsSync(join(ctx.cwd, LEGACY_DATA_DIR_NAME, "security.db")) && !existsSync(this.dbPath))
 			ctx.ui.notify(
 				`pi-security: review records now live in ${DATA_DIR_NAME}/. Earlier records in ${LEGACY_DATA_DIR_NAME}/ are not used; move them with: mv ${LEGACY_DATA_DIR_NAME} ${DATA_DIR_NAME}`,
@@ -890,6 +908,97 @@ export class SecurityReviewController {
 		} else {
 			ctx.ui.notify(`pi-security: run #${live.id} is ${live.status} in another session. Use /security-review resume to continue it here.`, "info");
 		}
+	}
+
+	/** Read pi-security.json again (session start, resume). Returns the settings used until now. */
+	private reloadConfig(ctx: Pick<ExtensionContext, "cwd" | "isProjectTrusted" | "ui"> | undefined = this.ctx): PiSecurityConfig {
+		const previous = this.config;
+		const projectDir = ctx?.isProjectTrusted() ? join(ctx.cwd, CONFIG_DIR_NAME) : undefined;
+		const loaded = loadConfig(getAgentDir(), projectDir);
+		this.config = loaded.config;
+		for (const w of loaded.warnings) ctx?.ui.notify(w, "warning");
+		return previous;
+	}
+
+	/** The settings a run takes from pi-security.json and keeps as its own (see RunSettings). */
+	private runSettings(): RunSettings {
+		return { autoMode: this.config.autoMode, sandbox: this.config.sandbox, outputLanguage: this.config.outputLanguage };
+	}
+
+	/**
+	 * Resume or continue a run with pi-security.json read again (docs/DESIGN.md §31), so that what the user
+	 * changed while the run was paused applies: worker settings to every worker started from now on
+	 * (a paused worker launched with other settings is replaced, not revived), and the run's own settings
+	 * (autoMode, sandbox, outputLanguage) when the file changed them since the run last took them. What the
+	 * user switched for the run alone (/security-review auto on|off) stays while the file does not change.
+	 * Returns what changed for the run, for the planner. Throws, leaving the run as it was, when the file
+	 * turns the sandbox on and it cannot start.
+	 */
+	private async applySettings(db: Db, run: RunRow, ui: Pick<ExtensionContext, "ui">["ui"]): Promise<string[]> {
+		const previous = this.reloadConfig();
+		const config = this.config;
+		// Worker agents carry workerModel, workerThinking, workerTimeoutMinutes, workerExtensions.
+		this.registerWorkerAgent();
+		// The sandbox was started with the proxy, bubblewrap and CA settings: it starts again with the new ones
+		// (enterMode), while none of this run's workers can be using it.
+		const sandboxInputs = (c: PiSecurityConfig) => JSON.stringify([c.upstreamProxy ?? null, c.sandboxBwrapPath ?? null, c.targetCaCerts]);
+		if (this.sandboxStarted && sandboxInputs(previous) !== sandboxInputs(config) && intentCounts(db, run.id).running === 0) {
+			await this.sandbox?.stop();
+			this.sandboxStarted = false;
+		}
+		const later = [previous.panelShortcut !== config.panelShortcut ? "panelShortcut" : "", previous.webPort !== config.webPort && currentWebServer(this.cwd) ? "webPort" : ""].filter(Boolean);
+		if (later.length) ui.notify(`pi-security: ${later.join(" and ")} take${later.length === 1 ? "s" : ""} effect after /reload.`, "info");
+
+		const enforcement = getEnforcement(db, run.id);
+		const language = getRunLanguage(db, run.id);
+		// A run made before runs kept their settings: what its record shows.
+		const taken = getRunSettings(db, run.id) ?? {
+			autoMode: !!run.auto_mode,
+			sandbox: !(enforcement?.sandbox === "disabled" && enforcement.reason === SANDBOX_SETTING_OFF),
+			outputLanguage: language?.fixed ? language.name : "auto",
+		};
+		const changes: string[] = [];
+		if (config.sandbox !== taken.sandbox) {
+			const disabled = enforcement?.sandbox === "disabled";
+			if (!config.sandbox && !disabled) {
+				setEnforcement(db, run.id, { sandbox: "disabled", reason: SANDBOX_SETTING_OFF, ...(enforcement?.upstream ? { upstream: enforcement.upstream } : {}) });
+				ui.notify(
+					`pi-security: run #${run.id} now runs WITHOUT the sandbox ("sandbox": false in pi-security.json). Bash commands of the planner and workers are not restricted by the approved policy; its rules reach them only as instructions to the model.`,
+					"warning",
+				);
+				changes.push("the sandbox is now OFF (\"sandbox\": false): bash commands and the browser are not restricted by the approved rules, so keep to them yourself");
+			} else if (config.sandbox && disabled) {
+				let failure = await this.ensureSandbox();
+				if (!failure) failure = await this.sandbox!.selfTest();
+				const policy = getPolicy(db, run.id)?.policy;
+				if (!failure && policy && browserAllowed(policy) && this.browserReady().ok) failure = await this.browserTest(this.sandbox, needsInspection(policy));
+				if (failure)
+					throw new Error(
+						`run #${run.id} was not resumed: pi-security.json turns the sandbox on, but it cannot start (${failure}). ${sandboxHelp(failure)} Or set "sandbox": false again.`,
+					);
+				this.sandboxFailure = undefined;
+				setEnforcement(db, run.id, { sandbox: "enforced", ...(this.upstreamDescription ? { upstream: this.upstreamDescription } : {}) });
+				ui.notify(`pi-security: run #${run.id} now runs in the sandbox ("sandbox": true in pi-security.json).`, "info");
+				changes.push("the sandbox is now ON: bash commands and the browser are restricted by the approved rules");
+			}
+		}
+		if (config.autoMode !== taken.autoMode && setRunAuto(db, run.id, config.autoMode)) {
+			this.userAway = false;
+			this.autoTries = 0;
+			if (config.autoMode) this.warnAutoModel({ ui }, run.id);
+			else this.autoStop();
+			ui.notify(`pi-security: auto mode is now ${config.autoMode ? "on" : "off"} for run #${run.id} ("autoMode": ${config.autoMode} in pi-security.json).`, "info");
+			changes.push(config.autoMode ? "auto mode is now on: the user may be away" : "auto mode is now off: the user answers requests themselves");
+		}
+		if (config.outputLanguage !== taken.outputLanguage) {
+			const next = config.outputLanguage === "auto" ? (language ? { name: language.name, fixed: false } : undefined) : { name: config.outputLanguage, fixed: true };
+			if (next) {
+				setRunLanguage(db, run.id, next);
+				if (next.name !== language?.name) changes.push(`records and reports are written in ${next.name} from now on`);
+			}
+		}
+		setRunSettings(db, run.id, this.runSettings());
+		return changes;
 	}
 
 	private onShutdown(): void {
@@ -1901,6 +2010,7 @@ export class SecurityReviewController {
 		if (target.status === "completed" && !message)
 			throw new Error(`run #${target.id} is completed: say what to do next, as in /security-review continue <message>.`);
 		await this.checkPrerequisites(ctx);
+		await this.applySettings(db, target, ctx.ui);
 		const { status } = continueRun(db, target.id, { message, sessionId: this.sessionId });
 		const run = getRun(db, target.id)!;
 		await this.enterMode(run);
@@ -1974,6 +2084,7 @@ export class SecurityReviewController {
 		const fixed = this.config.outputLanguage !== "auto";
 		const run = createRun(db, { request, sessionId: this.sessionId, language: { name: fixed ? this.config.outputLanguage : detectLanguageName(request), fixed }, auto: this.autoNext ?? this.config.autoMode });
 		this.chosenRunId = undefined;
+		setRunSettings(db, run.id, this.runSettings());
 		setEnforcement(db, run.id, {
 			sandbox: failure ? "disabled" : "enforced",
 			...(failure ? { reason: failure } : {}),
@@ -2513,6 +2624,7 @@ export class SecurityReviewController {
 		const db = this.ensureDb();
 		const live = getLiveRun(db);
 		if (!live) throw new Error("there is no paused or live run to resume. /security-review continue <message> reopens a run that has ended.");
+		const changes = await this.applySettings(db, live, ctx.ui);
 		if (live.pi_session_id !== this.sessionId) {
 			setRunSession(db, live.id, this.sessionId);
 			this.adopted = true;
@@ -2561,7 +2673,7 @@ export class SecurityReviewController {
 			force: true,
 			notice: `The run was ${wasPaused ? (by === "auto" ? "paused after a model API failure and auto mode resumed it" : "paused and the user resumed it") : "taken up again in another pi session"}.${
 				lines.length ? ` These intents were held, not failed; they continue as they were, do not re-plan, split, or resume them: ${lines.join("; ")}.` : ""
-			}${hint ? ` The user gave a direction with it (hint #${hint}): ${truncate(message, 600)}` : ""}`,
+			}${changes.length ? ` pi-security.json was changed meanwhile: ${changes.join("; ")}.` : ""}${hint ? ` The user gave a direction with it (hint #${hint}): ${truncate(message, 600)}` : ""}`,
 		});
 	}
 

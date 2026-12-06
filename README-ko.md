@@ -107,6 +107,8 @@ npm run setup-browser -- --login         # Linux에서 시스템 라이브러리
 
 설정 파일은 `~/.pi/agent/pi-security.json`(모든 프로젝트), `<프로젝트>/.pi/pi-security.json`(pi가 신뢰하는 프로젝트), 환경 변수 `PI_SECURITY_CONFIG`로 지정한 파일의 순서로 읽으며, 나중에 읽은 값이 우선합니다. 모든 항목은 생략할 수 있습니다.
 
+설정은 pi를 시작할 때와 run을 재개(resume)하거나 이어서 진행(continue)할 때 다시 읽습니다. 따라서 run을 일시 정지한 뒤 설정 파일을 고치고 재개하면 새 설정이 적용됩니다. 이후 시작하는 worker는 새 worker 설정을 사용하고, 다른 설정으로 실행되었던 일시 정지 중인 worker는 이어 가지 않고 새 worker가 기록된 내용을 읽고 이어서 진행합니다. `autoMode`, `sandbox`, `outputLanguage`는 run이 마지막으로 설정을 읽은 뒤 파일에서 값이 바뀐 경우에만 해당 run에 적용되므로, `/security-review auto on|off`로 run마다 바꾼 값은 그대로 유지됩니다. 파일에서 샌드박스를 켰는데 샌드박스를 시작할 수 없으면 run은 일시 정지 상태로 남습니다. `panelShortcut`과 `webPort`는 `/reload` 후에 적용됩니다.
+
 | 항목 | 기본값 | 설명 |
 |---|---|---|
 | `workerModel` | pi-subagents 기본값 | worker가 사용할 모델입니다. |

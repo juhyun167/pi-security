@@ -1960,6 +1960,141 @@ test("pause interrupts every worker and holds its intent; nothing runs or wakes 
 	}
 });
 
+/** Rewrite the pi-security.json the tests use (PI_SECURITY_CONFIG) for the rest of fn, as a user edits it. */
+async function withConfig(values: Record<string, unknown>, fn: (write: (more: Record<string, unknown>) => void) => Promise<void>): Promise<void> {
+	const file = process.env.PI_SECURITY_CONFIG!;
+	const original = readFileSync(file, "utf8");
+	const base = JSON.parse(original);
+	const write = (more: Record<string, unknown>) => writeFileSync(file, JSON.stringify({ ...base, ...values, ...more }));
+	try {
+		await fn(write);
+	} finally {
+		writeFileSync(file, original);
+	}
+}
+
+test("settings changed while paused apply on resume: models, worker slots, auto mode, sandbox, language; paused workers start anew", async () => {
+	const t = await setup();
+	try {
+		await withConfig({}, async (write) => {
+			const { ids, rids } = await t.activate();
+			const third = addIntents(t.db(), t.runId(), [{ title: "Third", objective: "o3", done_when: "d", method: "source_review" }]).ids[0]!;
+			await t.dispatch([third]);
+			assert.equal(getNodeRow(t.db(), third)!.state, "queued", "two slots");
+			assert.equal(getNodeRow(t.db(), ids[0]!)!.body.subagent.launch?.length, 16, "the launch is recorded");
+			await t.command("pause");
+			for (const rid of rids) await t.complete(rid, { success: false, state: "paused" });
+			write({ maxWorkers: 3, workerModel: "prov/worker-x", workerThinking: "low", plannerModel: "prov/planner-y", autoMode: true, sandbox: false, outputLanguage: "ko", autoModeWaitSeconds: 7 });
+			t.pi.rpcCalls.length = 0;
+			const roundsBefore = t.pi.delegations.length;
+			await t.command("resume");
+			const config = (t.controller as any).config;
+			assert.deepEqual([config.maxWorkers, config.workerModel, config.plannerModel, config.autoModeWaitSeconds], [3, "prov/worker-x", "prov/planner-y", 7]);
+			for (const name of ["security-worker", "security-worker-browser"]) {
+				assert.equal(t.pi.agentDefinitions.get(name).model, "prov/worker-x", `${name} is registered again`);
+				assert.equal(t.pi.agentDefinitions.get(name).thinking, "low");
+			}
+			const run = getRun(t.db(), t.runId())!;
+			assert.equal(run.auto_mode, 1, "auto mode follows the file");
+			assert.equal(getEnforcement(t.db(), t.runId())!.sandbox, "disabled", "the sandbox follows the file");
+			assert.match(getEnforcement(t.db(), t.runId())!.reason!, /"sandbox": false/);
+			assert.deepEqual(getRunLanguage(t.db(), t.runId()), { name: "Korean", fixed: true });
+			assert.equal((t.controller as any).bashMode().kind, "direct");
+			// The paused workers were launched with other settings: new workers take their intents over, not their sessions.
+			assert.equal(t.pi.rpcCalls.filter((c) => c.method === "resume").length, 0, "no session is revived");
+			const spawns = t.pi.rpcCalls.filter((c) => c.method === "spawn");
+			assert.equal(spawns.length, 3, "three slots: both held intents and the third");
+			for (const s of spawns) assert.equal(s.params.extensionBindings["pi-security/1"].sandbox, "disabled");
+			for (const id of [...ids, third]) assert.equal(getNodeRow(t.db(), id)!.state, "running");
+			assert.match(getNodeRow(t.db(), ids[0]!)!.body.resumes.at(-1).message, /started again after a pause/);
+			const round = await t.roundStarted();
+			assert.equal(t.pi.delegations.length, roundsBefore + 1);
+			assert.equal(t.pi.delegations.at(-1).model, "prov/planner-y", "the planner round uses plannerModel");
+			assert.match(round, /intent #\d+ "Map the service" was started again with a new worker/);
+			assert.match(round, /pi-security\.json was changed meanwhile: the sandbox is now OFF[^;]*; auto mode is now on[^;]*; records and reports are written in Korean from now on\./);
+			assert.ok(t.notes.some((n) => /run #\d+ now runs WITHOUT the sandbox/.test(n)));
+			assert.ok(t.notes.some((n) => /auto mode is now on for run #\d+/.test(n)));
+		});
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("a resume without changes to the file keeps what the user switched for the run, and revives paused workers in their sessions", async () => {
+	const t = await setup();
+	try {
+		await withConfig({}, async (write) => {
+			write({});
+			const { rids } = await t.activate();
+			await t.command("auto on");
+			assert.equal(getRun(t.db(), t.runId())!.auto_mode, 1);
+			await t.command("pause");
+			for (const rid of rids) await t.complete(rid, { success: false, state: "paused" });
+			// A setting that does not reach workers changes; the run's own settings do not.
+			write({ autoModeWaitSeconds: 9 });
+			t.pi.rpcCalls.length = 0;
+			await t.command("resume");
+			assert.equal((t.controller as any).config.autoModeWaitSeconds, 9);
+			assert.equal(getRun(t.db(), t.runId())!.auto_mode, 1, "auto on for this run stays: autoMode in the file did not change");
+			assert.equal(getEnforcement(t.db(), t.runId())!.sandbox, "enforced");
+			assert.deepEqual(t.pi.rpcCalls.filter((c) => c.method === "resume").map((c) => c.params.id).sort(), [...rids].sort(), "same launch: the sessions are revived");
+			assert.doesNotMatch(await t.roundStarted(), /pi-security\.json was changed/);
+		});
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("the file turning the sandbox on: resume starts it, or the run stays paused when it cannot", async () => {
+	const sandbox = new FakeSandbox();
+	const t = await setup({ sandbox });
+	try {
+		await withConfig({ sandbox: false }, async (write) => {
+			write({});
+			(t.controller as any).reloadConfig();
+			await t.command("Review the sample service");
+			assert.equal(getEnforcement(t.db(), t.runId())!.sandbox, "disabled");
+			assert.equal(sandbox.started, 0);
+			await t.command("pause");
+			write({ sandbox: true });
+			sandbox.startError = "bwrap: No permissions to create new namespace";
+			await t.command("resume");
+			assert.match(t.notes.at(-1)!, /run #\d+ was not resumed: pi-security\.json turns the sandbox on, but it cannot start/);
+			assert.ok(isPaused(getRun(t.db(), t.runId())), "still paused");
+			assert.equal(getEnforcement(t.db(), t.runId())!.sandbox, "disabled");
+			sandbox.startError = undefined;
+			await t.command("resume");
+			assert.ok(!isPaused(getRun(t.db(), t.runId())));
+			assert.equal(getEnforcement(t.db(), t.runId())!.sandbox, "enforced");
+			assert.equal(sandbox.started, 1);
+			assert.equal((t.controller as any).bashMode().kind, "sandbox");
+			assert.ok(t.notes.some((n) => /run #\d+ now runs in the sandbox/.test(n)));
+		});
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("resume_intent does not revive a worker launched with settings that changed since", async () => {
+	const t = await setup();
+	try {
+		await withConfig({}, async (write) => {
+			write({});
+			const { ids, rids } = await t.activate();
+			await t.complete(rids[0]!, { success: false, state: "failed", summary: "it broke" });
+			await t.endRound().catch(() => {});
+			await t.roundStarted();
+			await t.command("pause");
+			write({ workerModel: "prov/worker-x" });
+			await t.command("resume");
+			await t.roundStarted();
+			await assert.rejects(t.planner("resume_intent", { intent_id: seqOf(t.db(), ids[0]!), message: "go on" }), /launched with settings that have changed since[\s\S]*parent_ids/);
+		});
+	} finally {
+		await t.cleanup();
+	}
+});
+
 /** A worker session that ended in a model API error, as pi writes it. */
 function failedSession(cwd: string, name: string, errorMessage: string): string {
 	const file = join(cwd, `${name}.jsonl`);

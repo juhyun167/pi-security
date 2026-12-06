@@ -79,7 +79,11 @@ export interface EngineHost {
 	/** pi-security's IDA directory of this working directory. */
 	idaRoot(): string;
 	/** The agent of a new worker for an intent, and its pi-subagents extension bindings. */
-	workerLaunch(run: RunRow, intent: NodeRow, artifactDir: string): { agent: string; extensionBindings: Record<string, unknown> };
+	/**
+	 * fingerprint: what the worker is launched with (agent, model, thinking, extensions, binding but the
+	 * intent's own fields). A paused worker launched otherwise is not revived: a revived session keeps its launch.
+	 */
+	workerLaunch(run: RunRow, intent: NodeRow, artifactDir: string): { agent: string; extensionBindings: Record<string, unknown>; fingerprint?: string };
 	/** Something the planner must be told: an intent ended or needs attention, or workers started. */
 	changed(change: { intentId?: number; started?: number[] }): void;
 	/** The run pauses: no planner round starts, and the one in progress is stopped. What it was told is told again after resume. */
@@ -222,9 +226,12 @@ export class Engine {
 		mkdirSync(artifactDir, { recursive: true });
 		const launch = this.host.workerLaunch(run, intent, artifactDir);
 		// An intent held by a pause (docs/DESIGN.md §31): its interrupted worker's session is revived when it
-		// can be; otherwise a new worker takes it over.
+		// can be; otherwise a new worker takes it over. A worker launched with other settings (pi-security.json
+		// changed while the run was paused) is replaced too, so that the new settings apply to it.
 		const hold = intent.body.hold as { mode?: string; run_id?: string | null; failure?: unknown } | undefined;
-		if (hold?.mode === "session" && hold.run_id) {
+		const launchedWith = intent.body.subagent?.launch as string | undefined;
+		const sameLaunch = !launchedWith || !launch.fingerprint || launchedWith === launch.fingerprint;
+		if (hold?.mode === "session" && hold.run_id && sameLaunch) {
 			const why = hold.failure ? "The review run was paused because the model API failed, and the user has resumed it" : "The user paused the review run and has resumed it";
 			const revived = await this.subagents.resume(
 				hold.run_id,
@@ -232,7 +239,7 @@ export class Engine {
 			);
 			if (revived.ok) {
 				this.runToIntent.set(revived.runId, intent.id);
-				continueHeldIntent(db, intent.id, { runId: revived.runId, asyncDir: revived.asyncDir }, "session");
+				continueHeldIntent(db, intent.id, { runId: revived.runId, asyncDir: revived.asyncDir, ...(launchedWith ? { launch: launchedWith } : {}) }, "session");
 				return true;
 			}
 		}
@@ -250,8 +257,9 @@ export class Engine {
 			return false;
 		}
 		this.runToIntent.set(result.runId, intent.id);
-		if (hold) continueHeldIntent(db, intent.id, { runId: result.runId, asyncDir: result.asyncDir }, "restart");
-		else setIntentSubagent(db, intent.id, { runId: result.runId, asyncDir: result.asyncDir });
+		const subagent = { runId: result.runId, asyncDir: result.asyncDir, ...(launch.fingerprint ? { launch: launch.fingerprint } : {}) };
+		if (hold) continueHeldIntent(db, intent.id, subagent, "restart");
+		else setIntentSubagent(db, intent.id, subagent);
 		return true;
 	}
 
@@ -299,6 +307,14 @@ export class Engine {
 		const running = intentCounts(this.db, run.id).running;
 		if (running >= this.config.maxWorkers)
 			throw new ReviewError(`all ${this.config.maxWorkers} worker slots are busy; resume it in a later round, or stop an intent first`);
+		// A revived session keeps its launch: one launched with settings changed since (pi-security.json was
+		// edited while the run was paused, docs/DESIGN.md §31) would go on without them.
+		const launchedWith = node.body.subagent?.launch as string | undefined;
+		const now = launchedWith ? this.host.workerLaunch(run, node, this.artifactDir(node)).fingerprint : undefined;
+		if (launchedWith && now && launchedWith !== now)
+			throw new ReviewError(
+				`${name}'s worker was launched with settings that have changed since (pi-security.json: model, sandbox, or worker options), and a resumed session keeps them. Create a new intent with parent_ids ["${name}"] instead; it can read this intent's artifact directory.`,
+			);
 		const text = `[pi-security planner] Continue ${name} in this session. ${message}
 First record anything you already learned with record_facts, then continue until done_when, and finish with complete_intent.`;
 		const reply = await this.subagents.resume(subagentRunId, text);
@@ -306,7 +322,7 @@ First record anything you already learned with record_facts, then continue until
 			throw new ReviewError(
 				`the worker session could not be resumed (${reply.error}). Create a new intent with parent_ids ["${name}"] instead; it can read this intent's artifact directory.`,
 			);
-		markIntentResumed(this.db, intentId, { runId: reply.runId, asyncDir: reply.asyncDir }, message);
+		markIntentResumed(this.db, intentId, { runId: reply.runId, asyncDir: reply.asyncDir, ...(launchedWith ? { launch: launchedWith } : {}) }, message);
 		this.runToIntent.set(reply.runId, intentId);
 		this.host.refresh(true);
 		return { intent_id: intentId, state: "running", next: "The worker continues in the background; a later round is told what it recorded." };
