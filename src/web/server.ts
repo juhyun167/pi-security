@@ -62,6 +62,9 @@ function dataVersion(db: Db): number {
 	return (db.prepare("PRAGMA data_version").get() as { data_version: number }).data_version;
 }
 
+/** Answers kept per database state (WebServer.reply). */
+const MAX_KEPT_ANSWERS = 64;
+
 export class WebServer {
 	readonly instance = randomBytes(12).toString("hex");
 	readonly cwd: string;
@@ -75,6 +78,12 @@ export class WebServer {
 	private writeDb: Db | undefined;
 	private version = 0;
 	private lastData = -1;
+	/**
+	 * Answers already built, by request path, for the database's state they were built from: every page
+	 * open asks for the same paths on each change notice, and the Overview is costly to build.
+	 */
+	private answers = new Map<string, { text: string; etag: string }>();
+	private answersOf = -1;
 	private poller: ReturnType<typeof setInterval> | undefined;
 	private heartbeat: ReturnType<typeof setInterval> | undefined;
 	port = 0;
@@ -185,6 +194,9 @@ export class WebServer {
 		if (!existsSync(this.opts.dbPath)) return undefined;
 		try {
 			this.db = openDb(this.opts.dbPath, { readOnly: true });
+			// data_version counts per connection: a new one starts its own count.
+			this.answers.clear();
+			this.answersOf = -1;
 		} catch {
 			this.db = undefined;
 		}
@@ -269,10 +281,10 @@ export class WebServer {
 		if (path === "/api/asks") return this.reply(req, res, () => api.asks(db));
 		if (path === "/api/runs") return this.reply(req, res, () => api.runs(db));
 		if ((m = /^\/api\/runs\/(\d+)\/status$/.exec(path))) return this.reply(req, res, () => api.runStatus(db, Number(m![1])));
-		if ((m = /^\/api\/runs\/(\d+)\/findings$/.exec(path))) return this.reply(req, res, () => api.findings(db, Number(m![1])));
-		if ((m = /^\/api\/runs\/(\d+)\/overview$/.exec(path))) return this.reply(req, res, () => api.overview(db, Number(m![1])));
+		if ((m = /^\/api\/runs\/(\d+)\/findings$/.exec(path))) return this.reply(req, res, () => api.findings(db, Number(m![1])), db, path);
+		if ((m = /^\/api\/runs\/(\d+)\/overview$/.exec(path))) return this.reply(req, res, () => api.overview(db, Number(m![1])), db, path);
 		if ((m = /^\/api\/runs\/(\d+)\/activity$/.exec(path)))
-			return this.reply(req, res, () => api.activity(db, Number(m![1]), { since: url.searchParams.get("since"), before: url.searchParams.get("before") }));
+			return this.reply(req, res, () => api.activity(db, Number(m![1]), { since: url.searchParams.get("since"), before: url.searchParams.get("before") }), db, path + url.search);
 		if ((m = /^\/api\/runs\/(\d+)\/constraints$/.exec(path))) return this.reply(req, res, () => api.constraints(db, Number(m![1])));
 		if ((m = /^\/api\/runs\/(\d+)\/refusals\/(\d+)$/.exec(path))) return this.reply(req, res, () => api.refusal(db, Number(m![1]), Number(m![2])));
 		if ((m = /^\/api\/runs\/(\d+)\/findings\/(\d+)$/.exec(path))) return this.reply(req, res, () => api.finding(db, Number(m![1]), Number(m![2])));
@@ -307,17 +319,41 @@ export class WebServer {
 		}
 	}
 
-	/** JSON with an ETag of its content; an unchanged resource ends with 304. */
-	private reply(req: IncomingMessage, res: ServerResponse, build: () => unknown): void {
-		let body: unknown;
-		try {
-			body = build();
-		} catch (error) {
-			if (error instanceof ApiError) return this.fail(res, error.status, error.code, error.message);
-			return this.fail(res, 503, "database", `the review database could not be read: ${(error as Error).message}`);
+	/**
+	 * JSON with an ETag of its content; an unchanged resource ends with 304. With a `key`, the answer is
+	 * kept until the database changes (PRAGMA data_version), and asked again it is not built again.
+	 */
+	private reply(req: IncomingMessage, res: ServerResponse, build: () => unknown, db?: Db, key?: string): void {
+		let kept: { text: string; etag: string } | undefined;
+		if (db && key) {
+			try {
+				const v = dataVersion(db);
+				if (v !== this.answersOf) {
+					this.answers.clear();
+					this.answersOf = v;
+				}
+				kept = this.answers.get(key);
+			} catch {
+				key = undefined;
+			}
 		}
-		const text = JSON.stringify(body);
-		const etag = `"${hash(text)}"`;
+		if (!kept) {
+			let body: unknown;
+			try {
+				body = build();
+			} catch (error) {
+				if (error instanceof ApiError) return this.fail(res, error.status, error.code, error.message);
+				return this.fail(res, 503, "database", `the review database could not be read: ${(error as Error).message}`);
+			}
+			const json = JSON.stringify(body);
+			kept = { text: json, etag: `"${hash(json)}"` };
+			// Activity cursors make many paths; a busy version keeps the last few dozen.
+			if (db && key) {
+				if (this.answers.size >= MAX_KEPT_ANSWERS) this.answers.delete(this.answers.keys().next().value!);
+				this.answers.set(key, kept);
+			}
+		}
+		const { text, etag } = kept;
 		if (req.headers["if-none-match"] === etag) {
 			res.writeHead(304, { ...SECURITY_HEADERS, ETag: etag, "Cache-Control": "no-store" });
 			return void res.end();
