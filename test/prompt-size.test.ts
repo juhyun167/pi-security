@@ -68,7 +68,9 @@ const ATTENDING_BROWSER_MAX = 16_700;
 // only on a negative fact that shows the approaches were used up.
 // Raised from 28,000: the planner asks for a login window itself (request_user_login), instead of asking the user
 // a question that opened nothing.
-const ROUND_MAX = 29_000;
+// Raised from 29,000: judge_record takes changes of a finding's fields and accepts the changes workers propose
+// (revises), so a partly wrong finding is amended instead of refuted.
+const ROUND_MAX = 30_000;
 const AUTO_NOTE_MAX = 1_400;
 
 /** The tools of a planner round, as its agent declares them (src/orchestrator/planner-tools.ts). */
@@ -114,10 +116,11 @@ test("model-facing size per role and phase stays under its ceiling", async () =>
 	// Raised from 17,900 / 19,950 / 23,700: with behavioral_test in the scope, confirmed needs a proof of concept that was run
 	// (report_finding says what counts, record_facts when confirms may be used).
 	// Raised from 19,500 / 21,550 / 25,300: a worker uses up the ways around an obstacle before a negative result and lists what it tried.
-	assert.ok(worker <= 20_450, `worker: ${worker} characters`);
-	assert.ok(workerBrowser <= 22_500, `worker with the browser: ${workerBrowser} characters`);
+	// Raised from 20,450 / 22,500 / 26,250: record_facts takes revises, the fields of a finding a fact shows to need a correction.
+	assert.ok(worker <= 21_350, `worker: ${worker} characters`);
+	assert.ok(workerBrowser <= 23_400, `worker with the browser: ${workerBrowser} characters`);
 	// Only workers of runs whose policy allows IDA get its section and tools (docs/DESIGN.md §34.5).
-	assert.ok(workerIda <= 26_250, `worker with the browser and IDA: ${workerIda} characters`);
+	assert.ok(workerIda <= 27_150, `worker with the browser and IDA: ${workerIda} characters`);
 	// Korean runs add the style rules (docs/DESIGN.md §25.3) to the prompts and to each worker task, nothing else.
 	const koreanExtra = plannerPrompt("Korean", 8, { available: true }, true).length - plannerPrompt("English", 8, { available: true }, true).length;
 	console.log(`Korean style rules: ${koreanExtra} characters`);

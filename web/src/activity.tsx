@@ -105,7 +105,7 @@ function useFeed(runId: number) {
 type Role = "item" | "status" | "record" | "run" | "hidden";
 
 const NOISE = new Set(["worker_sandbox_ready", "sandbox_enforced", "user_confirmation", "intent_outcome"]);
-const RECORD_EVENTS = new Set(["fact_recorded", "finding_reported", "finding_state", "record_disputed", "components_upserted", "intent_added"]);
+const RECORD_EVENTS = new Set(["fact_recorded", "finding_reported", "finding_state", "record_disputed", "revision_proposed", "components_upserted", "intent_added"]);
 const STATUS_EVENTS = new Set(["intent_state", "intent_attention", "intent_steer"]);
 
 function role(i: ActivityItem, recorded: boolean): Role {
