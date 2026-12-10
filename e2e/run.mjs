@@ -118,17 +118,33 @@ const hasSelf = installed.some((p) => !p.includes(":") && resolve(agentDir, p) =
 const extArgs = [...(hasSubagents ? [] : ["-e", subagentsDir]), ...(hasSelf ? [] : ["-e", root])];
 // With --restart-while-paused the session is kept, so a second pi can continue it.
 const sessionArgs = restartWhilePaused ? ["--session-dir", join(work, "sessions")] : ["--no-session"];
+// Windows: pi is pi.cmd, which only a shell runs.
+const WINDOWS = process.platform === "win32";
 const startPi = (extra = []) => {
-	const p = spawn("pi", ["--mode", "rpc", ...sessionArgs, ...extra, "--model", plannerModel, "--thinking", "low", ...extArgs], {
+	const p = spawn(WINDOWS ? "pi.cmd" : "pi", ["--mode", "rpc", ...sessionArgs, ...extra, "--model", plannerModel, "--thinking", "low", ...extArgs], {
 		cwd: target,
 		stdio: ["pipe", "pipe", "pipe"],
 		env: { ...process.env, PI_SECURITY_CONFIG: configPath },
+		...(WINDOWS ? { shell: true } : {}),
 	});
 	p.stderr.on("data", (d) => log.write(`[stderr] ${d}`));
 	p.stdout.on("data", onStdout);
 	return p;
 };
 const send = (obj) => pi.stdin.write(`${JSON.stringify(obj)}\n`);
+/**
+ * Quit pi. On Windows a signal reaches only the shell that runs pi.cmd, and ends a process without
+ * letting it clean up: pi is asked to quit by closing its input, and its process tree is ended after
+ * a grace period when it did not.
+ */
+async function stopPi(p) {
+	if (!WINDOWS) return void p.kill("SIGTERM");
+	const exited = new Promise((r) => p.once("exit", r));
+	p.stdin.end();
+	const done = await Promise.race([exited.then(() => true), sleep(15_000).then(() => false)]);
+	note(done ? "pi quit when its input closed" : "pi did not quit when its input closed; ending its process tree");
+	if (!done) spawnSync("taskkill.exe", ["/PID", String(p.pid), "/T", "/F"], { stdio: "ignore" });
+}
 
 const stats = { rounds: 0, stalls: 0, finals: 0, attention: 0, asks: 0, toolCalls: {}, notifies: [], errors: [] };
 // Prompt size per model request: uncached input plus cache reads and writes.
@@ -307,7 +323,7 @@ function afterFirstDispatch() {
 			stats.pause.run = runState();
 			if (restartWhilePaused) {
 				note("QUITTING pi while paused");
-				pi.kill("SIGTERM");
+				await stopPi(pi);
 				await sleep(4000);
 				buffer = "";
 				pi = startPi(["-c"]);
@@ -596,7 +612,7 @@ if (continueMsg && stats.runs.at(-1)?.ended === "completed" && Date.now() < dead
 	note(`CONTINUED run #${target.id}: ${run.status}`);
 }
 await sleep(3000);
-pi.kill("SIGTERM");
+await stopPi(pi);
 await sleep(1500);
 for (const s of liveServers) s.close();
 

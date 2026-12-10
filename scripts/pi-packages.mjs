@@ -86,7 +86,8 @@ export function linkPiTypes(projectDir) {
 		}
 		const link = join(target, name);
 		mkdirSync(dirname(link), { recursive: true });
-		symlinkSync(dir, link, "dir");
+		// A junction on Windows: directory symlinks there need administrator rights or developer mode.
+		symlinkSync(dir, link, process.platform === "win32" ? "junction" : "dir");
 	}
 	return { root: piNodeModules(), missing };
 }

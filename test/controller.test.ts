@@ -301,7 +301,8 @@ test("a planner round is a fresh agent run that gets the changes and the whole r
 		assert.match(agent.systemPrompt, /You work in rounds\. Each round starts fresh/);
 		assert.ok(!agent.tools.includes("bash") && !agent.tools.includes("write") && !agent.tools.includes("define_run"), "a round has no bash, no file writes, and cannot define the run");
 		for (const name of ["read", "grep", "run_overview", "add_intents", "dispatch_intents", "prove_goal", "add_note", "request_user_decision"]) assert.ok(agent.tools.includes(name), `${name} declared`);
-		assert.match(agent.subagentOnlyExtensions[0], /child\/planner-ext\.ts$/);
+		assert.match(agent.subagentOnlyExtensions[0], /child[\\/]planner-ext\.ts$/);
+		assert.ok(existsSync(agent.subagentOnlyExtensions[0]), "a path pi-subagents can load (not a URL path such as /C:/... on Windows)");
 
 		// The round creates and dispatches two intents, and ends.
 		const added = await t.planner("add_intents", { intents: [{ title: "Map the service", objective: "o1", done_when: "map recorded", method: "source_review" }, { title: "Check access control", objective: "o2", done_when: "checks recorded", method: "source_review" }] });
@@ -500,7 +501,7 @@ test("when the run ends, the front session is told what the record shows, as it 
 		const final = t.pi.sent.filter((s) => s.message.customType === "pi-security:final");
 		assert.equal(final.length, 1);
 		assert.equal(final[0]!.options.triggerTurn, true);
-		assert.match(final[0]!.message.content, /Run #\d+ is completed\. The report was written to\n\.pi-security\/runs\/\d+\/report\.md\./);
+		assert.match(final[0]!.message.content, /Run #\d+ is completed\. The report was written to\n\.pi-security[\\/]runs[\\/]\d+[\\/]report\.md\./);
 		assert.match(final[0]!.message.content, /What the review record shows:\nGoals:\n  goal #1 \[met\] g \| the finding answers the goal\nFindings \(1, most severe first\):\n  finding #1 high \(confirmed\) Orders are readable by any user\nIntents: 2 done/);
 		await sleep(60);
 		assert.equal(t.pi.delegations.length, 2, "no round after the run has ended");
@@ -2727,7 +2728,7 @@ test("IDA left running after the last worker is ended and recorded; a process th
 		await sleep(200);
 		assert.equal(alive(ida.pid!), false);
 		const event = t.db().prepare("SELECT summary FROM run_events WHERE kind = 'ida_ended'").get() as { summary: string };
-		assert.match(event.summary, new RegExp(`IDA left running after the last worker ended: process ${ida.pid} saved and exited`));
+		assert.match(event.summary, new RegExp(`IDA left running after the last worker ended: process ${ida.pid} ${process.platform === "win32" ? "was killed" : "saved and exited"}`));
 	} finally {
 		for (const pid of pids)
 			try {

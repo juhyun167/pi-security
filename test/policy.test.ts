@@ -90,13 +90,20 @@ test("file rules are gone: refused on input, ignored in stored policies; only re
 		assert.equal(recordWriteRefusal("/etc/hosts", t.dir, records), undefined);
 		assert.match(recordWriteRefusal(".pi-security/security.db", t.dir, records)!, /record file/);
 		assert.match(recordWriteRefusal(`${db}-wal`, t.dir, records)!, /record file/);
-		symlinkSync(db, join(t.dir, "alias.db"));
-		assert.match(recordWriteRefusal("alias.db", t.dir, records)!, /record file/, "a symlink to a record file is resolved");
+		let linked = true;
+		try {
+			symlinkSync(db, join(t.dir, "alias.db"));
+		} catch (error) {
+			// Windows creates symlinks only with administrator rights or in developer mode.
+			if (process.platform !== "win32" || (error as NodeJS.ErrnoException).code !== "EPERM") throw error;
+			linked = false;
+		}
+		if (linked) assert.match(recordWriteRefusal("alias.db", t.dir, records)!, /record file/, "a symlink to a record file is resolved");
 		const fs = sandboxFilesystem(t.dir, records);
 		assert.deepEqual(fs.denyRead, []);
 		assert.deepEqual(fs.allowWrite, ["/"]);
 		assert.equal(fs.denyWrite.length, 3);
-		assert.ok(fs.denyWrite[0]!.endsWith("/.pi-security/security.db"));
+		assert.match(fs.denyWrite[0]!, /[\\/]\.pi-security[\\/]security\.db$/);
 	} finally {
 		t.cleanup();
 	}

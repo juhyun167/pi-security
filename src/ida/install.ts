@@ -4,7 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 
 /** IDA versions before this have no ida-nexus support. */
 export const MIN_IDA_VERSION = [9, 4] as const;
@@ -16,7 +16,7 @@ export interface IdaInstall {
 	dir: string;
 	/** Where the directory was named: IDADIR, or the ida-config.json file. */
 	from: string;
-	/** Read from the macOS application bundle; undefined elsewhere. */
+	/** Read from the macOS application bundle, else from the directory's name ("IDA Professional 9.5"). */
 	version?: string;
 }
 
@@ -25,7 +25,7 @@ export type IdaAvailability =
 	| { ok: false; reason: string };
 
 export function expandHome(path: string): string {
-	return path === "~" ? homedir() : path.startsWith("~/") ? join(homedir(), path.slice(2)) : path;
+	return path === "~" ? homedir() : /^~[/\\]/.test(path) ? join(homedir(), path.slice(2)) : path;
 }
 
 /** IDA's user directories (IDAUSR, else the platform default), in search order. */
@@ -46,6 +46,12 @@ export function idaInstallDir(env: NodeJS.ProcessEnv = process.env): { dir: stri
 		// absent or unreadable: IDA was not set up through hcli or the installer
 	}
 	return undefined;
+}
+
+/** File names that show an IDA installation: idat, or the idalib library. */
+export function idaFileNames(platform: NodeJS.Platform = process.platform): { idat: string; idalib: string } {
+	if (platform === "win32") return { idat: "idat.exe", idalib: "idalib.dll" };
+	return { idat: "idat", idalib: platform === "darwin" ? "libidalib.dylib" : "libidalib.so" };
 }
 
 /** An executable or library of the installation, in the flat or the macOS bundle layout. */
@@ -83,6 +89,11 @@ function bundleVersion(root: string): string | undefined {
 	return version;
 }
 
+/** The version in the name of an installation directory without a bundle ("IDA Professional 9.5", "ida-pro-9.4"). */
+export function dirVersion(root: string): string | undefined {
+	return /^ida\b.*?(\d+\.\d+)$/i.exec(basename(root))?.[1];
+}
+
 /** True when a dotted version is older than MIN_IDA_VERSION. */
 export function tooOld(version: string | undefined): boolean {
 	const m = /^(\d+)\.(\d+)/.exec(version ?? "");
@@ -103,25 +114,47 @@ export function serverProject(dir: string, source: string): IdaServer | undefine
 	return { kind: "project", dir, ...(version ? { version } : {}), source };
 }
 
-export function onPath(name: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
-	for (const d of (env.PATH ?? "").split(delimiter)) {
+/** A variable of `env`; on Windows its name has no case (Path, PATH). */
+function envValue(env: NodeJS.ProcessEnv, name: string, platform: NodeJS.Platform): string | undefined {
+	if (env[name] !== undefined || platform !== "win32") return env[name];
+	const key = Object.keys(env).find((k) => k.toUpperCase() === name);
+	return key === undefined ? undefined : env[key];
+}
+
+/** An executable on PATH; on Windows with the extensions of PATHEXT (uv.exe). */
+export function onPath(name: string, env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): string | undefined {
+	const exts = platform === "win32" ? (envValue(env, "PATHEXT", platform) ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean) : [""];
+	for (const d of (envValue(env, "PATH", platform) ?? "").split(delimiter)) {
 		if (!d) continue;
-		const c = join(d, name);
-		try {
-			if (statSync(c).isFile()) return c;
-		} catch {
-			// not in this directory
+		for (const ext of exts) {
+			const c = join(d, name + ext.toLowerCase());
+			try {
+				if (statSync(c).isFile()) return c;
+			} catch {
+				// not in this directory
+			}
 		}
 	}
 	return undefined;
 }
 
 /**
- * Directories of ida-mcp pi packages loaded in this session: the extension file that registers
- * ida_open_database sits at the root of the package (ida-mcp.ts).
+ * Directories of ida-mcp pi packages loaded in this session: the nearest directory with a
+ * pyproject.toml above the extension file that registers ida_open_database (at the root of the
+ * package, as ida-mcp.ts, or below it, as extension/pi.ts).
  */
 export function piPackageDirs(tools: ReadonlyArray<{ name: string; sourceInfo?: { path?: string } }>): string[] {
-	const dirs = tools.filter((t) => t.name === "ida_open_database" && t.sourceInfo?.path && !t.sourceInfo.path.startsWith("<") && !t.sourceInfo.path.startsWith("builtin:")).map((t) => dirname(t.sourceInfo!.path!));
+	const root = (file: string) => {
+		let dir = dirname(file);
+		for (let i = 0; i < 3; i++) {
+			if (existsSync(join(dir, "pyproject.toml"))) return dir;
+			const up = dirname(dir);
+			if (up === dir) break;
+			dir = up;
+		}
+		return dirname(file);
+	};
+	const dirs = tools.filter((t) => t.name === "ida_open_database" && t.sourceInfo?.path && !t.sourceInfo.path.startsWith("<") && !t.sourceInfo.path.startsWith("builtin:")).map((t) => root(t.sourceInfo!.path!));
 	return [...new Set(dirs)];
 }
 
@@ -150,17 +183,17 @@ export function findServer(opts: { configured?: string; piPackages?: string[]; e
 export function idaAvailability(opts: { configured?: string; piPackages?: string[]; env?: NodeJS.ProcessEnv; platform?: NodeJS.Platform } = {}): IdaAvailability {
 	const env = opts.env ?? process.env;
 	const platform = opts.platform ?? process.platform;
-	if (platform !== "darwin" && platform !== "linux") return { ok: false, reason: `IDA support runs on macOS and Linux only (this is ${platform})` };
+	if (platform !== "darwin" && platform !== "linux" && platform !== "win32") return { ok: false, reason: `IDA support runs on macOS, Linux, and Windows only (this is ${platform})` };
 	const install = idaInstallDir(env);
 	if (!install) return { ok: false, reason: `IDA was not found (set IDADIR, or Paths.ida-install-dir in ${join(idausrDirs(env)[0]!, "ida-config.json")}, which the IDA installer and hcli write)` };
 	if (!existsSync(install.dir)) return { ok: false, reason: `IDA is configured at ${install.dir} (${install.from}), but that directory does not exist` };
-	const libName = platform === "darwin" ? "libidalib.dylib" : "libidalib.so";
-	if (!idaFile(install.dir, "idat") && !idaFile(install.dir, libName)) return { ok: false, reason: `${install.dir} has neither idat nor ${libName}; IDA Pro 9.4 or later is needed` };
-	const version = bundleVersion(install.dir);
+	const files = idaFileNames(platform);
+	if (!idaFile(install.dir, files.idat) && !idaFile(install.dir, files.idalib)) return { ok: false, reason: `${install.dir} has neither ${files.idat} nor ${files.idalib}; IDA Pro 9.4 or later is needed` };
+	const version = bundleVersion(install.dir) ?? dirVersion(install.dir);
 	if (tooOld(version)) return { ok: false, reason: `IDA ${version} is too old; ida-mcp needs IDA ${MIN_IDA_VERSION.join(".")} or later` };
-	const uv = onPath("uv", env);
+	const uv = onPath("uv", env, platform);
 	if (!uv) return { ok: false, reason: "uv is not on PATH; ida-mcp runs with uv (https://github.com/astral-sh/uv)" };
-	const uvx = onPath("uvx", env);
+	const uvx = onPath("uvx", env, platform);
 	const server = findServer({ ...(opts.configured ? { configured: opts.configured } : {}), ...(opts.piPackages ? { piPackages: opts.piPackages } : {}), env, ...(uvx ? { uvx } : {}) });
 	if (!server) return { ok: false, reason: "the ida-mcp server was not found (install it with hcli mcp install, or set idaMcpPath to an ida-mcp source directory)" };
 	if ("problem" in server) return { ok: false, reason: server.problem };

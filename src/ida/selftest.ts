@@ -39,11 +39,13 @@ export async function idaSelfTest(a: Extract<IdaAvailability, { ok: true }>, roo
 		return `IDA self-test: ${step} failed: ${firstLines((error as Error).message)}`;
 	} finally {
 		await session.close();
+		await session.exited();
 		// The database closes when the server lets go of it; whatever is still running after that is ended.
 		const deadline = Date.now() + 10_000;
 		while (ownedIda(tmp).length && Date.now() < deadline) await new Promise((r) => setTimeout(r, 250));
 		await endIda(ownedIda(tmp), tmp, 3000);
-		rmSync(tmp, { recursive: true, force: true });
+		// Windows: files of a process that just ended may stay locked for a moment.
+		rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 	}
 }
 

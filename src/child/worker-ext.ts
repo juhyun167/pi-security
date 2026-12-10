@@ -15,6 +15,7 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { BrowserSession } from "../browser/session.ts";
 import type { IdaServer } from "../ida/install.ts";
+import { GRACEFUL_END } from "../ida/processes.ts";
 import { IdaSession, serverLaunch as idaServerLaunch } from "../ida/session.ts";
 import { idaToolDefinitions } from "../ida/tool.ts";
 import { browserToolDefinition } from "../browser/tool.ts";
@@ -347,7 +348,7 @@ export default async function workerExtension(pi: ExtensionAPI) {
 					binding.runId,
 					"ida_ended",
 					"system",
-					`${labelOf(db, binding.intentId)}: the worker stopped during an IDA call; IDA process ${idaClosed.ended.join(", ")} was told to save and exit (killed after 8 s if it did not, losing unsaved changes). Other workers open that database again.`,
+					`${labelOf(db, binding.intentId)}: the worker stopped during an IDA call; IDA process ${idaClosed.ended.join(", ")} ${GRACEFUL_END ? "was told to save and exit (killed after 8 s if it did not, losing unsaved changes)" : "was ended (on Windows IDA cannot be told to save first: changes since its last save are lost)"}. Other workers open that database again.`,
 					binding.intentId,
 				);
 			} catch {

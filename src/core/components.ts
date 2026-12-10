@@ -6,7 +6,12 @@
 // which the store creates on demand.
 import { createHash } from "node:crypto";
 import { closeSync, openSync, readSync, statSync } from "node:fs";
-import { isAbsolute, relative, resolve } from "node:path";
+import { basename, isAbsolute, relative, resolve, sep } from "node:path";
+
+/** A path inside a repository, with "/" on every platform, so its key and tree are the same everywhere. */
+function slashed(rel: string): string {
+	return sep === "\\" ? rel.replace(/\\/g, "/") : rel;
+}
 
 export const COMPONENT_KINDS = [
 	"web.origin",
@@ -186,7 +191,7 @@ function repoKey(raw: string, cwd: string): { key: string; name: string; path?: 
 		return { key: `repo:${cleaned}`, name: cleaned.split(/[/:]/).pop() ?? cleaned };
 	}
 	const abs = resolve(cwd, raw.replace(/^repo:/, ""));
-	return { key: `repo:${abs}`, name: abs.split("/").pop() || abs, path: abs };
+	return { key: `repo:${abs}`, name: basename(abs) || abs, path: abs };
 }
 
 function codeRepository(raw: string, ctx: ParseContext): ParsedComponent {
@@ -203,7 +208,9 @@ function codeRepository(raw: string, ctx: ParseContext): ParsedComponent {
 /** Repository key a code.file belongs to: the explicit parent, else the review working directory. */
 function fileRepo(ctx: ParseContext): { key: string; path?: string; locator: string } {
 	if (ctx.parentKind === "code.repository" && ctx.parentKey) {
-		const path = ctx.parentKey.startsWith("repo:/") ? ctx.parentKey.slice("repo:".length) : undefined;
+		const rest = ctx.parentKey.slice("repo:".length);
+		// A local repository (an absolute path, "C:\\..." on Windows), not a remote one.
+		const path = ctx.parentKey.startsWith("repo:") && !isRemote(rest) && isAbsolute(rest) ? rest : undefined;
 		return { key: ctx.parentKey, path, locator: path ?? ctx.parentKey.slice("repo:".length) };
 	}
 	return { key: `repo:${resolve(ctx.cwd)}`, path: resolve(ctx.cwd), locator: resolve(ctx.cwd) };
@@ -214,7 +221,9 @@ function codeFile(raw: string, ctx: ParseContext): ParsedComponent {
 	let rel = raw.replace(/^\.\//, "");
 	if (repo.path && isAbsolute(raw)) rel = relative(repo.path, raw);
 	else if (repo.path && !isAbsolute(raw)) rel = relative(repo.path, resolve(ctx.cwd, raw));
-	if (rel.startsWith("..")) {
+	rel = slashed(rel);
+	// On Windows a file on another drive has no relative path: relative() returns it absolute.
+	if (rel.startsWith("..") || (repo.path && isAbsolute(rel))) {
 		// Outside the repository: key by absolute path under its own pseudo-repo.
 		const abs = resolve(ctx.cwd, raw);
 		return {
@@ -342,7 +351,7 @@ function binaryFile(raw: string, ctx: ParseContext): ParsedComponent {
 		kind: "binary.file",
 		category: "binary",
 		naturalKey: digest ? `sha256:${digest}` : `path:${abs}`,
-		name: abs.split("/").pop() || abs,
+		name: basename(abs) || abs,
 		attrs: { path: abs, ...(digest ? { sha256: digest } : {}) },
 	};
 }

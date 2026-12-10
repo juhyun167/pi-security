@@ -1,14 +1,15 @@
 // IDA support (docs/DESIGN.md §34): finding the user's IDA and ida-mcp, the ida.use rule, the server's
 // environment, the analysis copies, the worker's tools against a stand-in server, and ending a stuck IDA.
-// With PI_SECURITY_TEST_IDA=1 the last test runs against the IDA installed on this machine.
+// With PI_SECURITY_TEST_IDA=1 the last test runs against the IDA installed on this machine
+// (PI_SECURITY_TEST_IDA_MCP: an ida-mcp source directory to use, as the idaMcpPath setting).
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { findServer, idaAvailability, piPackageDirs, tooOld } from "../src/ida/install.ts";
-import { endIda, ownedIda } from "../src/ida/processes.ts";
+import { dirVersion, findServer, idaAvailability, onPath, piPackageDirs, tooOld } from "../src/ida/install.ts";
+import { endIda, GRACEFUL_END, ownedIda } from "../src/ida/processes.ts";
 import { idaSelfTest } from "../src/ida/selftest.ts";
 import { databaseOf, IdaSession, serverEnvironment, serverLaunch } from "../src/ida/session.ts";
 import { analysisCopy, idaPaths, storeSummary } from "../src/ida/store.ts";
@@ -24,10 +25,21 @@ import { approvePolicy } from "./helpers.ts";
 
 const FAKE_SERVER = join(import.meta.dirname, "support", "fake-ida-server.mjs");
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const WINDOWS = process.platform === "win32";
+/** A path pattern for a regular expression: "/" matches either separator. */
+const P = (re: RegExp) => new RegExp(re.source.replace(/\\\//g, "[\\\\/]"));
 
 function temp(): { dir: string; cleanup: () => void } {
 	const dir = realpathSync(mkdtempSync(join(tmpdir(), "pisec-ida-")));
-	return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+	// Windows: a directory stays locked for a moment after the process working in it ended.
+	return { dir, cleanup: () => rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }) };
+}
+
+/** Command lines of all processes (ps has no -o on Windows). */
+function commandLines(): string[] {
+	if (!WINDOWS) return execFileSync("ps", ["-axo", "command="], { encoding: "utf8" }).split("\n");
+	const script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-CimInstance Win32_Process | ForEach-Object { $_.CommandLine }";
+	return execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }).split(/\r?\n/);
 }
 
 /** An IDA user directory, an IDA installation with idat, an hcli plugin with the server, and uv on PATH. */
@@ -96,14 +108,48 @@ test("finding IDA and ida-mcp: the setting, a pi package, the hcli plugin, then 
 		const none = machine(join(dir, "empty"), { ida: false, plugin: false, uvx: false });
 		const h = idaAvailability({ env: none.env, platform: "linux" });
 		assert.ok(!h.ok && /IDA was not found/.test(h.reason));
-		const win = idaAvailability({ env: m.env, platform: "win32" });
-		assert.ok(!win.ok && /macOS and Linux only/.test(win.reason));
+		const bsd = idaAvailability({ env: m.env, platform: "freebsd" });
+		assert.ok(!bsd.ok && /macOS, Linux, and Windows only/.test(bsd.reason));
 		assert.equal(tooOld("9.3.250101"), true);
 		assert.equal(tooOld("9.4"), false);
 		assert.equal(tooOld("10.0"), false);
 		assert.equal(tooOld(undefined), false);
 		assert.deepEqual(piPackageDirs([{ name: "ida_open_database", sourceInfo: { path: "/p/ida-mcp/ida-mcp.ts" } }, { name: "read", sourceInfo: { path: "builtin:read" } }]), ["/p/ida-mcp"]);
+		// The extension may sit below the package root (ida-mcp's extension/pi.ts).
+		const nested = project(join(dir, "nested"), "3.0");
+		assert.deepEqual(piPackageDirs([{ name: "ida_open_database", sourceInfo: { path: join(nested, "extension", "pi.ts") } }]), [nested]);
 		assert.deepEqual(findServer({ env: none.env }), undefined);
+	} finally {
+		cleanup();
+	}
+});
+
+test("finding IDA and ida-mcp on Windows: idat.exe or idalib.dll, uv.exe through PATHEXT, the version from the directory's name", () => {
+	const { dir, cleanup } = temp();
+	try {
+		const m = machine(dir, { uv: false, uvx: false });
+		rmSync(join(m.install, "idat"));
+		const win = (env: NodeJS.ProcessEnv = {}) => idaAvailability({ env: { IDAUSR: m.idausr, Path: m.bin, PATHEXT: ".COM;.EXE;.BAT", ...env }, platform: "win32" });
+		const none = win();
+		assert.ok(!none.ok && /neither idat\.exe nor idalib\.dll/.test(none.reason));
+		writeFileSync(join(m.install, "idalib.dll"), "");
+		const noUv = win();
+		assert.ok(!noUv.ok && /uv is not on PATH/.test(noUv.reason));
+		writeFileSync(join(m.bin, "uv.exe"), "");
+		const a = win();
+		assert.ok(a.ok, a.ok ? "" : a.reason);
+		assert.equal(a.uv, join(m.bin, "uv.exe"));
+		assert.equal(a.uvx, undefined);
+		assert.equal(onPath("uv", { PATH: m.bin }, "linux"), undefined, "no extensions elsewhere");
+		// The version in the directory's name, where there is no bundle to read it from.
+		assert.equal(dirVersion("C:\\Program Files\\IDA Professional 9.5".replace(/\\/g, "/")), "9.5");
+		assert.equal(dirVersion("/opt/ida-pro-9.4"), "9.4");
+		assert.equal(dirVersion("/opt/tools"), undefined);
+		const old = join(dir, "IDA Professional 9.2");
+		mkdirSync(old);
+		writeFileSync(join(old, "idat.exe"), "");
+		const b = win({ IDADIR: old });
+		assert.ok(!b.ok && /IDA 9\.2 is too old/.test(b.reason));
 	} finally {
 		cleanup();
 	}
@@ -131,9 +177,9 @@ test("the server gets only what it needs: no model credentials, private ida-nexu
 	assert.equal(env.IDADIR, "/ida");
 	assert.equal(env.IDAPYTHON_VENV_EXECUTABLE, "/v/python");
 	assert.equal(env.UV_CACHE_DIR, "/c");
-	assert.equal(env.IDA_NEXUS_STATE_DIR, "/proj/.pi-security/ida/nexus");
-	assert.equal(env.IDA_MCP_STATE_DIR, "/proj/.pi-security/ida/mcp");
-	assert.equal(env.UV_PROJECT_ENVIRONMENT, "/proj/.pi-security/ida/venv");
+	assert.equal(env.IDA_NEXUS_STATE_DIR, join("/proj/.pi-security/ida", "nexus"));
+	assert.equal(env.IDA_MCP_STATE_DIR, join("/proj/.pi-security/ida", "mcp"));
+	assert.equal(env.UV_PROJECT_ENVIRONMENT, join("/proj/.pi-security/ida", "venv"));
 	assert.equal(serverEnvironment(base, "/r", { kind: "uvx", source: "s" }).UV_PROJECT_ENVIRONMENT, undefined);
 	// Credentials among the passed prefixes stay out too: Python in IDA can read its environment.
 	const secrets = serverEnvironment(
@@ -146,7 +192,19 @@ test("the server gets only what it needs: no model credentials, private ida-nexu
 	assert.equal(secrets.IDAUSR, "/u");
 	const launch = serverLaunch({ kind: "project", dir: "/plugin", source: "s" }, { uv: "/bin/uv", root: "/r", env: base });
 	assert.deepEqual(launch.args, ["run", "--frozen", "--no-dev", "--project", "/plugin", "ida-mcp", "stdio", "--agent=pi-security"]);
-	assert.equal(launch.cwd, "/r/work");
+	assert.equal(launch.cwd, join("/r", "work"));
+	// Windows: names without case (Path), and what Python, uv, and IDA need there (APPDATA holds the license).
+	const win = serverEnvironment(
+		{ Path: "C:\\bin", SystemRoot: "C:\\Windows", APPDATA: "C:\\u\\Roaming", LocalAppData: "C:\\u\\Local", TEMP: "C:\\t", PATHEXT: ".EXE", ANTHROPIC_API_KEY: "sk", IdaDir: "C:\\IDA" },
+		"/r",
+		{ kind: "project", dir: "/plugin", source: "s" },
+		"win32",
+	);
+	assert.deepEqual(
+		Object.keys(win).filter((k) => !k.startsWith("IDA_") && k !== "UV_PROJECT_ENVIRONMENT" && k !== "PYTHONDONTWRITEBYTECODE").sort(),
+		["APPDATA", "IDADIR", "LOCALAPPDATA", "PATH", "PATHEXT", "SYSTEMROOT", "TEMP"],
+	);
+	assert.equal(serverEnvironment({ SystemRoot: "C:\\Windows" }, "/r", { kind: "uvx", source: "s" }, "linux").SystemRoot, undefined);
 	assert.deepEqual(serverLaunch({ kind: "uvx", source: "s" }, { uv: "/bin/uv", uvx: "/bin/uvx", root: "/r" }).args, ["ida-mcp", "stdio", "--agent=pi-security"]);
 });
 
@@ -166,7 +224,7 @@ test("analysis copies: one per content, reused by name or by path, never next to
 		writeFileSync(join(target, "c bin"), "other");
 		const a = await analysisCopy(join(target, "a.bin"), store);
 		assert.equal(a.reused, false);
-		assert.match(a.copy, /store\/[0-9a-f]{64}\/a\.bin$/);
+		assert.match(a.copy, P(/store\/[0-9a-f]{64}\/a\.bin$/));
 		assert.equal(readFileSync(a.copy, "utf8"), "same bytes");
 		const b = await analysisCopy(join(target, "b.bin"), store);
 		assert.equal(b.copy, a.copy, "the same content shares one copy and one database");
@@ -221,7 +279,7 @@ test("worker tools: open a copy, cap the timeout, cut long output, refuse while 
 		writeFileSync(join(dir, "bin", "app"), "\x7fELF fake");
 		const opened = JSON.parse((await tools.get("ida_open_database")!.execute("1", { path: "bin/app", load_options: { processor: "arm" } })).content[0]!.text);
 		assert.equal(opened.original, join(dir, "bin", "app"));
-		assert.match(opened.analyzed_copy, /\.pi-security\/ida\/store\/[0-9a-f]{64}\/app$/);
+		assert.match(opened.analyzed_copy, P(/\.pi-security\/ida\/store\/[0-9a-f]{64}\/app$/));
 		assert.equal(opened.instance_id, "inst1");
 		assert.equal(opened.database, "new");
 		const open = calls().find((c) => c.tool === "open_database")!;
@@ -234,7 +292,7 @@ test("worker tools: open a copy, cap the timeout, cut long output, refuse while 
 		assert.equal((await tools.get("ida_reference")!.execute("3", { query: "xrefs" })).content[0]!.text, "reference for xrefs");
 		await assert.rejects(tools.get("ida_execute_python")!.execute("4", { code: "FAIL" }), /NameError/);
 		const big = (await tools.get("ida_execute_python")!.execute("5", { code: "BIG" })).content[0]!.text;
-		assert.match(big, /output cut at 30000 of \d+ characters; the whole output is in .*artifacts\/ida\/ida_execute_python-/);
+		assert.match(big, P(/output cut at 30000 of \d+ characters; the whole output is in .*artifacts\/ida\/ida_execute_python-/));
 		await assert.rejects(tools.get("ida_open_database")!.execute("6", { path: "bin/none" }), /is not a file/);
 		refusal = "IDA is not allowed by policy v3 (no active allow ida.use rule)";
 		await assert.rejects(tools.get("ida_execute_python")!.execute("7", { code: "1" }), /pi-security: IDA is not allowed by policy v3/);
@@ -245,6 +303,7 @@ test("worker tools: open a copy, cap the timeout, cut long output, refuse while 
 		assert.deepEqual(workerPrompt({ ida: { maxTimeoutSeconds: 30 } }).match(/at most 30 s/)?.[0], "at most 30 s");
 	} finally {
 		await session.close();
+		await session.exited();
 		cleanup();
 	}
 });
@@ -285,8 +344,14 @@ test("ending IDA: only processes whose command line names pi-security's IDA dire
 		assert.deepEqual(ownedIda(root).map((p) => p.pid).sort(), [polite, stubborn].sort());
 		assert.deepEqual(ownedIda(root, new Set([join(root, "store", "b", "b.i64")])).map((p) => p.pid), [stubborn]);
 		const r = await endIda(ownedIda(root), root, 1000);
-		assert.deepEqual(r.terminated, [polite]);
-		assert.deepEqual(r.killed, [stubborn]);
+		if (GRACEFUL_END) {
+			assert.deepEqual(r.terminated, [polite]);
+			assert.deepEqual(r.killed, [stubborn]);
+		} else {
+			// Windows: no process can be asked to exit; both are ended at once.
+			assert.deepEqual(r.terminated, []);
+			assert.deepEqual(r.killed.sort(), [polite, stubborn].sort());
+		}
 		await sleep(200);
 		assert.equal(alive(polite), false);
 		assert.equal(alive(stubborn), false);
@@ -314,6 +379,7 @@ test("calls made in the same turn as ida_open_database wait for the database to 
 		assert.match((await tools.get("ida_execute_python")!.execute("4", { code: "1" })).content[0]!.text, /^result: 42/);
 	} finally {
 		await session.close();
+		await session.exited();
 		cleanup();
 	}
 });
@@ -327,7 +393,7 @@ test("a session closed while its server is starting does not leave the server ru
 		await session.close();
 		assert.match(String(await starting), /the IDA session has ended/);
 		await sleep(2500);
-		const left = (await import("node:child_process")).execFileSync("ps", ["-axo", "command="], { encoding: "utf8" }).split("\n").filter((l) => l.includes("fake-ida-server") && l.includes(dir));
+		const left = commandLines().filter((l) => l.includes("fake-ida-server") && l.includes(dir));
 		assert.deepEqual(left, []);
 		await assert.rejects(session.call("reference", { query: "x" }, { timeoutMs: 1000 }), /has ended/);
 	} finally {
@@ -357,7 +423,7 @@ test("a worker that ends in the middle of an IDA call cancels it and ends the ID
 		assert.deepEqual(closed.ended, [ida]);
 		assert.match(String(await stuck), /abort/i);
 		await sleep(500);
-		assert.equal(alive(ida), false, "SIGTERM ended it (the real IDA saves first)");
+		assert.equal(alive(ida), false, GRACEFUL_END ? "SIGTERM ended it (the real IDA saves first)" : "it was ended");
 
 		// Idle at the end: IDA is left to close the database itself when its lease goes.
 		const second = fakeSession(join(dir, "other", ".pi-security", "ida"), { FAKE_IDA_SPAWN: pidFile });
@@ -368,6 +434,7 @@ test("a worker that ends in the middle of an IDA call cancels it and ends the ID
 		second.session.noteDatabase(join(root2, "store", "s", "app"));
 		const ida2 = Number(readFileSync(pidFile, "utf8"));
 		assert.deepEqual((await second.session.close()).ended, []);
+		await Promise.all([session.exited(), second.session.exited()]);
 		assert.equal(alive(ida2), true);
 		process.kill(ida2, "SIGKILL");
 	} finally {
@@ -377,24 +444,31 @@ test("a worker that ends in the middle of an IDA call cancels it and ends the ID
 
 // Runs against the IDA of this machine: PI_SECURITY_TEST_IDA=1 npm test
 test("with the installed IDA: self-test, analysis of a copy through the worker tools, and a stuck call ended with the database saved", { skip: process.env.PI_SECURITY_TEST_IDA !== "1" }, async () => {
-	const a = idaAvailability();
+	const a = idaAvailability(process.env.PI_SECURITY_TEST_IDA_MCP ? { configured: process.env.PI_SECURITY_TEST_IDA_MCP } : {});
 	assert.ok(a.ok, a.ok ? "" : a.reason);
 	const { dir, cleanup } = temp();
 	const root = join(dir, ".pi-security", "ida");
 	try {
 		assert.equal(await idaSelfTest(a, root), undefined);
-		mkdirSync(join(dir, "src"));
-		writeFileSync(join(dir, "src", "t.c"), 'int check(int x) { return x * 7 == 42; }\nint main(int c, char **v) { return check(c); }\n');
-		const { execFileSync } = await import("node:child_process");
-		execFileSync("cc", ["-O0", "-o", join(dir, "t"), join(dir, "src", "t.c")]);
+		if (WINDOWS) {
+			// No compiler to count on: a small program of Windows itself.
+			copyFileSync(join(process.env.SystemRoot ?? "C:\\Windows", "System32", "whoami.exe"), join(dir, "t"));
+		} else {
+			mkdirSync(join(dir, "src"));
+			writeFileSync(join(dir, "src", "t.c"), 'int check(int x) { return x * 7 == 42; }\nint main(int c, char **v) { return check(c); }\n');
+			execFileSync("cc", ["-O0", "-o", join(dir, "t"), join(dir, "src", "t.c")]);
+		}
 		const session = new IdaSession({ launch: serverLaunch(a.server, { uv: a.uv, ...(a.uvx ? { uvx: a.uvx } : {}), root }), root, clientName: "test" });
 		const tools = new Map(idaToolDefinitions({ session: async () => session, refusal: () => undefined, cwd: dir, root, artifactDir: join(dir, "art"), maxTimeoutSeconds: 20 }).map((t) => [t.name, t]));
 		const opened = JSON.parse((await tools.get("ida_open_database")!.execute("1", { path: "t" })).content[0]!.text);
-		assert.match(opened.analyzed_copy, /store\/[0-9a-f]{64}\/t$/);
-		const code = "f = next(f for f in db.functions if db.functions.get_name(f) in ('check', '_check'))\ndb.functions.set_name(f, 'renamed_check')\nstr(db.functions.get_pseudocode(f))";
+		assert.match(opened.analyzed_copy, P(/store\/[0-9a-f]{64}\/t$/));
+		const pick = WINDOWS ? "f = next(iter(db.functions))" : "f = next(f for f in db.functions if db.functions.get_name(f) in ('check', '_check'))";
+		const code = `${pick}\ndb.functions.set_name(f, 'renamed_check')\nstr(db.functions.get_pseudocode(f))`;
 		const ran = (await tools.get("ida_execute_python")!.execute("2", { code })).content[0]!.text;
 		assert.match(ran, /renamed_check|42/);
 		assert.deepEqual(readdirSync(dir).filter((n) => /\.(i64|id0)$/.test(n)), [], "nothing next to the original");
+		// Windows: IDA is ended without saving, so what must survive is saved first.
+		if (!GRACEFUL_END) await tools.get("ida_save_database")!.execute("2b", {});
 		void tools.get("ida_execute_python")!.execute("3", { code: "import time\ntime.sleep(600)" }).catch(() => {});
 		await sleep(1500);
 		const { ended } = await session.close();
@@ -402,13 +476,14 @@ test("with the installed IDA: self-test, analysis of a copy through the worker t
 		const deadline = Date.now() + 15_000;
 		while (ownedIda(root).length && Date.now() < deadline) await sleep(250);
 		assert.deepEqual(ownedIda(root), []);
-		assert.ok(existsSync(`${opened.analyzed_copy}.i64`), "IDA saved the database when told to exit");
+		assert.ok(existsSync(`${opened.analyzed_copy}.i64`), GRACEFUL_END ? "IDA saved the database when told to exit" : "the database saved before");
 		const again = new IdaSession({ launch: serverLaunch(a.server, { uv: a.uv, root }), root, clientName: "test2" });
 		await again.call("open_database", { path: opened.analyzed_copy }, { timeoutMs: 120_000 });
 		const kept = await again.call("execute_python", { code: "'renamed_check' in [db.functions.get_name(f) for f in db.functions]" }, { timeoutMs: 120_000 });
 		assert.equal((kept.structured as { result?: unknown }).result, true, "the rename made before the stuck call was saved");
 		await again.call("close_database", {}, { timeoutMs: 60_000 });
 		await again.close();
+		await Promise.all([session.exited(), again.exited()]);
 	} finally {
 		const deadline = Date.now() + 10_000;
 		while (ownedIda(root).length && Date.now() < deadline) await sleep(250);

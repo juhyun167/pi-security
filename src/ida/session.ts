@@ -19,6 +19,11 @@ export interface IdaLaunch {
 
 /** Variables of pi's environment the server and IDA may see; model credentials and the rest stay out. */
 const PASSED = new Set(["HOME", "PATH", "USER", "LOGNAME", "SHELL", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TERM"]);
+/**
+ * Windows: what Python, uv, and IDA need there. APPDATA holds IDA's user directory (its license and
+ * ida-config.json), SYSTEMROOT is needed for sockets and random numbers.
+ */
+const PASSED_WINDOWS = new Set(["SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "USERNAME", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES", "TEMP", "TMP", "PATHEXT", "COMSPEC", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS"]);
 const PASSED_PREFIX = /^(IDA|HEXRAYS_|UV_)/;
 /**
  * Passed prefixes also cover credentials (UV_PUBLISH_TOKEN, UV_INDEX_<NAME>_PASSWORD, an index URL with
@@ -33,12 +38,15 @@ const OWN = new Set(["IDA_NEXUS_STATE_DIR", "IDA_MCP_STATE_DIR", "UV_PROJECT_ENV
  * The server's environment. Python code run in IDA can read it, so only what the server, uv, and IDA
  * need is passed (docs/DESIGN.md §34.5).
  */
-export function serverEnvironment(base: NodeJS.ProcessEnv, root: string, server: IdaServer): Record<string, string> {
+export function serverEnvironment(base: NodeJS.ProcessEnv, root: string, server: IdaServer, platform: NodeJS.Platform = process.platform): Record<string, string> {
 	const p = idaPaths(root);
 	const env: Record<string, string> = {};
-	for (const [k, v] of Object.entries(base)) {
+	const windows = platform === "win32";
+	for (const [key, v] of Object.entries(base)) {
+		// Windows names have no case: Path is PATH. They are passed in upper case, once.
+		const k = windows ? key.toUpperCase() : key;
 		if (typeof v !== "string" || v === "" || OWN.has(k)) continue;
-		if (PASSED.has(k) || (PASSED_PREFIX.test(k) && !CREDENTIAL_NAME.test(k) && !CREDENTIAL_VALUE.test(v))) env[k] = v;
+		if (PASSED.has(k) || (windows && PASSED_WINDOWS.has(k)) || (PASSED_PREFIX.test(k) && !CREDENTIAL_NAME.test(k) && !CREDENTIAL_VALUE.test(v))) env[k] = v;
 	}
 	env.IDA_NEXUS_STATE_DIR = p.nexus;
 	env.IDA_MCP_STATE_DIR = p.mcp;
@@ -93,6 +101,8 @@ export class IdaSession {
 	/** Databases this worker opened, for ending only their IDA processes. */
 	private readonly databases = new Set<string>();
 	private readonly opts: IdaSessionOptions;
+	/** Settles when the server of a closed session has exited (or was told to). */
+	private closing: Promise<void> = Promise.resolve();
 
 	constructor(opts: IdaSessionOptions) {
 		this.opts = opts;
@@ -199,7 +209,15 @@ export class IdaSession {
 			ended = endIdaDetached(ownedIda(this.opts.root, this.databases), this.opts.root, 8000, this.opts.node);
 		}
 		// Closing stdin ends an idle server at once; the SDK escalates to signals for one that does not end.
-		void client.close().catch(() => {});
+		this.closing = client.close().catch(() => {});
 		return { ended };
+	}
+
+	/**
+	 * Wait for the server of a closed session to exit. Needed before its working directory is removed:
+	 * Windows refuses to delete the directory of a running process.
+	 */
+	exited(): Promise<void> {
+		return this.closing;
 	}
 }

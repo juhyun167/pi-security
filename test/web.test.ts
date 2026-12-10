@@ -311,7 +311,7 @@ test("the enforcer refuses the web UI port even where the policy allows loopback
 test("the web UI's record cannot be changed from the sandbox or with pi's file tools while it exists", { skip }, async () => {
 	const { PolicyEnforcer } = await import("../src/policy/enforcer.ts");
 	const e = new PolicyEnforcer({ db: () => t.db, runId: () => runId, actor: "worker", cwd: t.dir, protectedPaths: [t.path], resolve: async () => [] });
-	const web = (fs: { denyWrite: string[] }) => fs.denyWrite.some((p) => p.endsWith("/.pi-security/web.json"));
+	const web = (fs: { denyWrite: string[] }) => fs.denyWrite.some((p) => /[\\/]\.pi-security[\\/]web\.json$/.test(p));
 	assert.ok(web(e.sandboxFs()));
 	assert.match(e.checkRecordWrite(".pi-security/web.json") ?? "", /record file/);
 	const t4 = tempDb();

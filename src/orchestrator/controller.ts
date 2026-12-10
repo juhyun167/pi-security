@@ -13,6 +13,7 @@ import { Text } from "@earendil-works/pi-tui";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
 import { BINDING_NAMESPACE, recordFiles, type WorkerBinding } from "../child/worker-ext.ts";
 import { loadConfig, type PiSecurityConfig, PLANNER_THINKING_LEVELS } from "../config.ts";
 import { ActivityRecorder, messageText } from "../core/activity.ts";
@@ -1099,7 +1100,7 @@ export class SecurityReviewController {
 			tools: ["read", "grep", "find", "ls", "bash", "write", ...(browser ? ["browser"] : []), ...(ida ? IDA_TOOL_NAMES : []), ...(this.webTools?.tools ?? []), ...WORKER_TOOLS.map((t) => t.name)],
 			extensions: [],
 			subagentOnlyExtensions: [
-				join(new URL("..", import.meta.url).pathname, "child", "worker-ext.ts"),
+				join(fileURLToPath(new URL("..", import.meta.url)), "child", "worker-ext.ts"),
 				...(this.webTools ? [this.webTools.extension] : []),
 				...this.config.workerExtensions,
 			],
@@ -2556,7 +2557,7 @@ export class SecurityReviewController {
 	/** What pi-security keeps for IDA in this directory (docs/DESIGN.md §34.4), for the Runs tab. */
 	idaStoreLine(): string | undefined {
 		const s = storeSummary(this.idaRoot);
-		return s ? `${s.binaries} binar${s.binaries === 1 ? "y" : "ies"} with their IDA databases, ${formatBytes(s.bytes)} in ${relative(this.cwd, this.idaRoot)}/ (shared by all runs)` : undefined;
+		return s ? `${s.binaries} binar${s.binaries === 1 ? "y" : "ies"} with their IDA databases, ${formatBytes(s.bytes)} in ${relative(this.cwd, this.idaRoot).replace(/\\/g, "/")}/ (shared by all runs)` : undefined;
 	}
 
 	/**
@@ -2571,7 +2572,7 @@ export class SecurityReviewController {
 		if (running.length) return { error: `IDA is still running for pi-security (process ${running.map((p) => p.pid).join(", ")}); try again in a minute` };
 		try {
 			removeStore(this.idaRoot);
-			return { message: `pi-security: deleted ${relative(this.cwd, this.idaRoot)}/ (analysis copies, IDA databases, ida-mcp logs).` };
+			return { message: `pi-security: deleted ${relative(this.cwd, this.idaRoot).replace(/\\/g, "/")}/ (analysis copies, IDA databases, ida-mcp logs).` };
 		} catch (error) {
 			return { error: (error as Error).message };
 		}
@@ -2726,7 +2727,7 @@ export class SecurityReviewController {
 			systemPrompt: plannerPrompt(language, this.config.maxWorkers, this.browserState(), !!this.webTools?.tools.length, this.idaState()),
 			systemPromptMode: "replace" as const,
 			tools: ["read", "grep", "find", "ls", ...plannerToolDeclarations().map((t) => t.name)],
-			subagentOnlyExtensions: [join(new URL("..", import.meta.url).pathname, "child", "planner-ext.ts")],
+			subagentOnlyExtensions: [join(fileURLToPath(new URL("..", import.meta.url)), "child", "planner-ext.ts")],
 			defaultContext: "fresh" as const,
 			defaultTimeoutMs: (this.config.plannerTimeoutMinutes + 1) * 60_000,
 			inheritProjectContext: false,
