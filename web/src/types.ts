@@ -261,6 +261,8 @@ export interface Ask {
 	lead?: string;
 	text?: string;
 	facts?: Array<[string, string]>;
+	/** A scope draft's goals, each with what it takes to prove it. */
+	goals?: Array<{ text: string; criteria: string; completion: "any" | "exhaustive" }>;
 	rules?: AskRule[];
 	all_rules?: AskRule[];
 	advisories?: string[];

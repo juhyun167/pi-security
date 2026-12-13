@@ -40,6 +40,7 @@ import {
 	createRun,
 	getLiveRun,
 	getNodeRow,
+	GOAL_COMPLETIONS,
 	getRun,
 	getRunLanguage,
 	getRunSettings,
@@ -102,6 +103,7 @@ import { type DialogResult, type DialogSpec, SecurityDialog, YES_NO } from "../u
 import { answerAsk, type AskRule, askTitle, askView, closeAsk, createAsk, getAsk, setAskAutoAt } from "../core/asks.ts";
 import { AUTO_RETRY_MINUTES, type AutoComplete, autoContext, autoJudge, type AutoOption, autoRetryable } from "./auto.ts";
 import { policyApprovalSections } from "../ui/policy-view.ts";
+import { type ScopeGoal, scopeConfirmSections, scopeConfirmText } from "../ui/scope-view.ts";
 import { SecurityPanel, type PanelTab, type WebEntry } from "../ui/panel.ts";
 import { CONTROL_NOTICE_TYPE, guardContext, isWorkerNotice, WORKER_AGENT, WORKER_BROWSER_AGENT, workerAgentName } from "./context-guard.ts";
 import { detectWebTools, matchesWorkerRun, plannerToolsReady, selectTools, subagentControlTarget, type ToolInfoLike } from "./policy.ts";
@@ -564,8 +566,22 @@ export class SecurityReviewController {
 					draft: {
 						type: "string",
 						minLength: 20,
-						description:
-							"Targets, modes, in and out of scope, assumptions, and goals with success criteria, as plain text. Say for each goal whether it is exhaustive (every instance is to be found), so the user confirms that too",
+						description: "Targets, modes, in and out of scope, and assumptions, as plain text",
+					},
+					goals: {
+						type: "array",
+						maxItems: 8,
+						description: "The goals as define_run records them; required in a first scope",
+						items: {
+							type: "object",
+							properties: {
+								text: { type: "string", minLength: 3 },
+								success_criteria: { type: "string", minLength: 3 },
+								completion: { type: "string", enum: [...GOAL_COMPLETIONS], description: "exhaustive when every instance is to be found" },
+							},
+							required: ["text", "success_criteria", "completion"],
+							additionalProperties: false,
+						},
 					},
 					questions: {
 						type: "array",
@@ -2988,7 +3004,7 @@ export class SecurityReviewController {
 	 * confirm_scope: the open questions one by one, then the draft with the answers for confirmation. Only an
 	 * explicit Yes is recorded as the confirmation define_run needs; a rejection withdraws an earlier one.
 	 */
-	async confirmScope(toolCallId: string, params: { draft?: unknown; questions?: unknown }, ctx: ExtensionContext): Promise<Record<string, unknown>> {
+	async confirmScope(toolCallId: string, params: { draft?: unknown; goals?: unknown; questions?: unknown }, ctx: ExtensionContext): Promise<Record<string, unknown>> {
 		const db = this.db;
 		const run = this.run();
 		if (!db || !run || !isLive(run)) throw new ReviewError("there is no live security review run in this session");
@@ -2996,7 +3012,17 @@ export class SecurityReviewController {
 		if (run.status !== "scoping" && listIntents(db, run.id).some((i) => i.state !== "open"))
 			throw new ReviewError("the scope can no longer be confirmed because intents have already been dispatched");
 		const draft = String(params?.draft ?? "").trim();
-		if (draft.length < 20) throw new ReviewError("draft is required: the scope and goals as the user should read them");
+		if (draft.length < 20) throw new ReviewError("draft is required: the scope as the user should read it");
+		const goals = (Array.isArray(params?.goals) ? params.goals : []).map((g: any, i: number): ScopeGoal => {
+			const text = String(g?.text ?? "").trim();
+			const success_criteria = String(g?.success_criteria ?? "").trim();
+			if (!text || !success_criteria) throw new ReviewError(`goals[${i}] needs text and success_criteria`);
+			if (!(GOAL_COMPLETIONS as readonly string[]).includes(g?.completion)) throw new ReviewError(`goals[${i}].completion must be one of ${GOAL_COMPLETIONS.join(", ")}`);
+			return { text, success_criteria, completion: g.completion };
+		});
+		if (goals.length > 8) throw new ReviewError("list at most 8 goals");
+		if (!goals.length && !run.scope_confirmed_at)
+			throw new ReviewError("goals is required: list every goal with its success criteria and completion, so the user confirms what will be proved and how");
 		const questions = (Array.isArray(params?.questions) ? params.questions : []) as Array<{ question?: unknown; options?: unknown }>;
 		if (questions.length > 3) throw new ReviewError("ask at most 3 questions");
 		const asked = questions.map((q, i) => {
@@ -3042,7 +3068,8 @@ export class SecurityReviewController {
 			if (answers.length === asked.length) {
 				const answer = await this.ask(ctx, {
 					title: `pi-security: scope and goals of run #${run.id}`,
-					body: [draft, ...(answers.length ? ["", "Your answers:", ...answers.map((a) => `- ${a.question} → ${a.answer}`)] : [])].join("\n"),
+					body: scopeConfirmText(draft, goals, answers),
+					sections: (theme) => scopeConfirmSections(theme, draft, goals, answers),
 					question: answers.length ? "Confirm this scope and these goals, with your answers applied?" : "Confirm this scope and these goals?",
 					choices: YES_NO,
 					cancel: 1,
@@ -3052,6 +3079,7 @@ export class SecurityReviewController {
 						who: "Scope",
 						title: "Confirm the scope and goals?",
 						text: draft,
+						goals: goals.map((g) => ({ text: g.text, criteria: g.success_criteria, completion: g.completion })),
 						facts: answers.map((a) => [a.question, a.answer] as [string, string]),
 						labels: ["Confirm", "Ask for changes"],
 						...(asked.length ? { step: [asked.length + 1, asked.length + 1] as [number, number] } : {}),
@@ -3077,7 +3105,7 @@ export class SecurityReviewController {
 		}
 		setPendingConfirmation(db, run.id, {
 			tool_call_id: toolCallId,
-			questions: { draft, questions: asked },
+			questions: { draft, ...(goals.length ? { goals } : {}), questions: asked },
 			answers: ["Confirmed.", ...answers.map((a) => `${a.question} → ${a.answer}`)].join("\n"),
 			at: nowIso(),
 		});

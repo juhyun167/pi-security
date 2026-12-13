@@ -162,41 +162,52 @@ test("confirm_scope asks the open questions, then the draft; only a Yes is the c
 		await t.command("Review the sample service");
 		const tool = t.pi.tools.get("confirm_scope");
 		const input = { scope: { targets: [{ kind: "repository", locator: t.cwd }], modes: ["source_review"] }, goals: [{ text: "g", success_criteria: "c" }] };
-		const draft = "Targets: this repository (source review).\nGoals: access control of the admin API.";
+		const draft = "Targets: this repository (source review).\nOut of scope: the mobile app.";
+		const goals = [
+			{ text: "Every IDOR in the admin API", success_criteria: "each admin endpoint is tested with two accounts", completion: "exhaustive" },
+			{ text: "Session tokens are signed", success_criteria: "token issuance is reviewed", completion: "any" },
+		];
 		const questions = [{ question: "Include the billing service?", options: [{ label: "Yes", description: "review it too" }, { label: "No" }] }];
 
 		// Rejected with feedback: nothing is recorded, and the feedback goes back to the model.
 		t.ctx.ui.select = async (_title: string, options: string[]) => options[1];
 		t.ctx.ui.confirm = async () => false;
 		t.ctx.ui.input = async () => "leave the mobile app out";
-		let result = (await tool.execute("c1", { draft, questions }, undefined, undefined, t.ctx)).details;
+		let result = (await tool.execute("c1", { draft, goals, questions }, undefined, undefined, t.ctx)).details;
 		assert.equal(result.confirmed, false);
 		assert.equal(result.feedback, "leave the mobile app out");
 		assert.deepEqual(result.answers, [{ question: "Include the billing service?", answer: "No" }]);
 		assert.throws(() => defineRun(t.db(), t.runId(), input), /confirm_scope/);
-		assert.match(t.ctx.dialogs.at(-1), /Your answers:/);
+		const shown = t.ctx.dialogs.at(-1)!.replace(/[\s│]+/g, " ");
+		assert.match(shown, /Your answers Include the billing service\? → No/);
+		assert.match(shown, /1\. Every IDOR in the admin API\s+Exhaustive · each admin endpoint is tested with two accounts\s+2\. Session tokens are signed\s+Standard · token issuance is reviewed/);
+		assert.match(shown, /Exhaustive: every instance is to be found/);
 
 		// A typed answer, then Yes: the confirmation is stored with the draft and the answers.
 		t.ctx.ui.select = async (_title: string, options: string[]) => options.at(-1);
 		t.ctx.ui.input = async () => "only its invoice endpoints";
 		t.ctx.ui.confirm = async () => true;
-		result = (await tool.execute("c2", { draft, questions }, undefined, undefined, t.ctx)).details;
+		result = (await tool.execute("c2", { draft, goals, questions }, undefined, undefined, t.ctx)).details;
 		assert.equal(result.confirmed, true);
 		assert.deepEqual(result.answers, [{ question: "Include the billing service?", answer: "only its invoice endpoints" }]);
 		assert.match(result.next, /request_policy_approval/);
 		const stored = JSON.parse(getRun(t.db(), t.runId())!.pending_confirmation!);
 		assert.equal(stored.tool_call_id, "c2");
 		assert.equal(stored.questions.draft, draft);
+		assert.deepEqual(stored.questions.goals.map((g: { completion: string }) => g.completion), ["exhaustive", "any"]);
 		assert.match(stored.answers, /only its invoice endpoints/);
 
 		// A later draft the user does not confirm withdraws the earlier confirmation.
 		t.ctx.ui.confirm = async () => false;
 		t.ctx.ui.input = async () => "";
-		result = (await tool.execute("c3", { draft }, undefined, undefined, t.ctx)).details;
+		result = (await tool.execute("c3", { draft, goals }, undefined, undefined, t.ctx)).details;
 		assert.equal(result.confirmed, false);
 		assert.equal(getRun(t.db(), t.runId())!.pending_confirmation, null);
 
-		await assert.rejects(tool.execute("c4", { draft, questions: [{ question: "Which?", options: [{ label: "only one" }] }] }, undefined, undefined, t.ctx), /2-4 options/);
+		await assert.rejects(tool.execute("c4", { draft, goals, questions: [{ question: "Which?", options: [{ label: "only one" }] }] }, undefined, undefined, t.ctx), /2-4 options/);
+		// A first scope lists its goals, each with what it takes to prove it.
+		await assert.rejects(tool.execute("c5", { draft }, undefined, undefined, t.ctx), /goals is required/);
+		await assert.rejects(tool.execute("c6", { draft, goals: [{ text: "g1", success_criteria: "c1", completion: "all" }] }, undefined, undefined, t.ctx), /goals\[0\]\.completion must be one of any, exhaustive/);
 	} finally {
 		await t.cleanup();
 	}
@@ -218,12 +229,20 @@ test("a question is open in pi and for the web UI at once; the page's answer clo
 						});
 					})
 				: Promise.resolve(undefined);
-		const draft = "Targets: this repository (source review).\nGoals: access control of the admin API.";
-		const waiting = t.pi.tools.get("confirm_scope").execute("c1", { draft }, undefined, undefined, t.ctx);
+		const draft = "Targets: this repository (source review).\nOut of scope: the mobile app.";
+		const goals = [
+			{ text: "Every IDOR in the admin API", success_criteria: "each admin endpoint is tested with two accounts", completion: "exhaustive" },
+			{ text: "Session tokens are signed", success_criteria: "token issuance is reviewed", completion: "any" },
+		];
+		const waiting = t.pi.tools.get("confirm_scope").execute("c1", { draft, goals }, undefined, undefined, t.ctx);
 		await sleep(20);
 		const [ask] = shownAsks(t.db());
 		assert.ok(ask && open === 1, "asked in both places");
 		assert.deepEqual([ask.view.who, ask.view.title, ask.view.text, ask.view.run_id], ["Scope", "Confirm the scope and goals?", draft, t.runId()]);
+		assert.deepEqual(ask.view.goals, [
+			{ text: "Every IDOR in the admin API", criteria: "each admin endpoint is tested with two accounts", completion: "exhaustive" },
+			{ text: "Session tokens are signed", criteria: "token issuance is reviewed", completion: "any" },
+		]);
 		assert.deepEqual(ask.view.choices.map((c) => c.label), ["Confirm", "Ask for changes"]);
 		assert.equal(ask.view.feedback?.required, false);
 
@@ -239,7 +258,7 @@ test("a question is open in pi and for the web UI at once; the page's answer clo
 				const dialog = factory({ requestRender: () => {}, terminal: { rows: 40 } }, { fg: (_c: unknown, s: string) => s, bold: (s: string) => s }, undefined, resolve);
 				if (options?.blocked) setTimeout(() => dialog.handleInput("\r"), 20);
 			});
-		const again = (await t.pi.tools.get("confirm_scope").execute("c2", { draft }, undefined, undefined, t.ctx)).details;
+		const again = (await t.pi.tools.get("confirm_scope").execute("c2", { draft, goals }, undefined, undefined, t.ctx)).details;
 		assert.equal(again.confirmed, true);
 		const last = shownAsks(t.db()).at(-1)!;
 		assert.deepEqual([last.state, last.via, last.answer?.label], ["answered", "pi", "Confirm"]);
@@ -3012,7 +3031,7 @@ test("auto mode never answers while a new run is being scoped", async () => {
 		assert.equal(getRun(t.db(), t.runId())!.auto_mode, 1);
 		const pi = nobodyThere(t.ctx);
 		t.controller.autoWaitMs = 20;
-		void t.pi.tools.get("confirm_scope").execute("c1", { draft: "Targets: this repository (source review).\nGoals: access control." }, undefined, undefined, t.ctx);
+		void t.pi.tools.get("confirm_scope").execute("c1", { draft: "Targets: this repository (source review).", goals: [{ text: "Access control", success_criteria: "each route reviewed", completion: "any" }] }, undefined, undefined, t.ctx);
 		void t.pi.tools.get("request_policy_approval").execute("p1", { rules: [{ effect: "allow", action: "net.connect", host: "localhost", ports: "8080" }], reason: "the target" }, undefined, undefined, t.ctx);
 		await sleep(150);
 		assert.deepEqual([asked, pi.open()], [0, 2]);

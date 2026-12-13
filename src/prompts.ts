@@ -102,7 +102,8 @@ const FRONT_SCOPING = `## Scoping (current phase)
   of the admin API enforces tenant ownership; success = each endpoint in scope is
   reviewed and either a finding or a negative fact with evidence is recorded."
 - Confirm the draft with the user using confirm_scope before recording it. Put
-  the targets, modes, out-of-scope items, and goals in draft, and any open
+  the targets, modes, and out-of-scope items in draft, the goals in goals
+  (completion exhaustive when the user asks for every instance), and any open
   ambiguities into questions of the same call (up to 3). If the user does not
   confirm, revise with their feedback and call it again.
 - Then call request_policy_approval with the rules that follow from the confirmed
@@ -123,8 +124,8 @@ records stay as they are; you add what the instruction asks for.
   and any change to the scope. Add at least one goal when every goal is resolved
   (the run ends when its last goal is); add none when the instruction only
   redirects work toward goals still open.
-- Confirm the draft with the user using confirm_scope. If the policy must
-  change, call request_policy_approval too.
+- Confirm the draft with the user using confirm_scope, new goals in its goals.
+  If the policy must change, call request_policy_approval too.
 - Call define_run with only the new goals and plan steps (scope only if it
   changes). Then end your turn: the planner takes over.`;
 

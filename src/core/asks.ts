@@ -29,6 +29,13 @@ export interface AskRule {
 	change?: "added" | "removed";
 }
 
+/** A goal of a scope draft, with what it takes to prove it (any: evidence for its criteria; exhaustive: every instance). */
+export interface AskGoal {
+	text: string;
+	criteria: string;
+	completion: "any" | "exhaustive";
+}
+
 /** What the page shows for a question: built once by the asking session, so any web server can serve it. */
 export interface AskView {
 	who: string;
@@ -38,6 +45,7 @@ export interface AskView {
 	/** Plain text, shown as written. */
 	text?: string;
 	facts?: Array<[string, string]>;
+	goals?: AskGoal[];
 	rules?: AskRule[];
 	/** The whole policy, one click away, when rules holds only what changes. */
 	all_rules?: AskRule[];
@@ -63,6 +71,7 @@ export interface AskWeb {
 	/** Replaces the dialog's body; "" when the other fields say it all. */
 	text?: string;
 	facts?: Array<[string, string]>;
+	goals?: AskGoal[];
 	rules?: AskRule[];
 	allRules?: AskRule[];
 	advisories?: string[];
@@ -121,6 +130,7 @@ export function askView(spec: AskSpecLike, runId: number | undefined): AskView {
 		...(w.lead ? { lead: w.lead } : spec.web || !spec.question ? {} : { lead: spec.title }),
 		...(text ? { text } : {}),
 		...(pick(w.facts) ? { facts: w.facts } : {}),
+		...(pick(w.goals) ? { goals: w.goals } : {}),
 		...(pick(w.rules) ? { rules: w.rules } : {}),
 		...(pick(w.allRules) ? { all_rules: w.allRules } : {}),
 		...(pick(w.advisories) ? { advisories: w.advisories } : {}),

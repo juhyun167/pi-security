@@ -140,7 +140,7 @@ export function AskWindow({ ask, waiting, now, onClose, onNext, onSent }: { ask:
 	const left = ask.auto_at ? Math.max(0, Math.ceil((Date.parse(ask.auto_at) - now) / 1000)) : undefined;
 	const auto = left === undefined ? undefined : left > 0 ? `answered automatically in ${left} s` : "being answered automatically";
 	const place = ask.step ? `${ask.step[0]} of ${ask.step[1]}` : waiting > 1 ? `${plural(waiting - 1, "more question")} waiting` : "";
-	const has = !!(ask.text || ask.facts || ask.rules || ask.advisories || ask.warnings || ask.note);
+	const has = !!(ask.text || ask.goals || ask.facts || ask.rules || ask.advisories || ask.warnings || ask.note);
 	const label = (i: number) => ask.choices[i]!.label;
 	return (
 		<div class="ask-layer" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
@@ -167,6 +167,7 @@ export function AskWindow({ ask, waiting, now, onClose, onNext, onSent }: { ask:
 				{has && (
 					<div class={`ask__body${more ? " ask__body--more" : ""}`} ref={body} onScroll={measure}>
 						{ask.text && <p class="ask__text">{ask.text}</p>}
+						{ask.goals && <Goals goals={ask.goals} />}
 						{ask.facts && (
 							<dl class="facts">
 								{ask.facts.flatMap(([k, v], i) => [<dt key={`k${i}`}>{k}</dt>, <dd key={`v${i}`}>{v}</dd>])}
@@ -258,6 +259,35 @@ export function AskWindow({ ask, waiting, now, onClose, onNext, onSent }: { ask:
 					</p>
 				)}
 			</div>
+		</div>
+	);
+}
+
+/** What it takes to prove a goal, in the words of the dialog in pi (src/ui/scope-view.ts). */
+const COMPLETION = {
+	any: { label: "Standard", tip: "Proved by evidence that meets its success criteria." },
+	exhaustive: { label: "Exhaustive", tip: "Every instance is to be found: proved only after a further search finds no more." },
+};
+
+/** A scope draft's goals: what each sets out to show, how it is judged, and what proves it. */
+function Goals({ goals }: { goals: NonNullable<Ask["goals"]> }) {
+	return (
+		<div>
+			<p class="ask__label">Goals</p>
+			<ol class="ask__goals">
+				{goals.map((g, i) => (
+					<li key={i}>
+						<span class="ask__goal-num num">{i + 1}</span>
+						<div class="ask__goal-body">
+							<span class="ask__goal-text">{g.text}</span>
+							<span class="ask__goal-criteria">{g.criteria}</span>
+						</div>
+						<span class={`ask__kind${g.completion === "exhaustive" ? " ask__kind--exhaustive" : ""}`} data-tip={COMPLETION[g.completion].tip} tabIndex={0}>
+							{COMPLETION[g.completion].label}
+						</span>
+					</li>
+				))}
+			</ol>
 		</div>
 	);
 }
