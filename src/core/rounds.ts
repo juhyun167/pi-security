@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import { type Db, nowIso, parseJson, transaction } from "./db.ts";
 import { nodeLabel } from "./refs.ts";
-import { addEvent, getNodeRow, type NodeRow, ReviewError, truncate } from "./store.ts";
+import { addEvent, getNodeRow, type NodeRow, openLeadsOf, ReviewError, truncate } from "./store.ts";
 
 type Row = Record<string, any>;
 
@@ -168,11 +168,8 @@ export function openLeads(db: Db, runId: number): Array<{ intent: NodeRow; index
 	const rows = db.prepare("SELECT id FROM nodes WHERE run_id = ? AND kind = 'intent' AND json_extract(body, '$.outcome.leads') IS NOT NULL ORDER BY id").all(runId) as Array<{ id: number }>;
 	for (const r of rows) {
 		const intent = getNodeRow(db, r.id)!;
-		const followed = (db.prepare("SELECT COUNT(*) c FROM edges e JOIN nodes n ON n.id = e.src WHERE e.dst = ? AND e.rel = 'derived_from' AND n.kind = 'intent'").get(r.id) as { c: number }).c;
-		if (followed) continue;
-		((intent.body.outcome?.leads ?? []) as Row[]).forEach((l, i) => {
-			if (!l.disposition) out.push({ intent, index: i + 1, title: String(l.title), evidence: String(l.evidence ?? "") });
-		});
+		const leads = (intent.body.outcome?.leads ?? []) as Row[];
+		for (const index of openLeadsOf(db, intent)) out.push({ intent, index, title: String(leads[index - 1]!.title), evidence: String(leads[index - 1]!.evidence ?? "") });
 	}
 	return out;
 }

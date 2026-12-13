@@ -60,7 +60,9 @@ const size = (tools: ToolText[]) => tools.reduce((n, t) => n + t.text.length, 0)
 // Ceilings in characters. They keep later edits from growing the requests unnoticed.
 // Raised from 15,700: the scope confirmation is pi-security's own tool (confirm_scope), counted here. The
 // ask_user_question tool of another extension it replaces was not counted, and its description was longer.
-const SCOPING_MAX = 16_700;
+// Raised from 16,700: a goal carries its completion (any or exhaustive), which define_run records and
+// confirm_scope shows to the user.
+const SCOPING_MAX = 17_000;
 const ATTENDING_MAX = 15_500;
 const ATTENDING_BROWSER_MAX = 16_700;
 // Raised from 25,500: with behavioral_test in the scope, only a proof of concept that was run confirms a finding.

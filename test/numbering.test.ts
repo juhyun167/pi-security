@@ -8,7 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { openDb, renumberSummary } from "../src/core/db.ts";
 import { idOf, intentDirName, labelOf, parseRef, resolveRef, seqOf } from "../src/core/refs.ts";
 import { SCHEMA_SQL, SCHEMA_VERSION } from "../src/core/schema.ts";
-import { completeIntent, createRun, defineRun, getNodeRow, recordFacts, reportFinding, setRunStatus } from "../src/core/store.ts";
+import { completeIntent, createRun, defineRun, finalizeIntent, getNodeRow, recordFacts, reportFinding, setRunStatus } from "../src/core/store.ts";
 import { invokeTool, PLANNER_TOOLS, type ToolContext, WORKER_TOOLS } from "../src/mcp/tools.ts";
 import { activeRun, confirm, tempDb, tempDir } from "./helpers.ts";
 
@@ -146,6 +146,8 @@ test("the tools take and give the numbers shown, with the kind where a field tak
 		assert.deepEqual(parents, [old, idOf(t.db, run.id, "fact", 1)]);
 		assert.match(call(planner, "add_intents", { intents: [{ title: "t", objective: "o", done_when: "d", method: "mixed", parent_ids: ["3"] }] }).text, /parent_ids\[0\]: 3 does not say which record it is/);
 
+		assert.match(call(planner, "prove_goal", { goal_id: 1, evidence_ids: ["finding #1"], reason: "checked" }).text, /intent #1 \(running\) still works toward it/);
+		finalizeIntent(t.db, intentId, "done", {}, "system", "ok");
 		const proved = call(planner, "prove_goal", { goal_id: 1, evidence_ids: ["finding #1", "fact #1"], reason: "checked" });
 		assert.equal(proved.isError, false, proved.text);
 		assert.deepEqual(getNodeRow(t.db, idOf(t.db, run.id, "goal", 1)!)!.body.resolution.evidence_ids, [idOf(t.db, run.id, "finding", 1), idOf(t.db, run.id, "fact", 1)]);

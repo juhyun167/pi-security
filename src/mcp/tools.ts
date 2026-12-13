@@ -10,6 +10,7 @@ import { nodeDetail, planOf, presentFact, presentFinding, presentComponent, pres
 import { labelOf, NODE_KINDS, type NodeKind, resolveRef, resolveRefs, seqOf, seqsOf } from "../core/refs.ts";
 import {
 	abandonGoal,
+	GOAL_COMPLETIONS,
 	addIntents,
 	completeIntent,
 	defineRun,
@@ -321,10 +322,23 @@ export const PLANNER_TOOLS: ToolDef[] = [
 	{
 		name: "define_run",
 		description:
-			"Record the user-confirmed scope, goals, and initial plan, and move the run from scoping to active. Requires the user's confirmation through confirm_scope in this run (pi-security stores it itself) and a policy approved through request_policy_approval. Each goal needs text and success_criteria. May be called again only before any intent has been dispatched (it replaces the goals).",
+			"Record the user-confirmed scope, goals, and initial plan, and move the run from scoping to active. Requires the user's confirmation through confirm_scope in this run (pi-security stores it itself) and a policy approved through request_policy_approval. Each goal needs text and success_criteria, and completion as the user confirmed it. May be called again only before any intent has been dispatched (it replaces the goals).",
 		input: {
 			scope: scopeSchema.optional(),
-			goals: z.array(z.object({ text: z.string(), success_criteria: z.string() })).max(8),
+			goals: z
+				.array(
+					z.object({
+						text: z.string(),
+						success_criteria: z.string(),
+						completion: z
+							.enum(GOAL_COMPLETIONS)
+							.optional()
+							.describe(
+								'exhaustive when the user asked for every instance ("all", "every"): the goal is proved only after a search made after its latest finding found no more. Default any.',
+							),
+					}),
+				)
+				.max(8),
 			plan_steps: z.array(planStepSchema).optional(),
 			language: z.string().optional().describe('English name of the language the user writes in, e.g. "Korean", "Japanese", "French"; records and reports of this run are written in it'),
 		},
@@ -409,7 +423,7 @@ export const PLANNER_TOOLS: ToolDef[] = [
 	{
 		name: "prove_goal",
 		description:
-			"Mark an open goal as met. Requires evidence_ids of recorded facts or findings ('fact #7') that directly satisfy the goal's success criteria, and a reason. Cite only what the goal rests on; disputed records are refused. Do not use on partial coverage. When the last open goal is resolved, the run completes.",
+			"Mark an open goal as met. Requires evidence_ids of recorded facts or findings ('fact #7') that directly satisfy the goal's success criteria, and a reason. Cite only what the goal rests on; disputed records are refused. Do not use on partial coverage. Refused while intents serving the goal are unfinished or their leads are open, and for an exhaustive goal until a closing sweep found nothing more (the refusal says what is missing). When the last open goal is resolved, the run completes.",
 		input: { goal_id: num(), evidence_ids: z.array(ref()).min(1), reason: z.string() },
 		handler: (ctx, a) =>
 			withCompletionNote(proveGoal(ctx.db, liveRunId(ctx), one(ctx, a.goal_id, "goal", "goal_id"), many(ctx, a.evidence_ids, ["fact", "finding"], "evidence_ids")!, a.reason)),

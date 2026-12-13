@@ -183,6 +183,7 @@ test("duplicate findings: similarity hint, triage moves goal evidence and compon
 		const a = reportFinding(t.db, intentId, { ...base, title: "Session tokens are unsigned and forgeable", affected_component_ids: [ids.fn!] });
 		const b = reportFinding(t.db, intentId, { ...base, title: "Session token is unsigned base64 user id" });
 		assert.deepEqual(similarFindings(t.db, b.id), [a.id]);
+		finalizeIntent(t.db, intentId, "done", {}, "system", "ok");
 		proveGoal(t.db, run.id, goalIds[0]!, [b.id], "via b");
 		assert.throws(() => setFindingState(t.db, run.id, b.id, { state: "duplicate", reason: "same" }), /duplicate_of/);
 		setFindingState(t.db, run.id, b.id, { state: "duplicate", duplicate_of: a.id, reason: "same root cause" });

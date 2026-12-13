@@ -14,6 +14,8 @@ import {
 	getNodeRow,
 	getRun,
 	getScope,
+	goalCompletion,
+	goalProgress,
 	goalsProvedBy,
 	intentCounts,
 	listOpenDisputes,
@@ -252,9 +254,30 @@ function goalView(db: Db, g: NodeRow): Row {
 		id: g.seq,
 		text: g.title,
 		success_criteria: g.body.success_criteria,
+		completion: goalCompletion(g),
 		state: g.state,
+		...(g.state === "open" ? { progress: goalProgressView(db, g) } : {}),
 		...(g.body.resolution ? { resolution: presentBody(db, g).resolution } : {}),
 	};
+}
+
+/** What prove_goal checks for an open goal, so that a round judges it against the same record (see checkGoalProvable). */
+function goalProgressView(db: Db, g: NodeRow): Row {
+	const p = goalProgress(db, g.run_id, g.id);
+	return {
+		intents_in_progress: p.pending.length,
+		open_leads: p.leads.length,
+		findings: p.findings.length,
+		...(p.completion === "exhaustive" && p.findings.length ? { closing_sweeps: p.sweeps.length } : {}),
+	};
+}
+
+function goalLine(g: Row): string {
+	const p = g.progress as Row | undefined;
+	const progress = p
+		? ` | intents in progress ${p.intents_in_progress} · open leads ${p.open_leads} · findings ${p.findings}${p.closing_sweeps === undefined ? "" : ` · closing sweeps since the latest finding ${p.closing_sweeps}`}`
+		: "";
+	return `  goal #${g.id} [${g.state}${g.completion === "exhaustive" ? ", exhaustive" : ""}] ${g.text} | success criteria: ${g.success_criteria}${progress}`;
 }
 
 function intentBrief(db: Db, i: NodeRow): Row {
@@ -370,7 +393,7 @@ export function overviewSections(db: Db, runId: number): OverviewSection[] {
 		{ key: "scope", title: "Scope", lines: o.scope ? [`Scope: ${o.scope.targets.map((t: Row) => `${t.kind} ${t.locator}`).join("; ")} · modes: ${o.scope.modes.join(", ")}`] : [] },
 		{ key: "roe", title: "Rules of engagement", lines: roe.filter((l) => !l.startsWith("Refused accesses:")) },
 		{ key: "refused", title: "Refused accesses", lines: roe.filter((l) => l.startsWith("Refused accesses:")) },
-		{ key: "goals", title: "Goals", lines: ["Goals:", ...o.goals.map((g: Row) => `  goal #${g.id} [${g.state}] ${g.text}`)] },
+		{ key: "goals", title: "Goals", lines: ["Goals:", ...o.goals.map(goalLine)] },
 		{
 			key: "plan",
 			title: "Plan",
@@ -693,7 +716,7 @@ export function renderCheckpoint(db: Db, runId: number): string {
 	}
 	lines.push(...renderRoeLines(db, runId));
 	lines.push("Goals (verbatim):");
-	for (const g of goals) lines.push(`  ${nodeLabel(g)} [${g.state}] ${g.title} | success criteria: ${g.body.success_criteria}`);
+	for (const g of goals) lines.push(`  ${nodeLabel(g)} [${g.state}${goalCompletion(g) === "exhaustive" ? ", exhaustive" : ""}] ${g.title} | success criteria: ${g.body.success_criteria}`);
 	if (plan.length) {
 		lines.push("Plan:");
 		for (const s of plan) lines.push(`  ${s.ord}. [${s.status}] ${s.text}`);

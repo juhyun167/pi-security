@@ -717,9 +717,27 @@ export function getScope(db: Db, runId: number): Scope | undefined {
 	};
 }
 
+/**
+ * What it takes to prove a goal. any: evidence that satisfies its success criteria. exhaustive: the user
+ * asked for every instance, so after its latest finding a closing sweep must have found nothing more.
+ */
+export const GOAL_COMPLETIONS = ["any", "exhaustive"] as const;
+export type GoalCompletion = (typeof GOAL_COMPLETIONS)[number];
+
 export interface GoalInput {
 	text: string;
 	success_criteria: string;
+	completion?: GoalCompletion;
+}
+
+function insertGoal(db: Db, runId: number, g: GoalInput): number {
+	const completion = g.completion ?? "any";
+	if (!(GOAL_COMPLETIONS as readonly string[]).includes(completion)) fail(`goals[].completion must be one of ${GOAL_COMPLETIONS.join(", ")}`);
+	return insertNode(db, runId, "goal", "open", nonEmpty(g.text, "goals[].text"), { success_criteria: nonEmpty(g.success_criteria, "goals[].success_criteria"), completion }, "planner");
+}
+
+export function goalCompletion(goal: NodeRow): GoalCompletion {
+	return goal.body.completion === "exhaustive" ? "exhaustive" : "any";
 }
 
 export function defineRun(
@@ -775,9 +793,7 @@ export function defineRun(
 			run!.pending_confirmation,
 		);
 		db.prepare("DELETE FROM nodes WHERE run_id = ? AND kind = 'goal'").run(runId);
-		const ids = goals.map((g) =>
-			insertNode(db, runId, "goal", "open", nonEmpty(g.text, "goals[].text"), { success_criteria: nonEmpty(g.success_criteria, "goals[].success_criteria") }, "planner"),
-		);
+		const ids = goals.map((g) => insertGoal(db, runId, g));
 		if (input.plan_steps) replacePlan(db, runId, input.plan_steps);
 		db.prepare("UPDATE runs SET status = 'active', scope_confirmed_at = ? WHERE id = ?").run(nowIso(), runId);
 		// A stopped run reopened before it was scoped: scoping it confirms the reopening (§32).
@@ -823,9 +839,7 @@ function defineContinuation(
 			runId,
 		);
 	}
-	const ids = goals.map((g) =>
-		insertNode(db, runId, "goal", "open", nonEmpty(g.text, "goals[].text"), { success_criteria: nonEmpty(g.success_criteria, "goals[].success_criteria") }, "planner"),
-	);
+	const ids = goals.map((g) => insertGoal(db, runId, g));
 	if (input.plan_steps?.length) {
 		const base = (db.prepare("SELECT COALESCE(MAX(ord), 0) m FROM plan_steps WHERE run_id = ?").get(runId) as { m: number }).m;
 		input.plan_steps.forEach((s, i) => {
@@ -856,12 +870,98 @@ export function countOpenGoals(db: Db, runId: number): number {
 	return (db.prepare("SELECT COUNT(*) c FROM nodes WHERE run_id = ? AND kind = 'goal' AND state = 'open'").get(runId) as { c: number }).c;
 }
 
+/** Leads of a finished intent that no intent followed up and no round dismissed, as their numbers (L1 is 1). */
+export function openLeadsOf(db: Db, intent: NodeRow): number[] {
+	const leads = (intent.body.outcome?.leads ?? []) as Row[];
+	if (!leads.length) return [];
+	const followed = (db.prepare("SELECT COUNT(*) c FROM edges e JOIN nodes n ON n.id = e.src WHERE e.dst = ? AND e.rel = 'derived_from' AND n.kind = 'intent'").get(intent.id) as { c: number }).c;
+	if (followed) return [];
+	return leads.flatMap((l, i) => (l.disposition ? [] : [i + 1]));
+}
+
+/** Intents that work toward the goal. An intent linked to no goal counts for every goal of its run. */
+function intentsServing(db: Db, runId: number, goalId: number): NodeRow[] {
+	return (db
+		.prepare(
+			`SELECT n.* FROM nodes n WHERE n.run_id = ? AND n.kind = 'intent'
+         AND (EXISTS (SELECT 1 FROM edges e WHERE e.src = n.id AND e.rel = 'serves' AND e.dst = ?)
+              OR NOT EXISTS (SELECT 1 FROM edges e WHERE e.src = n.id AND e.rel = 'serves'))
+       ORDER BY n.id`,
+		)
+		.all(runId, goalId) as Row[]).map((r) => toNode(r)!);
+}
+
+function reportedFindingsOf(db: Db, intentId: number): number[] {
+	return (db.prepare("SELECT n.id FROM edges e JOIN nodes n ON n.id = e.dst WHERE e.src = ? AND e.rel = 'yields' AND n.kind = 'finding' AND n.state = 'reported' ORDER BY n.id").all(intentId) as Row[]).map(
+		(r) => r.id as number,
+	);
+}
+
+export interface GoalProgress {
+	completion: GoalCompletion;
+	/** Intents serving the goal that are open, queued, or running. */
+	pending: NodeRow[];
+	/** Leads of intents serving the goal that are neither followed up nor dismissed. */
+	leads: Array<{ intent: NodeRow; index: number }>;
+	/** Reported findings of the intents serving the goal. */
+	findings: number[];
+	/** Closing sweeps: intents serving the goal, created after its latest finding, that ended done without a finding. */
+	sweeps: NodeRow[];
+}
+
+/**
+ * What stands between a goal and prove_goal, read from the record alone. extraFindings: findings cited
+ * as evidence, which count as findings of the goal whichever intent reported them.
+ */
+export function goalProgress(db: Db, runId: number, goalId: number, extraFindings: number[] = []): GoalProgress {
+	const goal = getNodeRow(db, goalId)!;
+	const serving = intentsServing(db, runId, goalId);
+	const yielded = new Map(serving.map((i) => [i.id, reportedFindingsOf(db, i.id)]));
+	const findings = unique([...[...yielded.values()].flat(), ...extraFindings]).sort((a, b) => a - b);
+	const last = findings[findings.length - 1] ?? 0;
+	return {
+		completion: goalCompletion(goal),
+		pending: serving.filter((i) => ["open", "queued", "running"].includes(i.state)),
+		leads: serving.flatMap((i) => openLeadsOf(db, i).map((index) => ({ intent: i, index }))),
+		findings,
+		sweeps: serving.filter((i) => i.state === "done" && i.id > last && yielded.get(i.id)!.length === 0),
+	};
+}
+
+/**
+ * The conditions of prove_goal that do not depend on the planner's judgment: nothing that serves the
+ * goal is unfinished or left unanswered, and an exhaustive goal with findings rests on a closing sweep.
+ */
+function checkGoalProvable(db: Db, runId: number, goal: NodeRow, evidence: NodeRow[]): void {
+	const label = nodeLabel(goal);
+	const p = goalProgress(db, runId, goal.id, evidence.filter((n) => n.kind === "finding" && n.state === "reported").map((n) => n.id));
+	if (p.pending.length)
+		fail(
+			`${label} cannot be proved yet: ${p.pending.map((i) => `${nodeLabel(i)} (${i.state})`).join(", ")} still work${p.pending.length === 1 ? "s" : ""} toward it. Judge the goal in a later round, after they ended; cancel with stop_intent only those whose result can no longer matter.`,
+		);
+	if (p.leads.length)
+		fail(
+			`${label} cannot be proved yet: leads of its intents are neither followed up nor dismissed (${p.leads.map((l) => `${nodeLabel(l.intent)} L${l.index}`).join(", ")}). Turn each into an intent with the source intent in parent_ids, or close it with dismiss_lead and the reason it does not bear on the goal.`,
+		);
+	if (p.completion !== "exhaustive" || !p.findings.length) return;
+	const sweeps = new Set(p.sweeps.map((i) => i.id));
+	const cited = evidence.some((n) => n.kind === "fact" && (db.prepare("SELECT src FROM edges WHERE dst = ? AND rel = 'yields'").all(n.id) as Row[]).some((r) => sweeps.has(r.src as number)));
+	if (cited) return;
+	const latest = labelOf(db, p.findings[p.findings.length - 1]);
+	fail(
+		p.sweeps.length
+			? `${label} is exhaustive (the user asked for every instance): its evidence must include a fact recorded by a closing sweep, an intent created after its latest finding (${latest}) that ended done without a new finding. ${labelsOf(db, p.sweeps.map((i) => i.id)).join(", ")} qualif${p.sweeps.length === 1 ? "ies" : "y"}: cite a fact it recorded that says what was searched and that nothing more was found.`
+			: `${label} is exhaustive (the user asked for every instance), and ${p.findings.length} finding(s) do not show that no more remain. No intent created after its latest finding (${latest}) has ended done without a new finding. Dispatch an intent that serves this goal and searches what the recorded findings do not cover for further instances (done_when: what was searched is recorded as a fact, further instances as findings); when it ends done without a new finding, prove the goal with a fact it recorded among the evidence.`,
+	);
+}
+
 export function proveGoal(db: Db, runId: number, goalId: number, evidenceIds: number[], reason: string): { open_goals: number } {
 	return transaction(db, () => {
 		const goal = requireNode(db, runId, goalId, ["goal"], "goal");
 		if (goal.state !== "open") fail(`${nodeLabel(goal)} is already ${goal.state}`);
 		const ids = unique(evidenceIds ?? []);
 		if (ids.length === 0) fail("prove_goal needs at least one evidence id (a fact or finding)");
+		const evidence: NodeRow[] = [];
 		for (const id of ids) {
 			const node = requireNode(
 				db,
@@ -875,8 +975,10 @@ export function proveGoal(db: Db, runId: number, goalId: number, evidenceIds: nu
 			if (node.state === "dismissed") fail(`evidence ${nodeLabel(node)} is dismissed`);
 			const disputed = openDisputes(node);
 			if (disputed.length) fail(`evidence ${nodeLabel(node)} is disputed by ${labelsOf(db, disputed.map((d) => d.fact_id)).join(", ")}; settle that with judge_record first`);
-			addEdge(db, runId, id, "proves", goalId);
+			evidence.push(node);
 		}
+		checkGoalProvable(db, runId, goal, evidence);
+		for (const id of ids) addEdge(db, runId, id, "proves", goalId);
 		updateNode(db, goalId, { state: "met", body: { resolution: { reason: nonEmpty(reason, "reason"), evidence_ids: ids, decided_at: nowIso() } } });
 		addEvent(db, runId, "goal_state", "planner", `${nodeLabel(goal)} met`, goalId);
 		return { open_goals: countOpenGoals(db, runId) };

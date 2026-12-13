@@ -84,7 +84,9 @@ test("report, wake changes, and checkpoint render from the DB", () => {
 		assert.match(changes, /fact #\d+, finding #\d+ \(high\)/);
 		assert.match(changes, /L1\. check export endpoint · evidence: src\/export\.ts:10/);
 		assert.match(changes, /parent_ids \["intent #\d+"\]/);
-		proveGoal(t.db, run.id, goalIds[0]!, [finding.id, f.ids[0]!], "reviewed");
+		// The intent serves goal 1 and leaves a lead open, which keeps goal 1 from being proved; goal 2 is not held back by it.
+		assert.throws(() => proveGoal(t.db, run.id, goalIds[0]!, [finding.id, f.ids[0]!], "reviewed"), /leads of its intents are neither followed up nor dismissed \(intent #\d+ L1\)/);
+		proveGoal(t.db, run.id, goalIds[1]!, [finding.id, f.ids[0]!], "reviewed");
 		const checkpoint = renderCheckpoint(t.db, run.id);
 		assert.match(checkpoint, /Request \(verbatim\): Review the admin API/);
 		assert.match(checkpoint, /success criteria: token issuance reviewed/);

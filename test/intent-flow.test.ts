@@ -152,11 +152,12 @@ test("records of a prior run are leads (parent_ids with their artifacts), not ev
 		const oldFinding = reportFinding(t.db, cur.intentId, findingInput("Another")).id;
 		t.db.prepare("UPDATE nodes SET run_id = ? WHERE id = ?").run(old.run.id, oldFinding);
 		assert.throws(() => setFindingState(t.db, cur.run.id, f1, { state: "duplicate", duplicate_of: oldFinding, reason: "r" }), /belongs to run #\d+; duplicate_of must name a finding of this run/);
+		completeIntent(t.db, child, { outcome: "done", summary: "s" });
+		for (const id of [child, cur.intentId]) finalizeIntent(t.db, id, "done", {}, "system", "ok");
 		proveGoal(t.db, cur.run.id, goal, [f1], "re-checked");
 
 		assert.match(renderReport(t.db, cur.run.id, { runDir: join(runsRoot, String(cur.run.id)) }), new RegExp(`Fact #${seqOf(t.db, oldFact)} \\(run #${old.run.id}\\)`));
 		assert.equal(deletionPreview(t.db, old.run.id)!.laterIntents, 1);
-		completeIntent(t.db, child, { outcome: "done", summary: "s" });
 		deleteRun(t.db, old.run.id);
 		assert.deepEqual(getAssignment(t.db, child, dirOf(cur.run.id, child)).upstream, [], "the link goes away with the prior run");
 		assert.ok(getNodeRow(t.db, f1), "this run's own records stay");

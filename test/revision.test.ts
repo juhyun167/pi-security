@@ -125,6 +125,7 @@ test("goals: no other evidence reopens; with other evidence the planner must say
 			{ title: "Logs are written to stdout", evidence: "log.js", confidence: "observed" },
 		]).ids as [number, number, number];
 		const [only] = recordFacts(t.db, intentId, [{ title: "Tokens expire after 15 minutes", evidence: "jwt.js", confidence: "inferred" }]).ids as [number];
+		finalizeIntent(t.db, intentId, "done", {}, "system", "ok");
 		proveGoal(t.db, run.id, goalIds[0]!, [main, minor], "all reviewed");
 		proveGoal(t.db, run.id, goalIds[1]!, [only], "reviewed");
 		// The run would have completed; keep it live for the test of what a planner still sees.
@@ -158,12 +159,14 @@ test("goals: no other evidence reopens; with other evidence the planner must say
 		assert.equal(reopened.state, "open");
 		assert.equal(reopened.body.resolution, undefined);
 		assert.equal(reopened.body.reopened[0].because, only);
-		// It can be proved again with other evidence.
-		proveGoal(t.db, run.id, goalIds[1]!, [facts.ids[1]!], "now proved as a weakness");
-		// reopen_goals on request.
 		const [again] = recordFacts(t.db, later, [{ title: "One tenant endpoint skips the check", evidence: "curl", confidence: "observed", contradicts: [main] }]).ids;
 		void again;
-		const extra = recordFacts(t.db, intentId, [{ title: "Tenant checks are in middleware", evidence: "mw.js", confidence: "observed" }]).ids[0]!;
+		const extra = recordFacts(t.db, later, [{ title: "Tenant checks are in middleware", evidence: "mw.js", confidence: "observed" }]).ids[0]!;
+		// It can be proved again with other evidence, once the intent that works toward it has ended.
+		assert.throws(() => proveGoal(t.db, run.id, goalIds[1]!, [facts.ids[1]!], "now proved as a weakness"), /\(running\) still works toward it/);
+		finalizeIntent(t.db, later, "done", {}, "system", "ok");
+		proveGoal(t.db, run.id, goalIds[1]!, [facts.ids[1]!], "now proved as a weakness");
+		// reopen_goals on request.
 		t.db.prepare("INSERT INTO edges(run_id, src, dst, rel) VALUES (?,?,?, 'proves')").run(run.id, extra, goalIds[0]!);
 		assert.deepEqual(judgeRecord(t.db, run.id, main, { decision: "refuted", reason: "r", reopen_goals: [goalIds[0]!] }).goals_reopened, [goalIds[0]]);
 		assert.equal((t.db.prepare("SELECT COUNT(*) c FROM edges WHERE dst = ? AND rel = 'proves'").get(goalIds[0]!) as { c: number }).c, 0);
@@ -178,6 +181,7 @@ test("set_finding_state dismissed settles goals the same way", () => {
 		const { run, goalIds, intentId } = activeRun(t.db, t.dir);
 		const a = reportFinding(t.db, intentId, finding("Order lookup has no ownership check"));
 		const b = reportFinding(t.db, intentId, finding("Invoice export leaks other tenants", { category: "data-leakage" }));
+		finalizeIntent(t.db, intentId, "done", {}, "system", "ok");
 		proveGoal(t.db, run.id, goalIds[0]!, [a.id, b.id], "two weaknesses");
 		assert.throws(() => setFindingState(t.db, run.id, a.id, { state: "dismissed", reason: "accepted risk" }), /keep_goals/);
 		assert.deepEqual(setFindingState(t.db, run.id, a.id, { state: "dismissed", reason: "accepted risk", keep_goals: [goalIds[0]!] }).goals_kept, [goalIds[0]]);
@@ -193,7 +197,8 @@ test("a worker withdraws its own record at once, unless a met goal rests on it",
 		const { run, goalIds, intentId } = activeRun(t.db, t.dir);
 		const own = reportFinding(t.db, intentId, finding("Debug endpoint is exposed"));
 		const cited = reportFinding(t.db, intentId, finding("Password reset token is predictable", { category: "weak-authentication" }));
-		proveGoal(t.db, run.id, goalIds[0]!, [cited.id], "proved");
+		// The worker's intent serves goal 1 and is still running; goal 2 is proved by its finding meanwhile.
+		proveGoal(t.db, run.id, goalIds[1]!, [cited.id], "proved");
 		const r = recordFacts(t.db, intentId, [
 			{ title: "The debug endpoint exists only in the test build", evidence: "Dockerfile", confidence: "observed", contradicts: [own.id] },
 			{ title: "The reset token comes from crypto.randomBytes", evidence: "reset.js:12", confidence: "observed", contradicts: [cited.id] },

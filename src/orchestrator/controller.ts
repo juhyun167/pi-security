@@ -564,7 +564,8 @@ export class SecurityReviewController {
 					draft: {
 						type: "string",
 						minLength: 20,
-						description: "Targets, modes, in and out of scope, assumptions, and goals with success criteria, as plain text",
+						description:
+							"Targets, modes, in and out of scope, assumptions, and goals with success criteria, as plain text. Say for each goal whether it is exhaustive (every instance is to be found), so the user confirms that too",
 					},
 					questions: {
 						type: "array",
