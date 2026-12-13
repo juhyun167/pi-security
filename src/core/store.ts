@@ -1065,7 +1065,14 @@ export function similarity(a: Set<string>, b: Set<string>): number {
 	return inter / (a.size + b.size - inter);
 }
 
-export function addIntents(db: Db, runId: number, intents: IntentInput[]): { ids: number[]; possible_duplicates: Record<string, number[]> } {
+/** Intents that ended, as a new intent is compared with them: an intent like one that ended repeats it unless it says what differs. */
+const ENDED_STATES = "('done','blocked','exhausted','failed','cancelled')";
+
+export function addIntents(
+	db: Db,
+	runId: number,
+	intents: IntentInput[],
+): { ids: number[]; possible_duplicates: Record<string, number[]>; similar_ended: Record<string, number[]> } {
 	return transaction(db, () => {
 		const run = getRun(db, runId);
 		if (!run || (run.status !== "active" && run.status !== "needs_attention"))
@@ -1074,8 +1081,13 @@ export function addIntents(db: Db, runId: number, intents: IntentInput[]): { ids
 		const live = (db
 			.prepare("SELECT id, title, body FROM nodes WHERE run_id = ? AND kind = 'intent' AND state IN ('open','queued','running')")
 			.all(runId) as Row[]).map((r) => ({ id: r.id as number, toks: tokens(`${r.title} ${parseJson<Row>(r.body, {}).objective ?? ""}`) }));
+		const ended = (db.prepare(`SELECT id, title, body FROM nodes WHERE run_id = ? AND kind = 'intent' AND state IN ${ENDED_STATES}`).all(runId) as Row[]).map((r) => ({
+			id: r.id as number,
+			toks: tokens(`${r.title} ${parseJson<Row>(r.body, {}).objective ?? ""}`),
+		}));
 		const ids: number[] = [];
 		const dups: Record<string, number[]> = {};
+		const repeats: Record<string, number[]> = {};
 		intents.forEach((it, index) => {
 			const title = nonEmpty(it.title, "intents[].title");
 			const objective = nonEmpty(it.objective, "intents[].objective");
@@ -1098,10 +1110,12 @@ export function addIntents(db: Db, runId: number, intents: IntentInput[]): { ids
 			linkComponents(db, runId, id, it.component_ids, "target");
 			addEvent(db, runId, "intent_added", "planner", `${labelOf(db, id)} added: ${title}`, id);
 			if (similar.length) dups[String(index)] = similar;
+			const like = ended.filter((e) => similarity(toks, e.toks) >= 0.6).map((e) => e.id);
+			if (like.length) repeats[String(index)] = like;
 			live.push({ id, toks });
 			ids.push(id);
 		});
-		return { ids, possible_duplicates: dups };
+		return { ids, possible_duplicates: dups, similar_ended: repeats };
 	});
 }
 
@@ -2174,12 +2188,56 @@ export function upsertComponents(
 	});
 }
 
+/**
+ * How far a run got with a component, read from what is recorded on it:
+ * - examined: a fact or a finding of the run names it, or an intent that targeted it ended done;
+ * - in_progress: an intent that targets it is open, queued, or running, and nothing is recorded on it yet;
+ * - untested: neither, for the component and for everything under it. A component that only holds
+ *   examined parts (a repository, an origin) is none of the three: its untested parts are listed themselves.
+ */
+export const COMPONENT_COVERAGE = ["untested", "in_progress", "examined"] as const;
+export type ComponentCoverage = (typeof COMPONENT_COVERAGE)[number];
+
+const IN_RUN = "c.id IN (SELECT component_id FROM run_components WHERE run_id = ?)";
+const LINKED = (which: string) => `SELECT nc.component_id FROM node_components nc JOIN nodes n ON n.id = nc.node_id WHERE n.run_id = ? AND ${which}`;
+const EXAMINED = LINKED("(n.kind IN ('fact','finding') OR (n.kind = 'intent' AND n.state = 'done'))");
+const IN_PROGRESS = LINKED("n.kind = 'intent' AND n.state IN ('open','queued','running')");
+/** Components with anything of the run on them, and everything above those. */
+const TOUCHED = `WITH RECURSIVE up(id) AS (${LINKED("(n.kind IN ('fact','finding') OR (n.kind = 'intent' AND n.state IN ('open','queued','running','done')))")}
+  UNION SELECT p.parent_id FROM components p JOIN up ON p.id = up.id WHERE p.parent_id IS NOT NULL) SELECT id FROM up`;
+
+/** The WHERE clause that selects components of a coverage, with its arguments (the run, as often as it is named). */
+function coverageClause(coverage: ComponentCoverage, runId: number): { sql: string; args: number[] } {
+	if (coverage === "examined") return { sql: `c.id IN (${EXAMINED})`, args: [runId] };
+	if (coverage === "in_progress") return { sql: `c.id IN (${IN_PROGRESS}) AND c.id NOT IN (${EXAMINED})`, args: [runId, runId] };
+	return { sql: `c.id NOT IN (${TOUCHED})`, args: [runId] };
+}
+
+/** How many of the run's components are examined, in progress, and untested. */
+export function componentCoverage(db: Db, runId: number): { total: number } & Record<ComponentCoverage, number> {
+	const count = (clause?: { sql: string; args: number[] }) =>
+		(db.prepare(`SELECT COUNT(*) c FROM components c WHERE ${IN_RUN}${clause ? ` AND ${clause.sql}` : ""}`).get(runId, ...(clause?.args ?? [])) as { c: number }).c;
+	return {
+		total: count(),
+		untested: count(coverageClause("untested", runId)),
+		in_progress: count(coverageClause("in_progress", runId)),
+		examined: count(coverageClause("examined", runId)),
+	};
+}
+
 export function listComponents(
 	db: Db,
-	opts: { q?: string; kind?: string; runId?: number; limit?: number; cursor?: number },
+	opts: { q?: string; kind?: string; runId?: number; coverage?: ComponentCoverage; limit?: number; cursor?: number },
 ): { components: Array<Pick<ComponentRow, "id" | "kind" | "name" | "natural_key" | "parent_id">>; next_cursor: number | null; total: number } {
 	const where: string[] = [];
 	const args: Array<string | number> = [];
+	if (opts.coverage) {
+		if (!opts.runId) fail("coverage is read per run: it cannot be combined with all_runs");
+		if (!(COMPONENT_COVERAGE as readonly string[]).includes(opts.coverage)) fail(`coverage must be one of ${COMPONENT_COVERAGE.join(", ")}`);
+		const clause = coverageClause(opts.coverage, opts.runId!);
+		where.push(clause.sql);
+		args.push(...clause.args);
+	}
 	if (opts.kind) {
 		where.push("c.kind = ?");
 		args.push(opts.kind);

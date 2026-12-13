@@ -2,7 +2,7 @@
 
 [English](README.md) | 한국어
 
-pi-security는 [pi](https://github.com/earendil-works/pi) 코딩 에이전트에서 보안 점검을 진행하는 확장 기능입니다. `/security-review` 명령으로 점검을 요청하면, 지금 대화하는 에이전트가 사용자와 함께 점검 범위와 네트워크 접근 규칙을 정합니다. 그다음에는 별도의 planner가 점검을 이끕니다. planner는 짧은 라운드 단위로 동작하며, 라운드마다 점검 기록을 읽고 시작합니다. planner는 별도의 에이전트(worker)를 최대 8개까지 동시에 실행하여 보안 취약점(finding)을 찾고 검증합니다. 점검이 끝나면 pi-security가 근거와 재현 절차가 포함된 보고서를 작성합니다.
+pi-security는 [pi](https://github.com/earendil-works/pi) 코딩 에이전트에서 보안 점검을 진행하는 확장 기능입니다. `/security-review` 명령으로 점검을 요청하면, 지금 대화하는 에이전트가 사용자와 함께 점검 범위와 네트워크 접근 규칙을 정합니다. 그다음에는 별도의 planner가 점검을 이끕니다. planner는 짧은 라운드 단위로 동작하며, 라운드마다 점검 기록을 읽고 시작합니다. planner는 별도의 에이전트(worker)를 최대 32개까지 동시에 실행하여 보안 취약점(finding)을 찾고 검증합니다. 점검이 끝나면 pi-security가 근거와 재현 절차가 포함된 보고서를 작성합니다.
 
 ## 1. 요구 사항
 
@@ -116,7 +116,8 @@ npm run setup-browser -- --login         # Linux에서 시스템 라이브러리
 | `plannerThinking` | 지금 세션의 수준 | planner 라운드의 thinking 수준입니다(예: `"low"`). |
 | `workerThinking` | pi-subagents 기본값 | worker의 thinking 수준입니다(예: `"low"`). |
 | `reportModel` | 지금 세션의 모델 | 통합 보고서를 작성할 모델이며, `"공급자/모델"` 형식으로 지정합니다. |
-| `maxWorkers` | `8` | 동시에 실행할 worker의 수(1~8)입니다. |
+| `maxWorkers` | `32` | 동시에 실행할 worker의 수(1~32)입니다. |
+| `workerWrapUpMinutes` | `3` | worker의 제한 시간(`workerTimeoutMinutes`, 기본 30분)이 끝나기 몇 분 전에 기록과 마무리를 지시할지 정합니다(0~30분, 제한 시간의 절반 이하). 이 시점부터 오래 걸리는 도구는 거부됩니다. `0`이면 끕니다. |
 | `outputLanguage` | `"auto"` | 기록과 보고서를 작성할 언어입니다. `"auto"`는 요청에 사용한 언어를 따릅니다. |
 | `autoMode` | `false` | `true`이면 새 run을 auto mode로 시작합니다(4절 참고). run마다 `/security-review auto on\|off`로 바꿀 수 있습니다. |
 | `autoModeWaitSeconds` | `30` | auto mode에서 질문이 사용자의 답을 기다리는 시간(5~3600초)입니다. |

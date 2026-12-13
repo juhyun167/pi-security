@@ -6,10 +6,18 @@ import { join } from "node:path";
 import { languageName } from "./core/language.ts";
 import { DEFAULT_REPORT_THINKING, REPORT_THINKING_LEVELS, type ReportThinking } from "./report/thinking.ts";
 
+/** Workers that may run at once: the default, and the most the maxWorkers setting allows. */
+export const MAX_WORKERS = 32;
+
 export interface PiSecurityConfig {
-	/** Concurrent workers, 1-4. */
+	/** Concurrent workers, 1 to MAX_WORKERS. */
 	maxWorkers: number;
 	workerTimeoutMinutes: number;
+	/**
+	 * Minutes before its time limit at which a worker is told to record what it has and to finish, with
+	 * what remains as leads (src/core/wrap-up.ts). Never more than half of workerTimeoutMinutes. 0 turns it off.
+	 */
+	workerWrapUpMinutes: number;
 	/** Worker model, e.g. "anthropic/claude-sonnet-4-5". Omit to use pi-subagents defaults. */
 	workerModel?: string;
 	workerThinking?: string;
@@ -107,8 +115,9 @@ export interface PiSecurityConfig {
 export const PLANNER_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 export const DEFAULT_CONFIG: PiSecurityConfig = {
-	maxWorkers: 8,
+	maxWorkers: MAX_WORKERS,
 	workerTimeoutMinutes: 30,
+	workerWrapUpMinutes: 3,
 	plannerTimeoutMinutes: 10,
 	plannerHeartbeatMinutes: 10,
 	workerExtensions: [],
@@ -157,8 +166,9 @@ export function loadConfig(agentDir: string, projectConfigDir: string | undefine
 		if (typeof v === "number" && Number.isInteger(v) && v >= min && v <= max) (config as unknown as Record<string, unknown>)[key] = v;
 		else warnings.push(`pi-security: ${key} must be an integer between ${min} and ${max}; using ${config[key]}`);
 	};
-	num("maxWorkers", 1, 8);
+	num("maxWorkers", 1, MAX_WORKERS);
 	num("workerTimeoutMinutes", 5, 240);
+	num("workerWrapUpMinutes", 0, 30);
 	num("plannerTimeoutMinutes", 1, 120);
 	num("plannerHeartbeatMinutes", 0, 240);
 	num("wakeDebounceMs", 0, 60000);

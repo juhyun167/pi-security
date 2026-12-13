@@ -14,7 +14,8 @@ import { AUTO_SYSTEM, autoRetryable, parseVerdict } from "../src/orchestrator/au
 import { runOverview } from "../src/core/overview.ts";
 import { seqOf, seqsOf } from "../src/core/refs.ts";
 import { runUsage } from "../src/core/runs.ts";
-import { abandonGoal, addIntents, createRun, defineRun, listGoals, finalizeIntent, findIntentBySubagentRun, getNodeRow, getRun, getRunLanguage, isPaused, pauseReason, setRunStatus, workingMs } from "../src/core/store.ts";
+import { abandonGoal, addIntents, recordFacts, createRun, defineRun, listGoals, finalizeIntent, findIntentBySubagentRun, getNodeRow, getRun, getRunLanguage, isPaused, pauseReason, setRunStatus, workingMs } from "../src/core/store.ts";
+import type { DigestComplete, FoldParams } from "../src/core/digest.ts";
 import { runStatus } from "../src/web/api.ts";
 import { plannerToolDeclarations } from "../src/orchestrator/planner-tools.ts";
 import { ATTENDING_TOOLS, BROWSER_CONTROL_TOOLS, MCP_TOOL_PREFIX, PLANNER_TOOL_NAMES, SCOPING_TOOLS, SecurityReviewController } from "../src/orchestrator/controller.ts";
@@ -49,7 +50,7 @@ after(() => {
 	rmSync(configDir, { recursive: true, force: true });
 });
 
-async function setup(opts: { seedHidden?: boolean; connectDelayMs?: number; sandbox?: FakeSandbox; webExtension?: string; browser?: ConstructorParameters<typeof SecurityReviewController>[1] extends infer O ? (O extends { browser?: infer B } ? B : never) : never; ida?: NonNullable<ConstructorParameters<typeof SecurityReviewController>[1]>["ida"]; autoJudge?: (system: string, user: string) => Promise<string> } = {}) {
+async function setup(opts: { seedHidden?: boolean; connectDelayMs?: number; sandbox?: FakeSandbox; webExtension?: string; browser?: ConstructorParameters<typeof SecurityReviewController>[1] extends infer O ? (O extends { browser?: infer B } ? B : never) : never; ida?: NonNullable<ConstructorParameters<typeof SecurityReviewController>[1]>["ida"]; autoJudge?: (system: string, user: string) => Promise<string>; digestComplete?: DigestComplete; digestParams?: Partial<FoldParams> } = {}) {
 	const cwd = mkdtempSync(join(tmpdir(), "pisec-ctl-"));
 	const pi = new FakePi();
 	pi.mcpToolNames = [...PLANNER_TOOL_NAMES];
@@ -59,7 +60,7 @@ async function setup(opts: { seedHidden?: boolean; connectDelayMs?: number; sand
 	if (opts.webExtension)
 		for (const name of ["web_enable", "web_search", "fetch_content", "get_search_content"]) pi.toolInfo.set(name, { name, exposure: "direct", sourceInfo: { path: opts.webExtension } });
 	const sandbox = opts.sandbox ?? new FakeSandbox();
-	const controller = new SecurityReviewController(pi as any, { sandboxFactory: () => sandbox as any, ...(opts.browser ? { browser: opts.browser } : {}), ...(opts.ida ? { ida: opts.ida } : {}), ...(opts.autoJudge ? { autoJudge: opts.autoJudge } : {}) });
+	const controller = new SecurityReviewController(pi as any, { sandboxFactory: () => sandbox as any, ...(opts.browser ? { browser: opts.browser } : {}), ...(opts.ida ? { ida: opts.ida } : {}), ...(opts.autoJudge ? { autoJudge: opts.autoJudge } : {}), ...(opts.digestComplete ? { digestComplete: opts.digestComplete } : {}), ...(opts.digestParams ? { digestParams: opts.digestParams } : {}) });
 	controller.install();
 	const { ctx, notes, aborted } = fakeCtx(cwd);
 	await pi.fire("session_start", {}, ctx);
@@ -135,6 +136,45 @@ async function setup(opts: { seedHidden?: boolean; connectDelayMs?: number; sand
 	};
 	return { pi, controller, ctx, notes, aborted, command, db, runId, cleanup, startTurn, activate, define, dispatch, planner, roundStarted, endRound, complete, cwd, sandbox };
 }
+
+test("after a round ends, settled work that stayed cold is folded by the planner's model, and later rounds read the digest", async () => {
+	const asked: string[] = [];
+	const t = await setup({
+		digestComplete: async (system, user) => {
+			asked.push(user);
+			assert.match(system, /Established:/);
+			const fact = /\b(fact #\d+)/.exec(user)![1];
+			return { text: `Established:\n- The work recorded what it was asked for (${fact})`, usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: 0.01, turns: 1 }, model: "test/model" };
+		},
+		digestParams: { delayRounds: 1, minUnfolded: 2, cooldownMs: 0 },
+	});
+	try {
+		const { ids, rids } = await t.activate();
+		for (const [i, id] of ids.entries()) recordFacts(t.db(), id, [{ title: `Result ${i + 1} is recorded`, evidence: "e", confidence: "observed" }]);
+		for (const rid of rids) await t.complete(rid);
+		// Round 2 is told the intents ended; they go cold. Round 3 starts a round later: they are folded after it.
+		await t.roundStarted();
+		await t.endRound();
+		t.controller.rounds.trigger({ force: true });
+		const third = await t.roundStarted();
+		assert.match(third, /Settled work[^\n]*\n {2}intent #2 \[done\] Check access control -> fact #2\n {2}intent #1 \[done\] Map the service -> fact #1/);
+		await t.endRound();
+		await sleep(50);
+		assert.equal(asked.length, 2, "one body per block");
+		t.controller.rounds.trigger({ force: true });
+		const fourth = await t.roundStarted();
+		assert.match(fourth, /Folded settled work[^\n]*\n {2}digest #2 · 2 records · intents #2 \(1 done\) · facts 1\n[\s\S]*\n {2}digest #1 · 2 records · intents #1 \(1 done\) · facts 1\n {4}Established:\n {4}- The work recorded what it was asked for \(fact #1\)/);
+		assert.doesNotMatch(fourth, /Settled work \(/);
+		assert.match(String(await t.planner("expand_digest", { digest: 1 }).then((r: any) => JSON.stringify(r))), /"record":"intent #1"/);
+		await t.endRound();
+		const events = (t.db().prepare("SELECT summary FROM run_events WHERE kind = 'digest_made'").all() as Array<{ summary: string }>).map((e) => e.summary);
+		assert.deepEqual(events, ["digest #1: 2 settled records folded (summarized)", "digest #2: 2 settled records folded (summarized)"]);
+		const planner = t.db().prepare("SELECT cost FROM run_usage WHERE run_id = ? AND source = 'planner'").get(t.runId()) as { cost: number };
+		assert.ok(planner.cost >= 0.02, "the model's cost is counted with the planner's");
+	} finally {
+		await t.cleanup();
+	}
+});
 
 test("startRun waits until planner tools are reachable, not merely listed as hidden", async () => {
 	const t = await setup({ seedHidden: true, connectDelayMs: 150 });

@@ -1,5 +1,5 @@
 // Review record schema. See docs/DESIGN.md §4.4.
-export const SCHEMA_VERSION = 14;
+export const SCHEMA_VERSION = 15;
 
 /** Relations between nodes. v4 added contradicts and confirms (a fact about another record, docs/DESIGN.md §27). */
 export const EDGE_RELS = ["serves", "derived_from", "yields", "proves", "duplicates", "contradicts", "confirms"] as const;
@@ -75,6 +75,42 @@ CREATE TABLE IF NOT EXISTS open_asks (
   created_at  TEXT NOT NULL,
   answered_at TEXT
 );
+`;
+
+/**
+ * v15: settled work folded into digests (src/core/digest.ts): digests, their members, and when records
+ * went cold. Derived data: dropping the tables gives back the unfolded round message.
+ */
+export const DIGESTS_SQL = `
+CREATE TABLE IF NOT EXISTS run_digests (
+  id            INTEGER PRIMARY KEY,
+  run_id        INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  seq           INTEGER NOT NULL,             -- the number shown: digest #seq of the run
+  state         TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active','superseded')),
+  signature     TEXT NOT NULL,                -- members and their versions when it was written
+  body          TEXT NOT NULL,
+  source        TEXT NOT NULL CHECK (source IN ('model','fallback')),
+  anchors       TEXT NOT NULL DEFAULT '[]',   -- parents outside the digest, given as context
+  round         INTEGER,
+  created_at    TEXT NOT NULL,
+  superseded_at TEXT,
+  UNIQUE (run_id, seq)
+);
+CREATE TABLE IF NOT EXISTS digest_members (
+  digest_id INTEGER NOT NULL REFERENCES run_digests(id) ON DELETE CASCADE,
+  node_id   INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+  version   TEXT NOT NULL,                    -- the record's updated_at when it was folded
+  active    INTEGER NOT NULL DEFAULT 1,       -- 0: it left the digest (changed or in use again)
+  PRIMARY KEY (digest_id, node_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_digest_members_one ON digest_members(node_id) WHERE active = 1;
+CREATE TABLE IF NOT EXISTS node_cold (
+  node_id    INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+  run_id     INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  since      INTEGER NOT NULL,                -- the planner round it went cold in
+  version    TEXT NOT NULL                    -- its updated_at then: a change makes it cold anew
+);
+CREATE INDEX IF NOT EXISTS idx_node_cold_run ON node_cold(run_id);
 `;
 
 /** v11: the front session is an actor of its own; the CHECK of an older table does not accept it. */
@@ -325,6 +361,7 @@ ${NOTES_SQL}
 
 ${REQUESTS_SQL}
 ${ASKS_SQL}
+${DIGESTS_SQL}
 -- ── search ────────────────────────────────────────────────────
 CREATE VIRTUAL TABLE IF NOT EXISTS node_fts USING fts5(
   title, body, content='nodes', content_rowid='id', tokenize='trigram'

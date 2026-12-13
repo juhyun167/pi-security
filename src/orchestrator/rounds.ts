@@ -10,6 +10,7 @@ import { renderOverviewText, renderWakeChanges } from "../core/overview.ts";
 import { nodeLabel } from "../core/refs.ts";
 import { beginRound, endRound, openLeads, openRound, pendingRequests, renderNotes, setRoundSession } from "../core/rounds.ts";
 import { addPlannerUsage, type Usage } from "../core/runs.ts";
+import { maintainFolds } from "../core/digest.ts";
 import { countOpenGoals, getRun, intentCounts, isLive, isPaused, listContinuations, listGoals, listIntents, MODEL_API_PAUSE, type RunRow, setRunStatus, truncate } from "../core/store.ts";
 import { roundMessage, stallMessage } from "../prompts.ts";
 import type { Engine } from "./engine.ts";
@@ -49,6 +50,8 @@ export interface RoundsHost {
 	notify(text: string, level: "info" | "warning" | "error"): void;
 	/** Auto mode is on for the run (docs/DESIGN.md §36): rounds are told that the user may be away. */
 	auto?(): boolean;
+	/** A round ended: older settled work may be folded into digests, in the background (src/core/digest.ts). */
+	fold?(runId: number): void;
 }
 
 /** What the next round is told. */
@@ -280,6 +283,12 @@ export class PlannerRounds {
 			const lead = this.firstLead ?? "";
 			this.firstLead = undefined;
 			const row = beginRound(db, run.id, { intents: taken.ids, started: taken.started, notices: taken.notices.length, stall: !!stall });
+			// Which settled records went cold, and which folded ones are in use again: before the message is written.
+			try {
+				maintainFolds(db, run.id, row.round);
+			} catch {
+				// digests are derived; the round goes on with what is stored
+			}
 			const timeoutMs = this.config.plannerTimeoutMinutes * 60_000;
 			const task = roundMessage({
 				runId: run.id,
@@ -355,6 +364,7 @@ export class PlannerRounds {
 		this.failed = 0;
 		// Workers stopped from outside while the round ran: the run pauses now that it has ended.
 		engine.pauseIfStranded();
+		this.host.fold?.(run.id);
 		if (outcome === "interrupted")
 			this.triggers.notices.push(
 				round.cut

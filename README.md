@@ -2,7 +2,7 @@
 
 English | [한국어](README-ko.md)
 
-pi-security is an extension for the [pi](https://github.com/earendil-works/pi) coding agent that runs security reviews. You request a review with `/security-review`. The agent you are talking to agrees the scope and the network access rules with you. A separate planner then takes over: it works in short rounds, each starting from the review record, and runs up to 8 separate agents (workers) in parallel to find and verify vulnerabilities (findings). When the review ends pi-security writes a report with evidence and reproduction steps.
+pi-security is an extension for the [pi](https://github.com/earendil-works/pi) coding agent that runs security reviews. You request a review with `/security-review`. The agent you are talking to agrees the scope and the network access rules with you. A separate planner then takes over: it works in short rounds, each starting from the review record, and runs up to 32 separate agents (workers) in parallel to find and verify vulnerabilities (findings). When the review ends pi-security writes a report with evidence and reproduction steps.
 
 ## 1. Requirements
 
@@ -116,7 +116,8 @@ Settings are read again when pi starts and when a run is resumed or continued, s
 | `plannerThinking` | Session level | Thinking level for the planner's rounds, for example `"low"`. |
 | `workerThinking` | pi-subagents default | Thinking level for workers, for example `"low"`. |
 | `reportModel` | Session model | Model that writes the consolidated report, as `"provider/model"`. |
-| `maxWorkers` | `8` | Number of workers that run at the same time (1 to 8). |
+| `maxWorkers` | `32` | Number of workers that run at the same time (1 to 32). |
+| `workerWrapUpMinutes` | `3` | Minutes before a worker's time limit (`workerTimeoutMinutes`, 30 by default) at which it is told to record what it has and to finish (0 to 30, at most half of the limit). From then on tools that take long are refused. `0` turns it off. |
 | `outputLanguage` | `"auto"` | Language of records and reports. `"auto"` follows the language of the request. |
 | `sandbox` | `true` | `false` starts new runs without the sandbox and without asking. See below. |
 | `autoMode` | `false` | `true` starts new runs in auto mode (section 4). `/security-review auto on\|off` switches it for a run. |

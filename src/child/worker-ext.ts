@@ -4,6 +4,7 @@
 // 3. Enforces the run's approved policy (rules of engagement): bash runs in the sandbox, whose proxy
 //    asks the policy about every connection. Files are not restricted, except the review record files.
 // 4. Caps the timeout of each bash call so one long wait cannot consume the worker's time budget.
+//    Before the worker's time limit it is told to record what it has and to finish (src/core/wrap-up.ts).
 // 5. When the policy allows the browser (docs/DESIGN.md §26), registers the browser tool: a headless
 //    Chromium driven through playwright-cli, running in the same sandbox.
 // 6. When the parent has a web extension (docs/DESIGN.md §28.2), keeps its tools active and refuses
@@ -24,8 +25,10 @@ import { type Db, openDb } from "../core/db.ts";
 import { getPolicy } from "../core/policy-store.ts";
 import { LiveWorkerUsage } from "../core/runs.ts";
 import { labelOf } from "../core/refs.ts";
-import { addEvent, getScope } from "../core/store.ts";
+import { addEvent, getNodeRow, getScope } from "../core/store.ts";
+import { START_MARGIN_SECONDS, WrapUp } from "../core/wrap-up.ts";
 import { nodeBinary, serverLaunch } from "../mcp/launch.ts";
+import { workerWrapUpMessage } from "../prompts.ts";
 import { registerMcpProxyTools } from "../mcp/proxy.ts";
 import { PolicyEnforcer, toolWritePath } from "../policy/enforcer.ts";
 import { webToolRefusal } from "../policy/web-guard.ts";
@@ -42,6 +45,9 @@ export interface WorkerBinding {
 	artifactDir: string;
 	/** Maximum seconds for one bash call. */
 	bashTimeoutSeconds?: number;
+	/** The worker's time limit (setting workerTimeoutMinutes), and how long before it the wrap-up begins (0: none). */
+	timeoutSeconds?: number;
+	wrapUpSeconds?: number;
 	/** "disabled" only when the user explicitly accepted running this review without the sandbox. */
 	sandbox?: "enforced" | "disabled";
 	/** Upstream (organization) proxy the sandbox proxy chains through. */
@@ -114,6 +120,8 @@ export function readBinding(raw = process.env.PI_SUBAGENT_EXTENSION_BINDINGS): W
 			cwd: String(b.cwd ?? process.cwd()),
 			artifactDir: String(b.artifactDir),
 			bashTimeoutSeconds: Number.isFinite(cap) && cap > 0 ? cap : DEFAULT_BASH_TIMEOUT_SECONDS,
+			...(Number(b.timeoutSeconds) > 0 ? { timeoutSeconds: Number(b.timeoutSeconds) } : {}),
+			...(Number(b.wrapUpSeconds) > 0 ? { wrapUpSeconds: Number(b.wrapUpSeconds) } : {}),
 			// Anything but an explicit "disabled" means the sandbox is required.
 			sandbox: b.sandbox === "disabled" ? "disabled" : "enforced",
 			...(up ? { upstreamProxy: up } : {}),
@@ -138,6 +146,29 @@ export function readBinding(raw = process.env.PI_SUBAGENT_EXTENSION_BINDINGS): W
 /** The review database and its WAL files: never writable by model-driven commands or tools. */
 export function recordFiles(dbPath: string): string[] {
 	return [dbPath, `${dbPath}-wal`, `${dbPath}-shm`];
+}
+
+/**
+ * Tell the worker once, when its wrap-up begins, to record what it has and to finish. The message is
+ * queued behind the tool call in progress (steer), which the wrap-up's command limit keeps short.
+ * finished: the worker already completed its intent and only has its closing words left.
+ * Returns what cancels the timer.
+ */
+export function armWrapUp(pi: Pick<ExtensionAPI, "sendUserMessage">, wrapUp: WrapUp, opts: { finished: () => boolean; told?: (minutes: number) => void }): () => void {
+	if (!wrapUp.enabled) return () => {};
+	const timer = setTimeout(() => {
+		wrapUp.begin();
+		try {
+			if (opts.finished()) return;
+			const minutes = wrapUp.minutesLeft();
+			pi.sendUserMessage(workerWrapUpMessage(minutes), { deliverAs: "steer" });
+			opts.told?.(minutes);
+		} catch {
+			// the worker goes on as it would without the notice
+		}
+	}, wrapUp.msUntilStart());
+	timer.unref?.();
+	return () => clearTimeout(timer);
 }
 
 export default async function workerExtension(pi: ExtensionAPI) {
@@ -309,6 +340,17 @@ export default async function workerExtension(pi: ExtensionAPI) {
 			pi.registerTool(tool as never);
 	}
 
+	// The worker's last minutes: it is told once to record and finish, and what takes long is no longer started.
+	// pi-subagents stops the worker by its own clock, which started before this process did.
+	const wrapUp = new WrapUp({ timeoutSeconds: binding.timeoutSeconds, wrapUpSeconds: binding.wrapUpSeconds, marginSeconds: START_MARGIN_SECONDS });
+	const disarmWrapUp = armWrapUp(pi, wrapUp, {
+		finished: () => !!(db && getNodeRow(db, binding.intentId)?.body.outcome),
+		told: (minutes) => {
+			if (db) addEvent(db, binding.runId, "worker_wrap_up", "system", `${labelOf(db, binding.intentId)}: its worker was told to record and finish, ${minutes} min before its time limit`, binding.intentId);
+		},
+	});
+	const slowTool = (name: string) => name === "browser" || name.startsWith("ida_") || (binding.web ?? []).includes(name);
+
 	// A web extension may start with its tools switched off (behind a loader tool); the worker's
 	// prompt says it has them, so they are switched on before the first request.
 	const webTools = binding.web ?? [];
@@ -320,6 +362,8 @@ export default async function workerExtension(pi: ExtensionAPI) {
 		});
 
 	pi.on("tool_call", async (event) => {
+		const late = wrapUp.refusal(event.toolName, slowTool);
+		if (late) return { block: true, reason: `pi-security: ${late}` };
 		if (webTools.includes(event.toolName)) {
 			const reason = await webToolRefusal(event.toolName, event.input, {
 				policy: db ? getPolicy(db, binding.runId)?.policy : undefined,
@@ -329,7 +373,7 @@ export default async function workerExtension(pi: ExtensionAPI) {
 		}
 		if (event.toolName === "bash") {
 			const input = event.input as { timeout?: number };
-			input.timeout = capBashTimeout(input.timeout, binding.bashTimeoutSeconds ?? DEFAULT_BASH_TIMEOUT_SECONDS);
+			input.timeout = wrapUp.bashCap(capBashTimeout(input.timeout, binding.bashTimeoutSeconds ?? DEFAULT_BASH_TIMEOUT_SECONDS));
 			return undefined;
 		}
 		const path = toolWritePath(event.toolName, event.input);
@@ -338,6 +382,7 @@ export default async function workerExtension(pi: ExtensionAPI) {
 	});
 
 	pi.on("session_shutdown", async () => {
+		disarmWrapUp();
 		activity.close();
 		// A worker stopped during an IDA call: the call is cancelled and the IDA it kept busy is ended (docs/DESIGN.md §34.6).
 		const idaClosed = await ida?.close().catch(() => ({ ended: [] as number[] }));

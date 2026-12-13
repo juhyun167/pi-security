@@ -249,6 +249,80 @@ export function closeOpenActivity(db: Db, runId: number, intentId: number | null
 	return Number(r.changes);
 }
 
+// ── what the workers did, for other workers ─────────────────────
+//
+// A worker's observations reach the others as facts only when it records them. What it ran and saw on
+// the way (an error text, a hidden parameter, a path that answered) is in its activity rows, and these
+// functions let another worker of the same run find and read them instead of repeating the work.
+
+/** One step of a worker: a tool call with the end of its output, or something it said. */
+export interface WorkerStep {
+	step: number;
+	/** The intent's internal id. */
+	intent_id: number;
+	/** The tool, or "says" for a message. */
+	tool: string;
+	state: ActivityState | null;
+	at: string;
+	duration_ms: number | null;
+	summary: string;
+	detail: string | null;
+}
+
+const STEP_COLUMNS = "id step, intent_id, COALESCE(tool, 'says') tool, state, at, duration_ms, summary, detail";
+const likeText = (q: string) => `%${q.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+
+/** The part of a text around the first place the query occurs, on one line. */
+export function excerpt(text: string, q: string, width = 240): string {
+	const flat = text.replace(/\s+/g, " ").trim();
+	const at = flat.toLowerCase().indexOf(q.toLowerCase().replace(/\s+/g, " ").trim());
+	if (at < 0 || flat.length <= width) return clip(flat, width);
+	const from = Math.max(0, Math.min(at - Math.floor(width / 3), flat.length - width));
+	return `${from > 0 ? "…" : ""}${flat.slice(from, from + width)}${from + width < flat.length ? "…" : ""}`;
+}
+
+/**
+ * Steps of the run's workers whose call or output contains the text (any case), newest first.
+ * excludeIntent leaves out a worker's own steps; intentId limits the search to one worker.
+ */
+export function searchWorkerActivity(db: Db, runId: number, opts: { q: string; excludeIntent?: number; intentId?: number; limit?: number }): { hits: WorkerStep[]; total: number } {
+	const where = ["run_id = ?", "actor = 'worker'", "intent_id IS NOT NULL", "(summary LIKE ? ESCAPE '\\' OR detail LIKE ? ESCAPE '\\')"];
+	const args: Array<string | number> = [runId, likeText(opts.q), likeText(opts.q)];
+	if (opts.intentId !== undefined) {
+		where.push("intent_id = ?");
+		args.push(opts.intentId);
+	} else if (opts.excludeIntent !== undefined) {
+		where.push("intent_id <> ?");
+		args.push(opts.excludeIntent);
+	}
+	const filter = where.join(" AND ");
+	const total = (db.prepare(`SELECT COUNT(*) c FROM run_activity WHERE ${filter}`).get(...args) as { c: number }).c;
+	const limit = Math.max(1, Math.min(50, Math.floor(opts.limit ?? 20)));
+	const hits = db.prepare(`SELECT ${STEP_COLUMNS} FROM run_activity WHERE ${filter} ORDER BY id DESC LIMIT ?`).all(...args, limit) as unknown as WorkerStep[];
+	return { hits, total };
+}
+
+/** The steps of one worker in the order it took them: all after a step, or the ones named. */
+export function workerSteps(db: Db, runId: number, intentId: number, opts: { stepIds?: number[]; afterStep?: number; limit?: number } = {}): { steps: WorkerStep[]; total: number; has_more: boolean } {
+	const base = "run_id = ? AND actor = 'worker' AND intent_id = ?";
+	const total = (db.prepare(`SELECT COUNT(*) c FROM run_activity WHERE ${base}`).get(runId, intentId) as { c: number }).c;
+	if (opts.stepIds?.length) {
+		const ids = [...new Set(opts.stepIds)].slice(0, 20);
+		const steps = db.prepare(`SELECT ${STEP_COLUMNS} FROM run_activity WHERE ${base} AND id IN (${ids.map(() => "?").join(",")}) ORDER BY id`).all(runId, intentId, ...ids) as unknown as WorkerStep[];
+		return { steps, total, has_more: false };
+	}
+	const limit = Math.max(1, Math.min(100, Math.floor(opts.limit ?? 40)));
+	const rows = db.prepare(`SELECT ${STEP_COLUMNS} FROM run_activity WHERE ${base} AND id > ? ORDER BY id LIMIT ?`).all(runId, intentId, opts.afterStep ?? 0, limit + 1) as unknown as WorkerStep[];
+	return { steps: rows.slice(0, limit), total, has_more: rows.length > limit };
+}
+
+/** Which workers of the run left steps, and how many. */
+export function workerActivityIndex(db: Db, runId: number): Array<{ intent_id: number; steps: number; last_at: string }> {
+	return db
+		.prepare("SELECT intent_id, COUNT(*) steps, MAX(at) last_at FROM run_activity WHERE run_id = ? AND actor = 'worker' AND intent_id IS NOT NULL GROUP BY intent_id ORDER BY intent_id")
+		.all(runId) as Array<{ intent_id: number; steps: number; last_at: string }>;
+}
+
 // ── recorder ────────────────────────────────────────────────────
 
 export interface RecorderOptions {

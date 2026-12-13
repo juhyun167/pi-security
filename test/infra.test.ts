@@ -75,6 +75,23 @@ test("diagnoseWorker separates infrastructure failures from workers that ran out
 	assert.equal(failureWords({ cause: "provider_stall", silent_seconds: 1858 }), "no response for 1858s");
 });
 
+test("32 workers by default and at most; maxWorkers sets fewer", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pisec-cfg-"));
+	try {
+		assert.equal(loadConfig(dir, undefined).config.maxWorkers, 32);
+		for (const n of [1, 4, 32]) {
+			writeFileSync(join(dir, "pi-security.json"), JSON.stringify({ maxWorkers: n }));
+			assert.equal(loadConfig(dir, undefined).config.maxWorkers, n);
+		}
+		writeFileSync(join(dir, "pi-security.json"), JSON.stringify({ maxWorkers: 33 }));
+		const bad = loadConfig(dir, undefined);
+		assert.equal(bad.config.maxWorkers, 32);
+		assert.match(bad.warnings.join("\n"), /maxWorkers must be an integer between 1 and 32; using 32/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
 test("sandbox is on unless the configuration turns it off", () => {
 	const dir = mkdtempSync(join(tmpdir(), "pisec-cfg-"));
 	const project = mkdtempSync(join(tmpdir(), "pisec-cfg-p-"));

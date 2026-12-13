@@ -62,9 +62,11 @@ const size = (tools: ToolText[]) => tools.reduce((n, t) => n + t.text.length, 0)
 // ask_user_question tool of another extension it replaces was not counted, and its description was longer.
 // Raised from 16,700: a goal carries its completion (any or exhaustive); confirm_scope takes the goals
 // apart from the draft, so the user confirms each with its completion, and define_run records it.
-const SCOPING_MAX = 17_400;
-const ATTENDING_MAX = 15_500;
-const ATTENDING_BROWSER_MAX = 16_700;
+// Raised from 17,400 / 15,500 / 16,700 / 30,000 (round): list_components takes coverage, which lists the
+// components a run has not examined yet.
+const SCOPING_MAX = 17_600;
+const ATTENDING_MAX = 15_600;
+const ATTENDING_BROWSER_MAX = 17_000;
 // Raised from 25,500: with behavioral_test in the scope, only a proof of concept that was run confirms a finding.
 // Raised from 26,400: while a goal is open the planner looks for deeper or stronger approaches, and closes a direction
 // only on a negative fact that shows the approaches were used up.
@@ -72,7 +74,9 @@ const ATTENDING_BROWSER_MAX = 16_700;
 // a question that opened nothing.
 // Raised from 29,000: judge_record takes changes of a finding's fields and accepts the changes workers propose
 // (revises), so a partly wrong finding is amended instead of refuted.
-const ROUND_MAX = 30_000;
+// Raised from 30,300: expand_digest reads the records a digest of settled work covers, and add_intents
+// compares new intents with those that ended (similar_ended).
+const ROUND_MAX = 30_700;
 const AUTO_NOTE_MAX = 1_400;
 
 /** The tools of a planner round, as its agent declares them (src/orchestrator/planner-tools.ts). */
@@ -119,10 +123,12 @@ test("model-facing size per role and phase stays under its ceiling", async () =>
 	// (report_finding says what counts, record_facts when confirms may be used).
 	// Raised from 19,500 / 21,550 / 25,300: a worker uses up the ways around an obstacle before a negative result and lists what it tried.
 	// Raised from 20,450 / 22,500 / 26,250: record_facts takes revises, the fields of a finding a fact shows to need a correction.
-	assert.ok(worker <= 21_350, `worker: ${worker} characters`);
-	assert.ok(workerBrowser <= 23_400, `worker with the browser: ${workerBrowser} characters`);
+	// Raised from 21,350 / 23,400 / 27,150: a worker searches and reads what the other workers of its run ran and saw
+	// (search_worker_activity, get_worker_activity), and list_components takes coverage.
+	assert.ok(worker <= 22_900, `worker: ${worker} characters`);
+	assert.ok(workerBrowser <= 24_950, `worker with the browser: ${workerBrowser} characters`);
 	// Only workers of runs whose policy allows IDA get its section and tools (docs/DESIGN.md §34.5).
-	assert.ok(workerIda <= 27_150, `worker with the browser and IDA: ${workerIda} characters`);
+	assert.ok(workerIda <= 28_700, `worker with the browser and IDA: ${workerIda} characters`);
 	// Korean runs add the style rules (docs/DESIGN.md §25.3) to the prompts and to each worker task, nothing else.
 	const koreanExtra = plannerPrompt("Korean", 8, { available: true }, true).length - plannerPrompt("English", 8, { available: true }, true).length;
 	console.log(`Korean style rules: ${koreanExtra} characters`);
@@ -199,7 +205,7 @@ const ROUND_GUIDANCE: Array<[string, RegExp]> = [
 	["fan out on leads", /Fan out on leads/],
 	["leads are closed", /closed with dismiss_lead and a reason/],
 	["prior runs are leads", /Records of prior runs are leads to check again, not evidence/],
-	["at most maxWorkers intents per round", /at most 8 new intents per round/],
+	["at most maxWorkers intents per round", /at most 32 new intents per round/],
 	["prove_goal evidence", /directly\s+satisfy the goal's success criteria/],
 	["provisional facts", /provisional/],
 	["notes are judgments, not evidence", /Notes\s+are not evidence: never write what is true of the target into a note/],
@@ -264,7 +270,7 @@ test("worker guidance moved into tool descriptions is still there", async () => 
 
 test("the planner may add as many intents per round as workers run at once", () => {
 	assert.match(plannerPrompt("en", 3), /Add at most 3 new intents per round/);
-	assert.match(plannerPrompt("en"), /Add at most 8 new intents per round/);
+	assert.match(plannerPrompt("en"), /Add at most 32 new intents per round/);
 	assert.doesNotMatch(plannerPrompt("en", 3) + frontPrompt("en", "scoping") + frontPrompt("en", "attending"), /MAX_NEW/);
 });
 

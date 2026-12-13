@@ -1,5 +1,10 @@
 // Model-facing prompts and message templates. Source of truth: docs/PROMPTS.md.
+import { MAX_WORKERS } from "./config.ts";
 import { languageName } from "./core/language.ts";
+import { WRAP_UP_BASH_SECONDS } from "./core/wrap-up.ts";
+import { FOLD } from "./core/digest.ts";
+
+const DIGEST_BODY_CHARS = FOLD.bodyChars;
 
 const KEEP_ORIGINAL = "Keep code, commands, paths, URLs, identifiers, and quoted output in their original form.";
 
@@ -233,9 +238,9 @@ Shaping intents:
   intents: a reworded intent is a duplicate. This restraint is about
   duplicates, not about dispatching less: while a goal is open, an uncovered
   direction whose inputs exist is dispatched in this round. Check
-  possible_duplicates in the add_intents result. Create intents with
-  add_intents and start them with dispatch_intents using the numbers it
-  returned.
+  possible_duplicates and similar_ended in the add_intents result. Create
+  intents with add_intents and start them with dispatch_intents using the
+  numbers it returned.
 
 In every round:
 - Follow the handling notes in the round message (failure causes, policy
@@ -357,7 +362,7 @@ export function frontPrompt(
 }
 
 /** The instructions of a planner round. maxWorkers: how many intents a round may add, so every slot can be filled. */
-export function plannerPrompt(lang: string | undefined, maxWorkers = 8, browser: BrowserState = { available: true }, web = false, ida: IdaState = { available: true }): string {
+export function plannerPrompt(lang: string | undefined, maxWorkers = MAX_WORKERS, browser: BrowserState = { available: true }, web = false, ida: IdaState = { available: true }): string {
 	return [`${PLANNER_ROLE}\n${toolsNote("planner", browser, web, ida)}`, PLANNER_ACTIVE.replace("{MAX_NEW}", String(maxWorkers)), PLANNER_BOUNDARIES].join("\n\n") + outputLanguageDirective(lang);
 }
 
@@ -455,6 +460,41 @@ export const ROUND_ENDING_NOTE =
 export const RESTART_NOTE = `This intent was started before; its worker was stopped when the user paused the run.
 What it recorded is in already_recorded (get_assignment) and the files it wrote are in your artifact
 directory. Continue from there without repeating recorded work.`;
+
+/**
+ * Told to a worker once, a few minutes before its time limit stops it (src/core/wrap-up.ts): what it
+ * has not recorded by then is lost, and what remains should reach a later intent as leads.
+ */
+export function workerWrapUpMessage(minutes: number): string {
+	return `[pi-security] Your time limit stops this worker in about ${minutes} min. Stop the work now and record what you have:
+- record_facts: what you observed and have not recorded yet, negative results included, with what you tried and how the target answered.
+- report_finding: every weakness your evidence supports, as likely when no proof of concept ran.
+- complete_intent: outcome done when done_when is met, otherwise exhausted; a summary; and every step that remains as a lead with its evidence, so that a later intent continues from here.
+Tools that take long (the browser, binary analysis, web research) are refused from now on, and a bash command ends after ${WRAP_UP_BASH_SECONDS} s. What is not recorded when the worker stops is lost.`;
+}
+
+/**
+ * The system prompt of a digest's body (src/core/digest.ts): older settled work, summarized for the
+ * planner, which reads it instead of the records. The planner's model writes it.
+ */
+export function digestSystemPrompt(language?: string): string {
+	return `You condense settled records of an authorized security review into a short digest. The review's planner reads the digest instead of the records and decides from it what to test next: what this part of the work established, and which directions it closed.
+
+The input lists intents (units of work) with their outcome and the worker's summary, the facts they recorded (observed: seen directly; inferred: deduced), how the records connect, and records given only as context.
+
+Write at most ${DIGEST_BODY_CHARS} characters, in two parts:
+Established:
+- one line per distinct conclusion, with the records it rests on, for example "The order API checks the tenant on every route (fact #12, intent #4)".
+Ruled out:
+- one line per direction that was tried and closed, with what was tried, marked [observed] or [inferred], for example "[inferred] No injection through the sort parameter: 40 payloads, all escaped (fact #15)".
+Leave a part out when it has nothing.
+
+Rules:
+- Connect cause and effect instead of restating each record, and keep distinct conclusions apart.
+- Cite only the records given, as "fact #N", "intent #N", or "finding #N". Findings are listed for reference: name them, do not restate them.
+- An intent that ended blocked, exhausted, failed, or cancelled did not settle its question: say what it left open instead of turning it into a conclusion.
+- Write nothing the records do not say. No other headings and no preamble.${outputLanguageDirective(language)}`;
+}
 
 /** Replaces a worker notice that arrives in the middle of a turn of the front session: the planner handles workers. */
 export function workerNoticeMessage(): string {
@@ -574,6 +614,9 @@ Call get_assignment first; it returns your intent and everything needed to do it
   you observed so far and return the remaining step as a lead instead.
 - Messages that start with [pi-security planner] come from the planner. Follow
   them; they take priority over your current plan.
+- Other workers may already have prepared or observed what you need: before a
+  preparation, a crawl, or a probe, look with search_worker_activity. What you
+  find is a lead to check against the target, not evidence.
 - Your bash runs in a sandbox that enforces the rules of engagement in
   get_assignment. A refusal (marked [pi-security policy]) is pi-security's
   decision, not the target's defense; an HTTP 403 whose body starts with

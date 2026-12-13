@@ -6,11 +6,13 @@ import { dirname, join } from "node:path";
 import { activeAdvisories, browserAllowed, idaAllowed, needsInspection, ruleLine } from "../policy/policy.ts";
 import type { Db } from "./db.ts";
 import { parseJson } from "./db.ts";
+import { digestLines, settledLines } from "./digest.ts";
 import { getEnforcement, getPolicy, listBlocks, type PolicyBlock } from "./policy-store.ts";
 import { planOf, presentBody, presentFact, yieldedLabels } from "./present.ts";
 import { intentDirName, labelOf, labelsOf, nodeLabel, seqOf, seqsOf } from "./refs.ts";
 import {
 	componentCounts,
+	componentCoverage,
 	getNodeRow,
 	getRun,
 	getScope,
@@ -334,6 +336,8 @@ export function runOverview(db: Db, runId: number, runDir?: string): Row {
 		recent_facts: listFacts(db, { runId, limit: 20 }).facts.map((f) => presentFact(db, f)),
 		findings: { by_severity: severityCounts(db, runId) },
 		components: componentCounts(db, runId),
+		// How far the run got with them (list_components coverage).
+		component_coverage: componentCoverage(db, runId),
 		prior_runs: prior.map((r) => ({ id: r.id, request: truncate(r.request, 120), status: r.status, targets: r.targets, findings: r.findings })),
 		rules_of_engagement: rulesOfEngagement(db, runId),
 		event_cursor: maxEventId(db, runId),
@@ -403,7 +407,18 @@ export function overviewSections(db: Db, runId: number): OverviewSection[] {
 		},
 		{ key: "intents", title: "Intents", lines: intents },
 		{ key: FACTS_KEY, title: "Recent facts", lines: o.recent_facts.length ? ["Recent facts:", ...o.recent_facts.slice(0, MAX_WAKE_FACTS).map(factLine)] : [] },
-		{ key: "findings", title: "Findings", lines: [`Findings: critical ${s.critical} · high ${s.high} · medium ${s.medium} · low ${s.low} · info ${s.info}`] },
+		{ key: "settled", title: "Settled work", lines: settledSection(db, runId) },
+		{ key: "digests", title: "Folded settled work", lines: digestSection(db, runId) },
+		{ key: "findings", title: "Findings", lines: findingLines(db, runId, s) },
+		{
+			key: "components",
+			title: "Components",
+			lines: o.component_coverage.total
+				? [
+						`Components: ${o.component_coverage.total} in this run · examined ${o.component_coverage.examined} · in progress ${o.component_coverage.in_progress} · untested ${o.component_coverage.untested}${o.component_coverage.untested ? ' (list_components with coverage "untested" lists them)' : ""}`,
+					]
+				: [],
+		},
 		{ key: "disputes", title: "Disputed records", lines: disputeLines(db, runId) },
 		{ key: "revisions", title: "Proposed changes of findings", lines: revisionLines(db, runId) },
 	];
@@ -411,6 +426,57 @@ export function overviewSections(db: Db, runId: number): OverviewSection[] {
 
 const FACTS_KEY = "facts";
 const MAX_WAKE_FACTS = 10;
+/** Findings listed one line each in the run state; the others are counted. */
+export const MAX_FINDING_LINES = 30;
+
+/** Intents that ended and are in no digest, the newest first (src/core/digest.ts). */
+function settledSection(db: Db, runId: number): string[] {
+	const lines = settledLines(db, runId);
+	return lines.length ? ["Settled work (intents that ended, newest first; -> what each recorded):", ...lines] : [];
+}
+
+/** Older settled work, folded into digests (src/core/digest.ts). */
+function digestSection(db: Db, runId: number): string[] {
+	const lines = digestLines(db, runId);
+	return lines.length
+		? ["Folded settled work (digests summarize older ended intents and their facts; a digest is not evidence: expand_digest lists its records, get_node reads one):", ...lines]
+		: [];
+}
+
+/**
+ * The reported findings, most severe first, one line each up to MAX_FINDING_LINES: severity, how far
+ * established, and for a likely finding whether an intent checks it.
+ */
+function findingLines(db: Db, runId: number, s: Record<string, number>): string[] {
+	const counts = `critical ${s.critical} · high ${s.high} · medium ${s.medium} · low ${s.low} · info ${s.info}`;
+	const rows = db
+		.prepare(
+			`SELECT n.id, n.seq, n.title, fa.severity, fa.verification_status status FROM nodes n JOIN finding_attrs fa ON fa.node_id = n.id
+       WHERE n.run_id = ? AND n.kind = 'finding' AND n.state = 'reported'
+       ORDER BY CASE fa.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END, n.id`,
+		)
+		.all(runId) as Array<{ id: number; seq: number; title: string; severity: string; status: string }>;
+	if (!rows.length) return ["Findings: none reported"];
+	const checks = db.prepare(
+		"SELECT n.seq, n.state FROM edges e JOIN nodes n ON n.id = e.src WHERE e.dst = ? AND e.rel = 'derived_from' AND n.kind = 'intent' ORDER BY n.id DESC",
+	);
+	const lines = [`Findings (${rows.length} reported: ${counts}; most severe first):`];
+	for (const f of rows.slice(0, MAX_FINDING_LINES)) {
+		let check = "";
+		if (f.status === "likely") {
+			const intents = checks.all(f.id) as Array<{ seq: number; state: string }>;
+			const live = intents.find((i) => ["open", "queued", "running"].includes(i.state));
+			check = live ? ` · intent #${live.seq} ${live.state}` : intents.length ? ` · intent #${intents[0]!.seq} ${intents[0]!.state}, still likely` : " · no intent checks it yet";
+		}
+		lines.push(`  finding #${f.seq} ${f.severity} ${f.status}${check} · ${truncate(f.title, 100)}`);
+	}
+	if (rows.length > MAX_FINDING_LINES) {
+		const rest = rows.slice(MAX_FINDING_LINES);
+		const by = ["critical", "high", "medium", "low", "info"].map((sev) => [sev, rest.filter((r) => r.severity === sev).length] as const).filter(([, n]) => n);
+		lines.push(`  (+${rest.length} more: ${by.map(([sev, n]) => `${n} ${sev}`).join(", ")}; list_findings)`);
+	}
+	return lines;
+}
 
 /** Compact line-oriented rendering of the whole run state (keeps tokens low). */
 export function renderOverviewText(db: Db, runId: number): string {

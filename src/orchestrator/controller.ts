@@ -34,7 +34,7 @@ import { type BashMode, sandboxedBashTool } from "../sandbox/bash.ts";
 import { attributionPatched, chooseBwrapPath, type CommandSandbox, createSandbox, explainSandboxFailure, resolveUpstream, tunnelPatched, type UpstreamProxy, upstreamInspectionPatched } from "../sandbox/runtime.ts";
 import { renderCheckpoint, renderOverviewText, renderRunResult, requestFile } from "../core/overview.ts";
 import { nodeLabel, numberedSince, resolveRefs, seqOf } from "../core/refs.ts";
-import { addFrontUsage, deleteRun, deletionPreview, messageModel, messageUsage, removePaths, setSelectedModels, workerPaths } from "../core/runs.ts";
+import { addFrontUsage, addPlannerUsage, deleteRun, deletionPreview, messageModel, messageUsage, removePaths, setSelectedModels, type Usage, workerPaths } from "../core/runs.ts";
 import {
 	addEvent,
 	createRun,
@@ -77,6 +77,7 @@ import { collectReport } from "../report/collect.ts";
 import { type Complete, consolidate, TruncatedReplyError } from "../report/consolidate.ts";
 import { REPORT_MARKER, renderConsolidatedReport } from "../report/render.ts";
 import { clampReportThinking } from "../report/thinking.ts";
+import { type DigestComplete, type FoldParams, FoldScheduler, foldSettledWork } from "../core/digest.ts";
 
 /** Consolidated report written by /security-review report, in the working directory. */
 export const CONSOLIDATED_REPORT_FILE = "security-review.md";
@@ -97,12 +98,14 @@ import {
 	workerNoticeMessage,
 	workerPrompt,
 	continueMessage,
+	digestSystemPrompt,
 } from "../prompts.ts";
 import { footerRender, SPINNER_INTERVAL_MS, type Phase } from "../ui/footer.ts";
 import { type DialogResult, type DialogSpec, SecurityDialog, YES_NO } from "../ui/dialog.ts";
 import { answerAsk, type AskRule, askTitle, askView, closeAsk, createAsk, getAsk, setAskAutoAt } from "../core/asks.ts";
 import { AUTO_RETRY_MINUTES, type AutoComplete, autoContext, autoJudge, type AutoOption, autoRetryable } from "./auto.ts";
 import { policyApprovalSections } from "../ui/policy-view.ts";
+import { wrapUpSeconds } from "../core/wrap-up.ts";
 import { type ScopeGoal, scopeConfirmSections, scopeConfirmText } from "../ui/scope-view.ts";
 import { SecurityPanel, type PanelTab, type WebEntry } from "../ui/panel.ts";
 import { CONTROL_NOTICE_TYPE, guardContext, isWorkerNotice, WORKER_AGENT, WORKER_BROWSER_AGENT, workerAgentName } from "./context-guard.ts";
@@ -301,6 +304,10 @@ export class SecurityReviewController {
 	private autoTries = 0;
 	private autoTriedAt = 0;
 	private readonly autoJudgeFn: AutoComplete | undefined;
+	private readonly digestComplete: DigestComplete | undefined;
+	private readonly digestParams: Partial<FoldParams> | undefined;
+	/** One fold of settled work at a time per run, after the planner's rounds (src/core/digest.ts). */
+	private readonly folds: FoldScheduler;
 	/** Tests: how long a question waits before auto mode answers it, instead of autoModeWaitSeconds. */
 	autoWaitMs: number | undefined;
 	/** Run and models last recorded by syncModels. */
@@ -338,6 +345,9 @@ export class SecurityReviewController {
 			runner?: RoundRunner;
 			/** Tests: auto mode's reviewer, instead of a model call. */
 			autoJudge?: AutoComplete;
+			/** Tests: what writes a digest's body, instead of the planner's model, and the fold's thresholds. */
+			digestComplete?: DigestComplete;
+			digestParams?: Partial<FoldParams>;
 		} = {},
 	) {
 		this.pi = pi;
@@ -350,6 +360,18 @@ export class SecurityReviewController {
 		});
 		this.runner = opts.runner ?? this.delegation;
 		this.autoJudgeFn = opts.autoJudge;
+		this.digestComplete = opts.digestComplete;
+		this.digestParams = opts.digestParams;
+		this.folds = new FoldScheduler((runId) => this.foldSettled(runId), {
+			...(opts.digestParams?.cooldownMs !== undefined ? { cooldownMs: opts.digestParams.cooldownMs } : {}),
+			onError: (runId, error) => {
+				try {
+					if (this.db) addEvent(this.db, runId, "digest_failed", "system", `settled work was not folded: ${truncate((error as Error)?.message ?? String(error), 200)}`);
+				} catch {
+					// the event is informational
+				}
+			},
+		});
 		this.rounds = new PlannerRounds({
 			db: () => this.db,
 			runId: () => this.runId,
@@ -362,6 +384,7 @@ export class SecurityReviewController {
 			},
 			notify: (text, level) => this.ctx?.ui.notify(text, level),
 			auto: () => this.autoOn(),
+			fold: (runId) => void this.folds.kick(runId),
 		});
 		this.config = loadConfig(getAgentDir(), undefined).config;
 		this.sandboxFactory = opts.sandboxFactory ?? createSandbox;
@@ -506,6 +529,8 @@ export class SecurityReviewController {
 			cwd: this.cwd,
 			artifactDir,
 			bashTimeoutSeconds: this.config.workerBashTimeoutSeconds,
+			timeoutSeconds: this.config.workerTimeoutMinutes * 60,
+			wrapUpSeconds: wrapUpSeconds(this.config.workerTimeoutMinutes, this.config.workerWrapUpMinutes),
 			sandbox: getEnforcement(db, run.id)?.sandbox === "disabled" ? "disabled" : "enforced",
 			...(this.upstream ? { upstreamProxy: this.upstream } : {}),
 			...(chooseBwrapPath(this.config.sandboxBwrapPath) ? { bwrapPath: chooseBwrapPath(this.config.sandboxBwrapPath) } : {}),
@@ -2345,6 +2370,56 @@ export class SecurityReviewController {
 		if (!verdict) return undefined;
 		const typed = fb?.choice === verdict.choice;
 		return { choice: verdict.choice, ...(typed ? { feedback: verdict.note } : {}), reason: typed || !verdict.note ? verdict.reason : `${verdict.reason} ${verdict.note}` };
+	}
+
+	/**
+	 * Fold a run's older settled work into digests (src/core/digest.ts), with the planner's model writing
+	 * their bodies. Never while the run is paused or ending; a failed model call leaves a list of the records.
+	 */
+	private async foldSettled(runId: number): Promise<boolean> {
+		const db = this.db;
+		const run = db ? getRun(db, runId) : undefined;
+		if (!db || !run || !isLive(run) || isPaused(run) || this.engine.finishing) return false;
+		const language = getRunLanguage(db, runId)?.name;
+		const complete = this.digestComplete ?? this.plannerModelCall();
+		const result = await foldSettledWork(db, runId, {
+			...(complete ? { complete, system: digestSystemPrompt(language) } : {}),
+			...(language ? { language } : {}),
+			usage: (usage, model) => {
+				try {
+					addPlannerUsage(db, runId, usage as Usage, model);
+				} catch {
+					// usage is informational
+				}
+			},
+			...(this.digestParams ? { params: this.digestParams } : {}),
+		});
+		if (result.digests.length) this.refresh(true);
+		return result.digests.length > 0 || result.fallback > 0;
+	}
+
+	/** One call of the planner's model (plannerModel, else the session's), for a digest's body. */
+	private plannerModelCall(): DigestComplete | undefined {
+		const ctx = this.ctx;
+		if (!ctx) return undefined;
+		const wanted = this.config.plannerModel;
+		const [provider, ...rest] = (wanted ?? "").split("/");
+		const model = wanted ? ctx.modelRegistry.find(provider!, rest.join("/")) : ctx.model;
+		if (!model) return undefined;
+		// A summary: the planner's thinking level when one is set, kept low otherwise.
+		const thinking = clampReportThinking(model as never, (this.config.plannerThinking as never) ?? "low");
+		return async (system, user) => {
+			const reply = await ctx.modelRegistry
+				.streamSimple(
+					model,
+					{ systemPrompt: system, messages: [{ role: "user", content: [{ type: "text", text: user }], timestamp: Date.now() }] } as never,
+					(thinking !== "off" ? { reasoning: thinking } : {}) as never,
+				)
+				.result();
+			const r = reply as { content?: Array<{ type: string; text?: string }>; stopReason?: string; errorMessage?: string };
+			if (r.stopReason === "error" || r.stopReason === "aborted") throw new Error(r.errorMessage || `model call ${r.stopReason}`);
+			return { text: (r.content ?? []).filter((c) => c.type === "text").map((c) => c.text ?? "").join("\n"), usage: messageUsage(reply), model: messageModel(reply) };
+		};
 	}
 
 	/** The reviewer's model: autoModeModel when it is known, else the session's. */
