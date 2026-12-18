@@ -6,6 +6,7 @@ import { answerAsk, AskError, shownAsks } from "../core/asks.ts";
 import type { Db } from "../core/db.ts";
 import { blockCursor, getEnforcement, getPolicy, listBlocks, listPolicies, type PolicyBlock } from "../core/policy-store.ts";
 import { allRuns, runModels, type RunUsage, runUsage, usageShares, ZERO_USAGE } from "../core/runs.ts";
+import { targetQueue, targetUseOf } from "../core/store.ts";
 import { getLiveRun, getNodeRow, getRun, getScope, intentCounts, listContinuations, listFindings, listGoals, listIntents, type RunRow, SEVERITIES, severityCounts, shownStatus, uncountedSpans, pauseReason } from "../core/store.ts";
 import { idOf, seqOf, seqsOf } from "../core/refs.ts";
 import { canonicalHost, describeRule, hostMatches, INSPECTION_NOTES, needsInspection, type Policy, type PolicyRule, portMatches } from "../policy/policy.ts";
@@ -208,6 +209,7 @@ const SEVERITY_RANK = (s: string | null | undefined) => (s ? SEVERITIES.indexOf(
 export function overview(db: Db, runId: number) {
 	const run = requireRun(db, runId);
 	const scope = getScope(db, runId);
+	const waits = new Map(targetQueue(db, runId).waiting.map((w) => [w.id, seqsOf(db, w.for)]));
 	const intents = listIntents(db, runId).map((i) => {
 		const b = i.body as Record<string, any>;
 		// An intent held by a pause is shown paused, its bar ending where its worker stopped.
@@ -219,6 +221,10 @@ export function overview(db: Db, runId: number) {
 			title: i.title,
 			state: held ? "paused" : i.state,
 			method: (b.method as string) ?? null,
+			// Only what the planner set: an intent without the field says nothing about the target.
+			target_use: b.target_use ? targetUseOf(b) : null,
+			/** Numbers of the intents a queued intent waits for before it may use the target. */
+			waits_for: waits.get(i.id) ?? null,
 			created_at: i.created_at,
 			started_at: (b.started_at as string) ?? null,
 			ended_at: held ? ((b.hold.at as string) ?? null) : ((b.ended_at as string) ?? null),

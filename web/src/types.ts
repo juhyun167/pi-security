@@ -94,6 +94,10 @@ export interface IntentBrief {
 	title: string;
 	state: string;
 	method: string | null;
+	/** How the intent uses the target the workers share; null unless the planner said. */
+	target_use: "none" | "shared" | "exclusive" | null;
+	/** Numbers of the intents a queued intent waits for before it may use the target. */
+	waits_for: number[] | null;
 	created_at: string;
 	started_at: string | null;
 	ended_at: string | null;

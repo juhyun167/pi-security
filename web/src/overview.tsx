@@ -13,6 +13,7 @@ import { href, onLink } from "./router.ts";
 import { Sankey, type SankeyNode, type SankeyPath } from "./sankey.tsx";
 import { ComponentTree, type Hover, NO_IDS } from "./tree.tsx";
 import { type IntentBrief, type Overview, SEVERITIES, type Severity } from "./types.ts";
+import { TARGET_USE_WORDS, waitsForWords } from "../../src/core/target-use.ts";
 
 const reduced = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -823,7 +824,14 @@ function IntentTip({ i, now, point, place }: { i: IntentBrief; now: number; poin
 				<StatusTag kind="intent" status={i.state} label={i.attention && i.state === "running" ? "running, needs a look" : i.state} />
 				{i.started_at && <span class="num">{duration(i.started_at, i.ended_at, now)}</span>}
 				{method && <span>{method}</span>}
+				{/* The words of pi's panel (src/core/target-use.ts); only "target to itself" is set in the text color. */}
+				{i.target_use && (i.target_use === "exclusive" ? <b>{TARGET_USE_WORDS[i.target_use]}</b> : <span>{TARGET_USE_WORDS[i.target_use]}</span>)}
 			</p>
+			{i.state === "queued" && i.waits_for && (
+				<p class="tip__meta">
+					<span>{sentence(waitsForWords(i.waits_for))} to end before it uses the target</span>
+				</p>
+			)}
 			{i.findings && (
 				<p class="tip__meta">
 					<span class={`sq sevfill--${i.findings.worst}`} aria-hidden="true" />
@@ -837,6 +845,9 @@ function IntentTip({ i, now, point, place }: { i: IntentBrief; now: number; poin
 		document.body,
 	);
 }
+
+/** A phrase of a meta row as the sentence of a line of its own. */
+const sentence = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
 /** What a timeline row does with the pointer and the keyboard; one object for every row, made once. */
 interface RowActions {

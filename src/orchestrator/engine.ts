@@ -41,6 +41,9 @@ import {
 	type RunStatus,
 	setHoldMode,
 	setIntentSubagent,
+	targetBlockers,
+	targetQueue,
+	targetUseOf,
 	setReportPath,
 	setRunPaused,
 	setRunStatus,
@@ -177,11 +180,15 @@ export class Engine {
 		const { queued, skipped } = result;
 		const started = await this.pump();
 		const counts = intentCounts(this.db, run.id);
+		const db = this.db;
+		const waiting = targetQueue(db, run.id).waiting.map((w) => `${labelOf(db, w.id)} (${w.use}) waits for ${w.for.map((id) => labelOf(db, id)).join(", ")}`);
 		this.host.refresh(true);
 		return {
 			started,
 			queued_waiting: listIntents(this.db, run.id, ["queued"]).map((i) => i.id),
 			newly_queued: queued,
+			// Held back by target_use, not by worker slots: they start by themselves when the named intents end.
+			...(waiting.length ? { waiting_for_target: waiting } : {}),
 			skipped,
 			running: counts.running,
 			capacity: this.config.maxWorkers,
@@ -307,6 +314,13 @@ export class Engine {
 		const running = intentCounts(this.db, run.id).running;
 		if (running >= this.config.maxWorkers)
 			throw new ReviewError(`all ${this.config.maxWorkers} worker slots are busy; resume it in a later round, or stop an intent first`);
+		// A resumed worker does not pass through the queue, so its use of the target is checked here.
+		const use = targetUseOf(node.body);
+		const blockers = targetBlockers(this.db, run.id, use, intentId);
+		if (blockers.length)
+			throw new ReviewError(
+				`${name} uses the target as ${use} and cannot run beside ${blockers.map((b) => `${nodeLabel(b)} (${targetUseOf(b.body)})`).join(", ")}; resume it in a later round, after ${blockers.length > 1 ? "they have" : "it has"} ended`,
+			);
 		// A revived session keeps its launch: one launched with settings changed since (pi-security.json was
 		// edited while the run was paused, docs/DESIGN.md §31) would go on without them.
 		const launchedWith = node.body.subagent?.launch as string | undefined;

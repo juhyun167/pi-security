@@ -146,7 +146,7 @@ const ROUND_TOOLS: PlannerTool[] = [
 	{
 		name: "dispatch_intents",
 		description:
-			"Start workers for open intents of the live security review run. Each intent runs in its own background worker. Only a limited number of workers run at once; the rest are queued and start automatically when a slot frees. Returns started, queued, running count, and capacity. A later round is told what the workers recorded.",
+			"Start workers for open intents of the live security review run. Each intent runs in its own background worker. Only a limited number of workers run at once; the rest are queued and start automatically when a slot frees. Intents in waiting_for_target start when the intents named there end (target_use). Returns started, queued, running count, and capacity. A later round is told what the workers recorded.",
 		input: { intent_ids: z.array(z.number().int().positive()).min(1).describe("Numbers of open intents to start") },
 		handler: async (ctx, a) => {
 			const run = requireLiveRun(ctx.db);
@@ -183,7 +183,7 @@ const ROUND_TOOLS: PlannerTool[] = [
 	{
 		name: "resume_intent",
 		description:
-			"Continue a failed or exhausted intent of the live security review run in its retained worker session, with an instruction for the worker. The worker keeps its earlier context, so nothing it learned is lost. Use it after an infrastructure failure (model API stall or error, a tool call that never returned) or when an exhausted worker was close to done, instead of re-creating the intent from scratch. It needs a free worker slot.",
+			"Continue a failed or exhausted intent of the live security review run in its retained worker session, with an instruction for the worker. The worker keeps its earlier context, so nothing it learned is lost. Use it after an infrastructure failure (model API stall or error, a tool call that never returned) or when an exhausted worker was close to done, instead of re-creating the intent from scratch. It needs a free worker slot, and is refused while target_use keeps the intent from running.",
 		input: { intent_id: z.number().int().positive(), message: z.string().min(3) },
 		handler: async (ctx, a) => shown(ctx.db, await ctx.engine.resumeIntent(intentRef(ctx, a.intent_id), String(a.message))),
 	},

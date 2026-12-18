@@ -1,5 +1,6 @@
 // Repository functions over the review record. Every mutation runs in one transaction and
 // appends a run_events row, which the status line and the web UI use as a change cursor.
+import { TARGET_USES, type TargetUse, targetUseOf } from "./target-use.ts";
 import { closeOpenActivity } from "./activity.ts";
 import { resolve } from "node:path";
 import {
@@ -29,6 +30,7 @@ export type Severity = "critical" | "high" | "medium" | "low" | "info";
 export const SEVERITIES: readonly Severity[] = ["critical", "high", "medium", "low", "info"];
 export const INTENT_METHODS = ["source_review", "behavioral_test", "configuration_review", "mixed"] as const;
 export type IntentMethod = (typeof INTENT_METHODS)[number];
+export { TARGET_USES, type TargetUse, targetUseOf } from "./target-use.ts";
 
 export interface RunRow {
 	id: number;
@@ -1039,6 +1041,8 @@ export interface IntentInput {
 	done_when: string;
 	rationale?: string;
 	method: IntentMethod;
+	/** Left out: the intent shares the target, as every intent did before the field existed. */
+	target_use?: TargetUse;
 	goal_ids?: number[];
 	component_ids?: number[];
 	parent_ids?: number[];
@@ -1093,6 +1097,8 @@ export function addIntents(
 			const objective = nonEmpty(it.objective, "intents[].objective");
 			const doneWhen = nonEmpty(it.done_when, `intents[${index}].done_when`);
 			if (!(INTENT_METHODS as readonly string[]).includes(it.method)) fail(`intents[${index}].method must be one of ${INTENT_METHODS.join(", ")}`);
+			if (it.target_use !== undefined && !(TARGET_USES as readonly string[]).includes(it.target_use))
+				fail(`intents[${index}].target_use must be one of ${TARGET_USES.join(", ")}`);
 			const priority = Math.max(0, Math.min(10, Math.round(Number(it.priority ?? 5))));
 			for (const g of unique(it.goal_ids ?? [])) requireNode(db, runId, g, ["goal"], "goal");
 			// Parents may come from prior runs: they are leads for the worker, who checks them again (§20).
@@ -1104,7 +1110,7 @@ export function addIntents(
 			checkIntentTargets(db, runId, it.component_ids, `intents[${index}]`);
 			const toks = tokens(`${title} ${objective}`);
 			const similar = live.filter((l) => similarity(toks, l.toks) >= 0.6).map((l) => l.id);
-			const id = insertNode(db, runId, "intent", "open", title, { objective, done_when: doneWhen, rationale: it.rationale ?? "", method: it.method, priority }, "planner");
+			const id = insertNode(db, runId, "intent", "open", title, { objective, done_when: doneWhen, rationale: it.rationale ?? "", method: it.method, priority, ...(it.target_use ? { target_use: it.target_use } : {}) }, "planner");
 			for (const g of unique(it.goal_ids ?? [])) addEdge(db, runId, id, "serves", g);
 			for (const p of unique(it.parent_ids ?? [])) addEdge(db, runId, id, "derived_from", p);
 			linkComponents(db, runId, id, it.component_ids, "target");
@@ -1160,17 +1166,54 @@ export function queueIntents(db: Db, runId: number, ids: number[]): { queued: nu
 	});
 }
 
-/** Take the highest-priority queued intent and mark it running (before the worker is spawned). */
-export function claimNextQueued(db: Db, runId: number): NodeRow | undefined {
-	return transaction(db, () => {
-		const row = db
-			.prepare(
-				// A held intent waits for resume (docs/DESIGN.md §31); once released it goes first.
+/** Running intents that keep an intent of this target use from running now: every shared and exclusive one for exclusive, the exclusive one for shared. */
+export function targetBlockers(db: Db, runId: number, use: TargetUse, exceptId?: number): NodeRow[] {
+	if (use === "none") return [];
+	return listIntents(db, runId, ["running"]).filter((i) => {
+		if (i.id === exceptId) return false;
+		const other = targetUseOf(i.body);
+		return use === "exclusive" ? other !== "none" : other === "exclusive";
+	});
+}
+
+/**
+ * The dispatch queue in the order it is served, and which intents wait for the target. The state of
+ * the running intents is the lock: nothing else is stored, so nothing is left behind when a worker or
+ * pi stops. A shared intent behind an exclusive one that waits is held back too; otherwise shared
+ * intents that keep arriving would keep the exclusive one from ever starting.
+ */
+export function targetQueue(db: Db, runId: number): { next?: Row; waiting: Array<{ id: number; use: TargetUse; for: number[] }> } {
+	const rows = db
+		.prepare(
+			// A held intent waits for resume (docs/DESIGN.md §31); once released it goes first.
 			`SELECT * FROM nodes WHERE run_id = ? AND kind = 'intent' AND state = 'queued'
            AND (json_extract(body, '$.hold') IS NULL OR json_extract(body, '$.hold.released') = 1)
-         ORDER BY json_extract(body, '$.hold') IS NOT NULL DESC, CAST(json_extract(body, '$.priority') AS INTEGER) DESC, id ASC LIMIT 1`,
-			)
-			.get(runId) as Row | undefined;
+         ORDER BY json_extract(body, '$.hold') IS NOT NULL DESC, CAST(json_extract(body, '$.priority') AS INTEGER) DESC, id ASC`,
+		)
+		.all(runId) as Row[];
+	const running = listIntents(db, runId, ["running"]).map((i) => ({ id: i.id, use: targetUseOf(i.body) }));
+	const waiting: Array<{ id: number; use: TargetUse; for: number[] }> = [];
+	let next: Row | undefined;
+	let exclusiveAhead: number | undefined;
+	for (const row of rows) {
+		const use = targetUseOf(parseJson<Row>(row.body, {}));
+		if (use === "none") {
+			next ??= row;
+			continue;
+		}
+		const blockers = running.filter((r) => (use === "exclusive" ? r.use !== "none" : r.use === "exclusive")).map((r) => r.id);
+		if (!blockers.length && use === "shared" && exclusiveAhead !== undefined) blockers.push(exclusiveAhead);
+		if (blockers.length) waiting.push({ id: row.id as number, use, for: blockers });
+		else next ??= row;
+		if (use === "exclusive" && blockers.length) exclusiveAhead ??= row.id as number;
+	}
+	return { next, waiting };
+}
+
+/** Take the first queued intent the target is free for, by priority, and mark it running (before the worker is spawned). */
+export function claimNextQueued(db: Db, runId: number): NodeRow | undefined {
+	return transaction(db, () => {
+		const row = targetQueue(db, runId).next;
 		if (!row) return undefined;
 		updateNode(db, row.id, { state: "running", body: { started_at: nowIso() } });
 		addEvent(db, runId, "intent_state", "system", `intent #${row.seq} started`, row.id);

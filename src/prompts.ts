@@ -197,6 +197,14 @@ Shaping intents:
   several hypotheses, and writing a reproduction script are three or more
   intents. Do not split one step in two either: "locate the check" and "test the
   check" are one intent.
+- target_use says how an intent uses a live target the workers share. Set it
+  when one worker's test can disturb another's or the request asks for it;
+  otherwise leave it out. none: sends the target nothing (reading code,
+  analyzing binaries, building tools). shared: tests that leave its state as it
+  is. exclusive: a test that can stop, crash, block, or reconfigure it. An
+  exclusive intent runs with no shared or exclusive intent beside it, so queued
+  intents may wait for the target: that is not a stall. Keep it short: the
+  analysis goes into an earlier none intent, the exclusive intent runs the test.
 - When the target's structure is unknown or needs preparation (decompiling,
   building, crawling), start with one survey intent whose done_when is: the
   prepared material is in its artifact directory, the structure and the
@@ -640,6 +648,7 @@ Call get_assignment first; it returns your intent and everything needed to do it
   it for other workers, or it is destructive or unclear in scope), do not
   guess and do not wait: record what you have, then complete_intent as blocked
   with the question in the summary. The planner answers by resuming you.
+- When get_assignment gives target_use, keep to target_use_means.
 - Other workers may already have prepared or observed what you need: before a
   preparation, a crawl, or a probe, look with search_worker_activity. What you
   find is a lead to check against the target, not evidence.

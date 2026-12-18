@@ -6,7 +6,7 @@ import type { Component, TUI } from "@earendil-works/pi-tui";
 import { matchesKey, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import type { Db } from "../core/db.ts";
 import { rulesOfEngagement } from "../core/overview.ts";
-import { labelsOf, seqOf } from "../core/refs.ts";
+import { labelsOf, seqOf, seqsOf } from "../core/refs.ts";
 import { allRuns, runUsage, type Usage } from "../core/runs.ts";
 import { getEnforcement, getPolicy, listBlocks } from "../core/policy-store.ts";
 import { INSPECTION_NOTES, needsInspection, type PolicyRule, ruleLine } from "../policy/policy.ts";
@@ -28,10 +28,13 @@ import {
 	severityCounts,
 	derivedIntents,
 	shownStatus,
+	targetQueue,
+	targetUseOf,
 	workingMs,
 	yieldedBy,
 	listContinuations,
 } from "../core/store.ts";
+import { TARGET_USE_WORDS, waitsForWords } from "../core/target-use.ts";
 
 import { ComponentsView } from "./components-view.ts";
 import { blank, type DetailLine, FRAME, label, meta, pair, renderDetail, renderSections, row, RULE, section, severityBadge, severityColor, type ThemeLike, wrapWords } from "./style.ts";
@@ -131,6 +134,23 @@ const STATE_ICON: Record<string, string> = {
 	in_progress: "▶",
 	dropped: "✕",
 };
+
+/** Which queued intents wait for the target, and for which intents (by their numbers). */
+function targetWaits(db: Db, runId: number): Map<number, number[]> {
+	return new Map(targetQueue(db, runId).waiting.map((w) => [w.id, seqsOf(db, w.for)]));
+}
+
+/**
+ * An intent's use of the target in its meta row, in the words of the page (DESIGN.md §8): nothing
+ * unless the planner set it, "target to itself" in the text color and the others muted, and for a
+ * queued intent the intents it waits for.
+ */
+function targetWords(t: ThemeLike | undefined, i: NodeRow, waits?: Map<number, number[]>): string {
+	const muted = (s: string) => (t ? t.fg("muted", s) : s);
+	const use = i.body.target_use ? targetUseOf(i.body) : undefined;
+	const waitsFor = i.state === "queued" && !i.body.hold ? waits?.get(i.id) : undefined;
+	return `${use ? `${muted(" · ")}${use === "exclusive" ? TARGET_USE_WORDS[use] : muted(TARGET_USE_WORDS[use])}` : ""}${waitsFor ? muted(` · ${waitsForWords(waitsFor)}`) : ""}`;
+}
 
 function elapsed(fromIso: string | undefined, toIso?: string | null): string {
 	if (!fromIso) return "";
@@ -760,8 +780,9 @@ export class SecurityPanel implements Component {
 			case "Intents": {
 				const order = ["running", "queued", "open", "blocked", "exhausted", "failed", "done", "cancelled"];
 				const intents = listIntents(db, runId).sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state) || b.id - a.id);
+				const waits = targetWaits(db, runId);
 				return intents.map((i) => ({
-					line: `${STATE_ICON[i.state] ?? "?"} #${i.seq} ${i.title} ${t.fg("muted", `${i.body.hold ? "paused" : i.state} · ${i.body.method}${i.state === "running" ? ` · ${elapsed(i.body.started_at)}` : ""}${i.body.completion?.diagnosis ? ` · ${i.body.completion.diagnosis.cause}` : ""}`)}${i.state === "running" && i.body.attention ? t.fg("warning", " ⚠") : ""}`,
+					line: `${STATE_ICON[i.state] ?? "?"} #${i.seq} ${i.title} ${t.fg("muted", `${i.body.hold ? "paused" : i.state} · ${i.body.method}`)}${targetWords(t, i, waits)}${t.fg("muted", `${i.state === "running" ? ` · ${elapsed(i.body.started_at)}` : ""}${i.body.completion?.diagnosis ? ` · ${i.body.completion.diagnosis.cause}` : ""}`)}${i.state === "running" && i.body.attention ? t.fg("warning", " ⚠") : ""}`,
 					bar: INTENT_COLOR[i.state] ?? RULE,
 					detail: () => this.intentDetail(db, i),
 				}));
@@ -921,7 +942,7 @@ export class SecurityPanel implements Component {
 		const diagnosis = i.body.completion?.diagnosis as { cause: string; detail: string } | undefined;
 		const body = (text: string): DetailLine => ({ text, style: "body" });
 		return [
-			meta(`${i.state} · ${i.body.method}${i.body.started_at ? ` · ${elapsed(i.body.started_at, i.body.ended_at)}` : ""}${i.body.outcome ? ` · outcome: ${i.body.outcome.outcome}` : ""}`),
+			meta(`${i.state} · ${i.body.method}${targetWords(undefined, i, targetWaits(db, i.run_id))}${i.body.started_at ? ` · ${elapsed(i.body.started_at, i.body.ended_at)}` : ""}${i.body.outcome ? ` · outcome: ${i.body.outcome.outcome}` : ""}`),
 			...(recorded ? [meta(`Recorded  ${recorded}`)] : []),
 			...(followed ? [meta(`Followed up by  ${followed}`)] : []),
 			...(i.state === "running" && i.body.attention ? [blank, label("Needs attention"), body(`${i.body.attention.message} (${localTime(i.body.attention.at)})`)] : []),

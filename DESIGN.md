@@ -314,6 +314,10 @@ The control panel, the question dialog, and the footer follow the pi theme, so t
   paused, and no tag once ended.
 - Words match the web UI: a goal is "Exhaustive" or "Standard" in both, and the Exhaustive label is
   emphasized while Standard is muted.
+- An intent's use of a shared target is words in its meta row, after the method, in both
+  (`src/core/target-use.ts`): "target to itself" in the text color, "shares the target" and "no target
+  use" muted, and nothing when the planner did not say. No hue (§2.3). A queued intent says which
+  intents it waits for ("waits for intents #5 and #7").
 
 ## 9. Words
 

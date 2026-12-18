@@ -33,6 +33,9 @@ import {
 	upstreamIntents,
 	severityCounts,
 	similarFindings,
+	type TargetUse,
+	targetQueue,
+	targetUseOf,
 	truncate,
 	yieldedBy,
 	listContinuations,
@@ -282,13 +285,25 @@ function goalLine(g: Row): string {
 	return `  goal #${g.id} [${g.state}${g.completion === "exhaustive" ? ", exhaustive" : ""}] ${g.text} | success criteria: ${g.success_criteria}${progress}`;
 }
 
-function intentBrief(db: Db, i: NodeRow): Row {
+/** What an intent's worker is told about its use of the live target; said only when the planner set target_use. */
+const TARGET_USE_NOTE: Record<TargetUse, string> = {
+	none: "This intent does not use the live target: send it no input and attach nothing to it. Copying files from it is fine. A step that needs the live target is returned as a lead.",
+	shared:
+		"Other workers use the live target at the same time. Do nothing that can change its state or interrupt it (stopping or restarting it, crashing or blocking it, attaching a debugger, heavy load). Return such a step as a lead: the planner gives it an intent that has the target to itself.",
+	exclusive:
+		"No other worker tests the live target while this intent runs, so its state is yours to change within the rules of engagement. Finish promptly, leave the target working, and record what you changed and how you restored it.",
+};
+
+function intentBrief(db: Db, i: NodeRow, waits?: Map<number, number[]>): Row {
 	const goals = seqsOf(db, (db.prepare("SELECT dst FROM edges WHERE src = ? AND rel = 'serves'").all(i.id) as Row[]).map((r) => r.dst));
+	const waitsFor = waits?.get(i.id);
 	return {
 		id: i.seq,
 		title: i.title,
 		state: i.state,
 		method: i.body.method,
+		...(i.body.target_use ? { target_use: targetUseOf(i.body) } : {}),
+		...(waitsFor ? { waits_for_target: waitsFor.map((id) => labelOf(db, id)) } : {}),
 		priority: i.body.priority,
 		goal_ids: goals,
 		...(i.body.outcome ? { outcome: i.body.outcome.outcome, summary: truncate(i.body.outcome.summary, 400) } : {}),
@@ -317,6 +332,7 @@ export function runOverview(db: Db, runId: number, runDir?: string): Row {
 	const scope = getScope(db, runId);
 	const prior = listRuns(db, { limit: 5 }).filter((r) => r.id !== runId);
 	const hints = listNotes(db, runId).filter((n) => n.kind === "hint");
+	const waits = new Map(targetQueue(db, runId).waiting.map((w) => [w.id, w.for]));
 	return {
 		run: { id: run.id, status: run.status, ...requestView(run.request, runDir), created_at: run.created_at, scope_confirmed_at: run.scope_confirmed_at },
 		scope: scope ? { targets: scope.targets, modes: scope.modes, in_scope: scope.in_scope, out_of_scope: scope.out_of_scope, assumptions: scope.assumptions } : null,
@@ -329,7 +345,7 @@ export function runOverview(db: Db, runId: number, runDir?: string): Row {
 		intents: {
 			counts: intentCounts(db, runId),
 			running: by(["running"]).map((i) => intentBrief(db, i)),
-			queued: by(["queued"]).map((i) => intentBrief(db, i)),
+			queued: by(["queued"]).map((i) => intentBrief(db, i, waits)),
 			open: by(["open"]).map((i) => intentBrief(db, i)),
 			recently_finished: finished.map((i) => intentBrief(db, i)),
 		},
@@ -381,9 +397,11 @@ export function overviewSections(db: Db, runId: number): OverviewSection[] {
 	const intents: string[] = [];
 	const c = o.intents.counts;
 	intents.push(`Intents: running ${c.running} · queued ${c.queued} · open ${c.open} · done ${c.done} · blocked ${c.blocked} · exhausted ${c.exhausted} · failed ${c.failed} · cancelled ${c.cancelled}`);
-	for (const i of o.intents.running) intents.push(`  running intent #${i.id} ${i.title}${i.attention ? ` · NEEDS ATTENTION: ${truncate(i.attention, 160)}` : ""}`);
-	for (const i of o.intents.queued) intents.push(`  queued  intent #${i.id} ${i.title}`);
-	for (const i of o.intents.open) intents.push(`  open    intent #${i.id} ${i.title}`);
+	const use = (i: Row) => (i.target_use ? ` [${i.target_use}]` : "");
+	for (const i of o.intents.running) intents.push(`  running intent #${i.id}${use(i)} ${i.title}${i.attention ? ` · NEEDS ATTENTION: ${truncate(i.attention, 160)}` : ""}`);
+	for (const i of o.intents.queued)
+		intents.push(`  queued  intent #${i.id}${use(i)} ${i.title}${i.waits_for_target ? ` · waits for the target: ${i.waits_for_target.join(", ")}` : ""}`);
+	for (const i of o.intents.open) intents.push(`  open    intent #${i.id}${use(i)} ${i.title}`);
 	const s = o.findings.by_severity;
 	return [
 		{ key: "status", title: "Status", lines: [`Status: ${o.run.status}`] },
@@ -667,6 +685,7 @@ export function getAssignment(db: Db, intentId: number, artifactDir: string): Ro
 			done_when: intent.body.done_when ?? "",
 			rationale: intent.body.rationale,
 			method: intent.body.method,
+			...(intent.body.target_use ? { target_use: targetUseOf(intent.body), target_use_means: TARGET_USE_NOTE[targetUseOf(intent.body)] } : {}),
 		},
 		// runs/<run>/intents/<intent>: the request file lies two levels up.
 		run: { id: run.id, ...requestView(run.request, artifactDir ? dirname(dirname(artifactDir)) : undefined) },

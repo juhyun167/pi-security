@@ -58,6 +58,16 @@ After you enter the request:
 3. **Review:** The planner and the workers do the review in the background, and the status line at the bottom of the screen shows progress. Your session stays free: ask it about progress or results at any time, or tell it what to change. It records your direction for the planner, which follows it from its next round. When the planner needs a decision from you (for example to give up a goal, or to allow more network access), a dialog asks you.
 4. **Report:** When every goal is finished, the report is written to `.pi-security/runs/<run number>/report.md`.
 
+**Workers that share one target.** When there is one instance of the target (one VM, one test server) and a test can stop or change it, say so in the request. The planner then marks each intent with how it uses the target (`target_use`), and pi-security starts the intents accordingly:
+
+| Use | Meaning | Starts |
+|---|---|---|
+| `none` | Sends the target nothing (reading code, analyzing binaries, building tools). | Always. |
+| `shared` | Tests the target without changing its state. An intent without a mark counts as shared. | While no exclusive intent runs. |
+| `exclusive` | May stop, crash, block, or reconfigure the target. | When no shared or exclusive intent runs. |
+
+A shared intent queued behind an exclusive one that waits is held back too, so the exclusive intent is not kept waiting forever. The control panel and the web UI show the use in the intent's row ("target to itself", "shares the target", "no target use") and, for a queued intent, which intents it waits for. This orders the work; it does not restrain a worker: a worker in a `none` or `shared` intent is told not to disturb the target, and nothing stops it if it does.
+
 ## 4. Commands and shortcut
 
 | Command | What it does |

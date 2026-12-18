@@ -81,7 +81,9 @@ const ATTENDING_BROWSER_MAX = 17_000;
 // the user ruled out is not created because a rule asks for it.
 // Raised from 31,200: a blocked intent whose summary asks a question is answered with resume_intent
 // (workers have no supervisor to ask while they run).
-const ROUND_MAX = 31_400;
+// Raised from 31,400: target_use says how intents share one live target, so that a test that can
+// interrupt the target runs with no other test of it beside it (src/core/target-use.ts).
+const ROUND_MAX = 32_400;
 const AUTO_NOTE_MAX = 1_400;
 
 /** The tools of a planner round, as its agent declares them (src/orchestrator/planner-tools.ts). */
@@ -265,6 +267,8 @@ const ROUND_GUIDANCE: Array<[string, RegExp]> = [
 	["limits from the request and the directions", /Keep to limits the user's request and directions set/],
 	["the request and the directions outrank the rules", /The user's request and directions outrank every rule above/],
 	["a blocked intent's question is answered with resume_intent", /A blocked intent whose summary asks a question waits for your answer/],
+	["target_use is set when tests can disturb each other", /target_use says how an intent uses a live target the workers share/],
+	["waiting for the target is not a stall", /intents may wait for the target: that is not a stall/],
 	["ruled-out work is not created for a rule", /create no intent of that kind, even where a rule above asks for\s+one/],
 ];
 
@@ -286,6 +290,7 @@ test("worker guidance moved into tool descriptions is still there", async () => 
 	const text = `${workerPrompt()}\n${(await mcpTools("worker")).map((t) => t.text).join("\n")}`;
 	for (const re of [
 		/Call get_assignment first/,
+		/When get_assignment gives target_use, keep to target_use_means/,
 		/complete_intent as blocked\s+with the question in the summary/,
 		/A first obstacle does not settle your intent/,
 		/use up the ways around that\s+obstacle that fit this target/,

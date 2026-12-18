@@ -20,6 +20,7 @@ import {
 	getRunLanguage,
 	getRun,
 	INTENT_METHODS,
+	TARGET_USES,
 	judgeRecord,
 	COMPONENT_COVERAGE,
 	componentCoverage,
@@ -464,6 +465,10 @@ export const PLANNER_TOOLS: ToolDef[] = [
 						done_when: z.string().describe("Stop condition, e.g. 'decompiled sources are in the artifact directory and endpoints, the flag condition, and candidate weaknesses are recorded; do not verify candidates'"),
 						rationale: z.string().optional(),
 						method: z.enum(INTENT_METHODS),
+						target_use: z
+							.enum(TARGET_USES)
+							.optional()
+							.describe("Use of a live target the workers share: none, shared (the default), or exclusive (runs with no shared or exclusive intent beside it)"),
 						goal_ids: z.array(num()).optional().describe("Goals this intent serves"),
 						component_ids: ids("Components this intent targets"),
 						parent_ids: z.array(ref()).optional().describe("Facts, findings, or intents this intent builds on"),

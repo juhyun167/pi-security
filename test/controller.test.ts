@@ -3159,3 +3159,38 @@ test("auto mode's reviewer: autoModeModel pi does not know is said when auto mod
 		await t.cleanup();
 	}
 });
+
+test("target_use: the engine starts an exclusive intent when the shared one ends, and refuses to resume beside it", async () => {
+	const t = await setup();
+	try {
+		await t.define();
+		(t.controller as any).config.pauseOnProviderError = false;
+		const { ids } = addIntents(t.db(), t.runId(), [
+			{ title: "Probe the login negotiation", objective: "o1", done_when: "recorded", method: "behavioral_test", target_use: "shared" },
+			{ title: "Fuzz the command parser with a debugger attached", objective: "o2", done_when: "recorded", method: "behavioral_test", target_use: "exclusive" },
+		]);
+		const [a, x] = ids as [number, number];
+		const name = (id: number) => `intent #${seqOf(t.db(), id)}`;
+		const result = await t.planner("dispatch_intents", { intent_ids: seqsOf(t.db(), ids) });
+		await t.endRound();
+		assert.deepEqual(result.started, [seqOf(t.db(), a)]);
+		assert.deepEqual(result.waiting_for_target, [`${name(x)} (exclusive) waits for ${name(a)}`]);
+		assert.equal(getNodeRow(t.db(), x)!.state, "queued");
+
+		// The shared worker fails: its slot and the target are free, so the exclusive intent starts by itself.
+		await t.complete(getNodeRow(t.db(), a)!.body.subagent.runId, { success: false, state: "failed" });
+		await sleep(60);
+		assert.equal(getNodeRow(t.db(), a)!.state, "failed");
+		assert.equal(getNodeRow(t.db(), x)!.state, "running");
+
+		// A resumed worker does not pass through the queue; it is refused while the exclusive intent runs.
+		await t.roundStarted();
+		await assert.rejects(t.planner("resume_intent", { intent_id: seqOf(t.db(), a), message: "continue" }), new RegExp(`${name(a)} uses the target as shared and cannot run beside ${name(x)} \\(exclusive\\); resume it in a later round, after it has ended`));
+		assert.equal(getNodeRow(t.db(), a)!.state, "failed");
+		await t.complete(getNodeRow(t.db(), x)!.body.subagent.runId);
+		const resumed = await t.planner("resume_intent", { intent_id: seqOf(t.db(), a), message: "continue" });
+		assert.equal(resumed.state, "running");
+	} finally {
+		await t.cleanup();
+	}
+});
