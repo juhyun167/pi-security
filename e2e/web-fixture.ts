@@ -295,10 +295,17 @@ function build(dir: string, now: number): string {
 	call(wi, 11.4, 0.3, "record_facts", { facts: [{ title: "The search query is built by string concatenation" }] }, "{}");
 	at(11.5);
 	recordFacts(db, inj, [{ title: "The search query is built by string concatenation", evidence: "src/products/repository.js:42", confidence: "observed", component_ids: [c.repo!], confirms: [sqli] }]);
-	call(wi, 14.6, 0.2, "complete_intent", { outcome: "done", summary: "q is injectable" }, "{}");
-	completeIntent(db, inj, { outcome: "done", summary: "q is injectable" });
+	// A summary of several paragraphs: the Work card's hover card shows its start, the worker's channel all of it.
+	const injSummary = [
+		"`q` on `GET /api/products/search` is injectable: the value is concatenated into the query in `src/products/repository.js:36`. A `UNION SELECT` returns rows of the `users` table, including password hashes, without an account. Reported as finding #1 (critical, confirmed).",
+		"The other parameters of the search are safe:",
+		"- `sort` and `order` are checked against a fixed list before they reach the query.\n- `category`, `min_price`, and `max_price` are bound parameters.\n- `page` and `limit` are parsed as integers; anything else is answered with 400.",
+		"Not covered: the admin export at `/api/admin/products/export` builds its filter with the same helper, but a customer token is refused there (403), so I could not test it. It is recorded as a lead for an intent with an admin session.",
+	].join("\n\n");
+	call(wi, 14.6, 0.2, "complete_intent", { outcome: "done", summary: injSummary }, "{}");
+	completeIntent(db, inj, { outcome: "done", summary: injSummary });
 	at(15.0);
-	finalizeIntent(db, inj, "done", {}, "system", "q is injectable");
+	finalizeIntent(db, inj, "done", {}, "system", injSummary);
 
 	at(6.6);
 	const own = intent(r2.id, "Test ownership checks on order endpoints with two customer accounts", "behavioral_test", goals[0], [c.order!, c.invoice!]);

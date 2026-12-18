@@ -3,6 +3,7 @@
 // and do not look like the page.
 //   data-tip="text"        shown on hover and on keyboard focus
 //   data-tip-clip          shown only while the element's own text is cut off (a long name with "…")
+//   data-tip-path          the text is a file path: a wider card, broken only after a separator
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 
 const SHOW_AFTER_MS = 350;
@@ -10,6 +11,7 @@ const GAP = 8;
 
 interface Shown {
 	text: string;
+	path: boolean;
 	/** The element's box; for shapes of a chart, the pointer. */
 	box: { left: number; right: number; top: number; bottom: number };
 }
@@ -47,7 +49,7 @@ export function Hints() {
 				// A shape of a chart can span the whole card: the hint keeps to the pointer.
 				const chart = el instanceof SVGElement;
 				const r = el.getBoundingClientRect();
-				setShown({ text, box: chart ? { left: point.x, right: point.x, top: point.y - 6, bottom: point.y + 14 } : { left: r.left, right: r.right, top: r.top, bottom: r.bottom } });
+				setShown({ text, path: el.hasAttribute("data-tip-path"), box: chart ? { left: point.x, right: point.x, top: point.y - 6, bottom: point.y + 14 } : { left: r.left, right: r.right, top: r.top, bottom: r.bottom } });
 			};
 			if (now) open();
 			else timer = setTimeout(open, SHOW_AFTER_MS);
@@ -100,8 +102,8 @@ export function Hints() {
 	}, [shown]);
 	if (!shown) return null;
 	return (
-		<div class="hint" ref={card} role="tooltip" style="visibility: hidden">
-			{shown.text}
+		<div class={`hint${shown.path ? " hint--path" : ""}`} ref={card} role="tooltip" style="visibility: hidden">
+			{shown.path ? shown.text.replace(/[\\/]/g, "$&\u200b") : shown.text}
 		</div>
 	);
 }

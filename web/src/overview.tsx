@@ -6,7 +6,7 @@ import { createPortal, memo } from "preact/compat";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ActivityPane, type Channel } from "./activity.tsx";
 import { Store, useResource, useStore } from "./client.ts";
-import { Callout, SeverityBadge, Spinner, Statement, type StatementPart, StatusTag, useArrivals, useRises, useTick } from "./components.tsx";
+import { Callout, Inline, SeverityBadge, Spinner, Statement, type StatementPart, StatusTag, useArrivals, useRises, useTick } from "./components.tsx";
 import { categoryName, clock, clockDay, COMPLETION, duration, localTime, METHOD_NAME, plural, RUN_STATUS, runTime, SEVERITY_NAME } from "./format.ts";
 import { FINDING_FAMILIES, type FindingFamily } from "../../src/report/types.ts";
 import { href, onLink } from "./router.ts";
@@ -856,6 +856,14 @@ type Point = { x: number; y: number };
  */
 function IntentTip({ i, now, point, place }: { i: IntentBrief; now: number; point: { current: Point }; place: { current: (() => void) | undefined } }) {
 	const el = useRef<HTMLDivElement>(null);
+	// The summary is a preview here: four lines. When it is cut, the card says where the rest is (the
+	// worker's channel in Activity, which a click on the row opens).
+	const summary = useRef<HTMLParagraphElement>(null);
+	const [cut, setCut] = useState(false);
+	useLayoutEffect(() => {
+		const p = summary.current;
+		setCut(!!p && p.scrollHeight > p.clientHeight + 1);
+	}, [i.id, i.summary]);
 	const position = () => {
 		const tip = el.current;
 		if (!tip) return;
@@ -901,7 +909,12 @@ function IntentTip({ i, now, point, place }: { i: IntentBrief; now: number; poin
 					</span>
 				</p>
 			)}
-			{i.summary && <p class="tip__summary">{i.summary}</p>}
+			{i.summary && (
+				<p class={`tip__summary${cut ? " tip__summary--cut" : ""}`} ref={summary}>
+					<Inline text={i.summary} />
+				</p>
+			)}
+			{i.summary && cut && <p class="tip__more">Click to read the full result</p>}
 		</div>,
 		document.body,
 	);

@@ -11,6 +11,11 @@ import { clock, plural, RUN_STATUS, runTime } from "./format.ts";
 import { href, NAV, navigate, onLink, type Route, VIEWS } from "./router.ts";
 import type { Ask, Meta, RunStatus, RunSummary } from "./types.ts";
 
+/** The last part of a path, on Windows or POSIX: the folder the run works in. The whole path is in its hint. */
+function folderName(path: string): string {
+	return path.replace(/[\\/]+$/, "").split(/[\\/]/).pop() || path;
+}
+
 function counts(status: RunStatus | undefined): Partial<Record<string, number>> {
 	if (!status) return {};
 	return { intents: status.counts.running, findings: status.counts.critical_high, constraints: status.enforcement.refused };
@@ -266,8 +271,8 @@ export function Shell(props: { route: Route; meta: Meta | undefined; runs: RunSu
 					<span class="topbar__brand" aria-hidden="true">
 						<Logo markOnly />
 					</span>
-					<span class="topbar__cwd" data-tip={meta?.cwd} data-tip-clip>
-						{meta?.cwd ?? ""}
+					<span class="topbar__cwd" data-tip={meta?.cwd} data-tip-path tabIndex={meta?.cwd ? 0 : undefined}>
+						{meta ? folderName(meta.cwd) : ""}
 					</span>
 					{runs.length > 0 && (
 						<div class={`topbar__run${perRun ? "" : " topbar__run--quiet"}`}>

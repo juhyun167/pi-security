@@ -2440,6 +2440,34 @@ button.ccaret:hover {
 	width: 18px;
 	height: 18px;
 }
+/* How a worker's intent ended, with all of its summary: the end of its own channel (DESIGN.md §5.5). */
+.result {
+	display: flex;
+	flex-direction: column;
+	gap: var(--space-2);
+	padding: var(--space-3) var(--space-4) var(--space-4);
+	border: 1px solid var(--line);
+	border-radius: var(--radius-4);
+	background: var(--bg-raised);
+}
+.result__head {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 0 var(--space-2);
+	color: var(--muted);
+	font-size: var(--fs-small);
+	line-height: var(--lh-small);
+}
+.result__head > * + *::before {
+	content: "·";
+	margin-right: var(--space-2);
+	color: var(--dim);
+}
+/* Inline code sits on the block's raised ground: one step up, so it still reads as code. */
+.result .said code {
+	background: var(--bg-hover);
+}
 .fcard {
 	display: grid;
 	grid-template-columns: auto minmax(0, 1fr);
@@ -3134,8 +3162,9 @@ a.sk__label:hover .sk__name {
 .tip__meta b {
 	color: var(--text);
 }
+/* A preview: four lines. The rest is read in the worker's channel of Activity (.result). */
 .tip__summary {
-	display: -webkit-box;
+	max-height: calc(4 * var(--lh-small) + var(--space-2) + 1px);
 	overflow: hidden;
 	padding-top: var(--space-2);
 	border-top: 1px solid var(--line);
@@ -3143,8 +3172,21 @@ a.sk__label:hover .sk__name {
 	font-size: var(--fs-small);
 	line-height: var(--lh-small);
 	overflow-wrap: anywhere;
-	-webkit-box-orient: vertical;
-	-webkit-line-clamp: 8;
+}
+/* Names the worker wrote as code, in the code face and no more: the preview stays one quiet paragraph. */
+.tip__summary code {
+	font-family: var(--font-mono);
+	font-size: 0.92em;
+	font-variant-ligatures: none;
+}
+/* Cut: its end fades while more follows, and a line under it says where the rest is. */
+.tip__summary--cut {
+	mask-image: linear-gradient(#fff 45%, transparent);
+}
+.tip__more {
+	color: var(--dim);
+	font-size: var(--fs-small);
+	line-height: var(--lh-small);
 }
 
 /* A long conversation stays light: turns out of view are neither laid out nor painted. Their last

@@ -8,7 +8,7 @@ import { dataVersion, getJson, type HttpError, useStore } from "./client.ts";
 import { Callout, FencedBlock, Highlight, Icon, Inline, SeverityBadge, Spinner, StatusTag, useTick } from "./components.tsx";
 import { Dropdown } from "./dropdown.tsx";
 import { fences, OUTPUT } from "./highlight.ts";
-import { clock, SEVERITY_NAME } from "./format.ts";
+import { clock, duration, METHOD_NAME, SEVERITY_NAME } from "./format.ts";
 import { href, onLink } from "./router.ts";
 import type { ActivityItem, ActivityPage, IntentBrief, Severity } from "./types.ts";
 
@@ -417,14 +417,53 @@ function WaitBox({ i }: { i: ActivityItem }) {
 	);
 }
 
+/** States in which an intent has not ended: it has no result yet. */
+const UNENDED = new Set(["open", "queued", "running", "paused"]);
+
+/** The intent whose result closes a worker's own channel: it has ended and its worker wrote a summary. */
+function resultOf(intent: IntentBrief | undefined): IntentBrief | undefined {
+	return intent && !UNENDED.has(intent.state) && intent.summary?.trim() ? intent : undefined;
+}
+
+/** The event that says how an intent ended; the result block says the same with all of the summary. */
+const isEnd = (i: ActivityItem, state: string) => i.source === "event" && i.kind === "intent_state" && new RegExp(`^intent #\\d+ ${state}(:|$)`).test(i.summary);
+
+/**
+ * How a worker's intent ended, with all of its summary (DESIGN.md §5.5): where its conversation ends,
+ * in the order of the Work card's hover card. The status line of the event is cut at 300 characters;
+ * this is the record's own text.
+ */
+function ResultBlock({ i }: { i: IntentBrief }) {
+	const method = i.method ? (METHOD_NAME[i.method] ?? i.method.replace(/_/g, " ")) : null;
+	return (
+		<div class="result">
+			<p class="result__head">
+				<StatusTag kind="intent" status={i.state} label={i.state.charAt(0).toUpperCase() + i.state.slice(1)} />
+				{i.started_at && i.ended_at && <span class="num">{duration(i.started_at, i.ended_at)}</span>}
+				{method && <span>{method}</span>}
+			</p>
+			<div class="turn__text">
+				<Said text={i.summary ?? ""} />
+			</div>
+		</div>
+	);
+}
+
 const WAITS = new Set(["confirm_scope", "ask_user_question", "request_policy_approval", "request_user_login"]);
 
 /**
  * One speaker's turn. Given only what it shows (the worker's title, whether it runs), and the same turn
  * object while its items are the same (useStableTurns), so it renders again only when it changed.
  */
-const TurnView = memo(function TurnView(props: { t: Extract<Turn, { kind: "turn" }>; title: string | undefined; channel: Channel; onChannel: (c: Channel) => void }) {
-	const { t, title, channel, onChannel } = props;
+const TurnView = memo(function TurnView(props: {
+	t: Extract<Turn, { kind: "turn" }>;
+	title: string | undefined;
+	channel: Channel;
+	onChannel: (c: Channel) => void;
+	/** The worker's ended intent, in its own channel: this turn is its last and closes with the result. */
+	result?: IntentBrief | undefined;
+}) {
+	const { t, title, channel, onChannel, result } = props;
 	const who = speaker(t, title, channel);
 	if (t.actor === "user")
 		return (
@@ -442,7 +481,10 @@ const TurnView = memo(function TurnView(props: { t: Extract<Turn, { kind: "turn"
 		);
 	// Consecutive tool calls are one block, like a terminal transcript.
 	const groups: Array<{ key: string; kind: "say" | "tools" | "records" | "status" | "wait"; items: ActivityItem[] }> = [];
+	// The result block replaces the line of the event that ended the intent (the last one, if it ended twice).
+	const end = result ? t.items.filter(({ i, r }) => r === "status" && isEnd(i, result.state)).pop()?.i : undefined;
 	for (const { i, r } of t.items) {
+		if (i === end) continue;
 		const kind = r === "status" ? "status" : i.source === "event" ? "records" : i.kind === "say" ? "say" : i.state === "running" && WAITS.has(i.tool ?? "") ? "wait" : "tools";
 		const last = groups[groups.length - 1];
 		if (last && last.kind === kind && kind !== "say" && kind !== "wait") last.items.push(i);
@@ -490,6 +532,7 @@ const TurnView = memo(function TurnView(props: { t: Extract<Turn, { kind: "turn"
 						</ul>
 					),
 				)}
+				{result && <ResultBlock i={result} />}
 			</div>
 		</div>
 	);
@@ -594,6 +637,9 @@ export const ActivityPane = memo(function ActivityPane(props: { runId: number; l
 	let start = all.length;
 	for (let held = 0; start > 0 && (held + size(all[start - 1]!) <= budget.current || start === all.length); ) held += size(all[--start]!);
 	const shown = start ? all.slice(start) : all;
+	// A worker's own channel closes with the result of its intent, in its last turn.
+	const result = typeof channel === "number" ? resultOf(names.get(channel)) : undefined;
+	const closing = result ? shown.filter((t) => t.kind === "turn" && t.actor === "worker" && t.intent === result.id).pop() : undefined;
 
 	// Follow the end while the reader is there; otherwise count what arrived below.
 	useLayoutEffect(() => {
@@ -704,13 +750,15 @@ export const ActivityPane = memo(function ActivityPane(props: { runId: number; l
 						{loadingEarlier ? "Loading" : "Show earlier activity"}
 					</button>
 				)}
-				{feed && !visible.length && <p class="activity__note">{channel === "all" ? "Nothing has happened in this run yet." : "Nothing recorded for this channel yet."}</p>}
+				{feed && !visible.length && !result && <p class="activity__note">{channel === "all" ? "Nothing has happened in this run yet." : "Nothing recorded for this channel yet."}</p>}
 				<div class="convo" ref={convo}>
 					{shown.map((t) => {
 						if (t.kind === "run") return <RunLine key={t.key} i={t.item} />;
 						const intent = t.intent !== null && !t.mixed ? names.get(t.intent) : undefined;
-						return <TurnView key={t.key} t={t} title={intent?.title} channel={channel} onChannel={onChannel} />;
+						return <TurnView key={t.key} t={t} title={intent?.title} channel={channel} onChannel={onChannel} result={t === closing ? result : undefined} />;
 					})}
+					{/* No turn of the worker is shown (nothing recorded for it): the result stands by itself. */}
+					{result && !closing && <ResultBlock i={result} />}
 					{live && feed && <Working intents={intents} items={feed.items} channel={channel} />}
 				</div>
 			</div>

@@ -766,6 +766,10 @@
 	pointer-events: none;
 	animation: tip-in var(--fast) var(--ease);
 }
+/* A file path: wide enough for most on one line; a longer one breaks after a separator (hint.tsx). */
+.hint--path {
+	max-width: min(720px, calc(100vw - 2 * var(--space-2)));
+}
 
 /* Slider (DESIGN.md §6.11): the chosen part in the text color, the rest a line. Neutral; its value is
    always said in words beside it. */
