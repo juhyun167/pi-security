@@ -1843,14 +1843,18 @@ button.attn__row:hover .attn__text {
 	border-color: var(--dim);
 }
 /* How the goal is proved (DESIGN.md §2.3, §11): neutral, as in the scope confirmation. Only Exhaustive
-   is marked; Standard is the default, and a word on every row would say nothing. */
+   is marked; Standard is the default, and a word on every row would say nothing. In the shape of the
+   target use badge (.tuse--shared), outlined in gray. */
 .goal__kind {
+	display: inline-flex;
+	align-items: center;
+	height: 20px;
 	padding: 0 var(--space-2);
-	border-radius: 999px;
-	background: var(--tint-accent);
-	color: var(--text);
+	border: 1px solid color-mix(in srgb, var(--muted) 70%, var(--bg-surface));
+	border-radius: var(--radius-1);
+	color: var(--muted);
 	font-size: var(--fs-label);
-	line-height: 20px;
+	line-height: 18px;
 	font-weight: 500;
 	white-space: nowrap;
 }
@@ -1859,7 +1863,8 @@ button.attn__row:hover .attn__text {
 	outline-offset: 2px;
 }
 .goal--abandoned .goal__kind {
-	color: var(--muted);
+	border-color: color-mix(in srgb, var(--dim) 70%, var(--bg-surface));
+	color: var(--dim);
 }
 .goal--abandoned .goal__text {
 	color: var(--muted);

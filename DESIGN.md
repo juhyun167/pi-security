@@ -93,7 +93,7 @@ progress apart from the gray of what is done.
 | Stopped, abandoned, dismissed | muted; abandoned goals are hatched, not colored |
 
 Everything not in this table is neutral. Examples of neutral status words: the goal completion badges
-("Exhaustive" on `--tint-accent`, "Standard" outlined; the Goals card marks only Exhaustive), the "New" pill of an unread finding, "Answered
+("Exhaustive" on `--tint-accent`, "Standard" outlined; the Goals card marks only Exhaustive, outlined in gray in the shape of the target use badge), the "New" pill of an unread finding, "Answered
 automatically", the kind of a component.
 
 **Code.** Syntax colors stay quiet so code never reads as a status: keys in the body color, strings a
