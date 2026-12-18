@@ -17,7 +17,15 @@ export type ActivityLevel = "full" | "commands" | "off";
 export const ACTIVITY_LEVELS: readonly ActivityLevel[] = ["full", "commands", "off"];
 
 /** Characters kept: the one-line summary of a call, a message, and the end of a tool's output. */
-export const ACTIVITY_LIMITS = { summary: 300, say: 2000, output: 1200 } as const;
+export const ACTIVITY_LIMITS = { summary: 300, say: 20000, output: 1200 } as const;
+
+/** The limit of a message before it was raised: a message recorded then may end cut at it. */
+export const LEGACY_SAY_LIMIT = 2000;
+
+/** A message cut when it was recorded: it ends with the mark `clip` adds, at a limit's length. */
+export function sayClipped(text: string): boolean {
+	return text.endsWith("…") && (text.length === ACTIVITY_LIMITS.say || text.length === LEGACY_SAY_LIMIT);
+}
 
 /** "front": the user's pi session, which scopes the run and answers the user; "planner": the planner's rounds. */
 export type ActivityActor = "planner" | "worker" | "user" | "front";

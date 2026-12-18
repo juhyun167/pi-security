@@ -1,7 +1,7 @@
 // The Overview's API (src/web/api.ts): the summary of a run and its Activity conversation with cursors.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ActivityRecorder } from "../src/core/activity.ts";
+import { ACTIVITY_LIMITS, ActivityRecorder, insertActivity, LEGACY_SAY_LIMIT } from "../src/core/activity.ts";
 import { addIntents, claimNextQueued, queueIntents, recordFacts, reportFinding, setRunStatus, upsertComponents } from "../src/core/store.ts";
 import { answerRequest, cancelRequest, createRequest } from "../src/core/rounds.ts";
 import { addPlannerUsage, messageModel, setLiveWorkerUsage, setSelectedModels, setWorkerUsage } from "../src/core/runs.ts";
@@ -301,6 +301,26 @@ test("the overview sums findings for the reviewer: confidence, weakness types, t
 		assert.equal(o.intents.find((i) => i.id === n(intentId))!.findings?.count, 2);
 		const card = activity(t.db, run.id, {}).items.find((i) => i.kind === "finding_reported" && i.node_id === n(likely))!;
 		assert.deepEqual([card.finding?.cwe, card.finding?.verification_status], ["CWE-639", "likely"], "a finding in the conversation carries what its card shows");
+	} finally {
+		t.cleanup();
+	}
+});
+
+test("a message cut when it was recorded says so; a whole one, up to the raised limit, does not", () => {
+	const t = tempDb();
+	try {
+		const { run, intentId } = activeRun(t.db, t.dir);
+		const said = (detail: string) => insertActivity(t.db, { run_id: run.id, intent_id: intentId, actor: "worker", kind: "say", summary: "", detail });
+		said(`${"a".repeat(LEGACY_SAY_LIMIT - 1)}…`);
+		said("b".repeat(LEGACY_SAY_LIMIT + 500));
+		said("short…");
+		const says = activity(t.db, run.id, {}).items.filter((i) => i.kind === "say");
+		assert.deepEqual(
+			says.map((i) => i.clipped ?? false),
+			[true, false, false],
+		);
+		assert.equal(says[1]!.detail!.length, LEGACY_SAY_LIMIT + 500, "a message longer than the old limit is kept whole");
+		assert.ok(ACTIVITY_LIMITS.say > LEGACY_SAY_LIMIT);
 	} finally {
 		t.cleanup();
 	}

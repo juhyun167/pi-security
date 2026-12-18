@@ -2440,8 +2440,18 @@ button.ccaret:hover {
 	width: 18px;
 	height: 18px;
 }
-/* How a worker's intent ended, with all of its summary: the end of its own channel (DESIGN.md §5.5). */
+/* A message cut when it was recorded: said under it, so its end is not read as the worker's. */
+.turn__clipped {
+	margin-top: var(--space-1);
+	color: var(--dim);
+	font-size: var(--fs-small);
+	line-height: var(--lh-small);
+}
+/* How a worker's intent ended, with all of its summary: the end of its own channel (DESIGN.md §5.5).
+   After the worker's turn and outside its rail, as wide as the conversation: the intent's record, not
+   something the worker said. */
 .result {
+	margin-top: var(--space-3);
 	display: flex;
 	flex-direction: column;
 	gap: var(--space-2);
@@ -2459,7 +2469,13 @@ button.ccaret:hover {
 	font-size: var(--fs-small);
 	line-height: var(--lh-small);
 }
-.result__head > * + *::before {
+.result__title {
+	margin-right: var(--space-1);
+	color: var(--text);
+	font-size: var(--fs-ui);
+	font-weight: 600;
+}
+.result__head > * + :not(.result__title + *)::before {
 	content: "·";
 	margin-right: var(--space-2);
 	color: var(--dim);

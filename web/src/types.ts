@@ -193,6 +193,8 @@ export interface ActivityItem {
 	tool: string | null;
 	summary: string;
 	detail: string | null;
+	/** A message cut when it was recorded (before its limit was raised): the rest is not in the record. */
+	clipped?: boolean;
 	state: "running" | "ok" | "error" | "aborted" | null;
 	ended_at: string | null;
 	duration_ms: number | null;

@@ -429,15 +429,17 @@ function resultOf(intent: IntentBrief | undefined): IntentBrief | undefined {
 const isEnd = (i: ActivityItem, state: string) => i.source === "event" && i.kind === "intent_state" && new RegExp(`^intent #\\d+ ${state}(:|$)`).test(i.summary);
 
 /**
- * How a worker's intent ended, with all of its summary (DESIGN.md §5.5): where its conversation ends,
- * in the order of the Work card's hover card. The status line of the event is cut at 300 characters;
- * this is the record's own text.
+ * How a worker's intent ended, with all of its summary (DESIGN.md §5.5): after its conversation, not
+ * inside it, since it is the intent's record rather than something the worker said. In the order of the
+ * Work card's hover card. The status line of the event is cut at 300 characters; this is the record's
+ * own text.
  */
 function ResultBlock({ i }: { i: IntentBrief }) {
 	const method = i.method ? (METHOD_NAME[i.method] ?? i.method.replace(/_/g, " ")) : null;
 	return (
-		<div class="result">
+		<section class="result" aria-label={`Result of intent #${i.id}`}>
 			<p class="result__head">
+				<span class="result__title">Result</span>
 				<StatusTag kind="intent" status={i.state} label={i.state.charAt(0).toUpperCase() + i.state.slice(1)} />
 				{i.started_at && i.ended_at && <span class="num">{duration(i.started_at, i.ended_at)}</span>}
 				{method && <span>{method}</span>}
@@ -445,7 +447,7 @@ function ResultBlock({ i }: { i: IntentBrief }) {
 			<div class="turn__text">
 				<Said text={i.summary ?? ""} />
 			</div>
-		</div>
+		</section>
 	);
 }
 
@@ -460,7 +462,7 @@ const TurnView = memo(function TurnView(props: {
 	title: string | undefined;
 	channel: Channel;
 	onChannel: (c: Channel) => void;
-	/** The worker's ended intent, in its own channel: this turn is its last and closes with the result. */
+	/** The worker's ended intent, in its own channel: this turn is its last, and the result follows it. */
 	result?: IntentBrief | undefined;
 }) {
 	const { t, title, channel, onChannel, result } = props;
@@ -509,6 +511,7 @@ const TurnView = memo(function TurnView(props: {
 					g.kind === "say" ? (
 						<div key={g.key} class="turn__text">
 							<Said text={g.items[0]!.detail ?? ""} />
+							{g.items[0]!.clipped && <p class="turn__clipped">The rest of this message was not recorded.</p>}
 						</div>
 					) : g.kind === "wait" ? (
 						<WaitBox key={g.key} i={g.items[0]!} />
@@ -532,7 +535,6 @@ const TurnView = memo(function TurnView(props: {
 						</ul>
 					),
 				)}
-				{result && <ResultBlock i={result} />}
 			</div>
 		</div>
 	);
@@ -755,7 +757,15 @@ export const ActivityPane = memo(function ActivityPane(props: { runId: number; l
 					{shown.map((t) => {
 						if (t.kind === "run") return <RunLine key={t.key} i={t.item} />;
 						const intent = t.intent !== null && !t.mixed ? names.get(t.intent) : undefined;
-						return <TurnView key={t.key} t={t} title={intent?.title} channel={channel} onChannel={onChannel} result={t === closing ? result : undefined} />;
+						const view = <TurnView key={t.key} t={t} title={intent?.title} channel={channel} onChannel={onChannel} result={t === closing ? result : undefined} />;
+						return t === closing && result ? (
+							<Fragment key={t.key}>
+								{view}
+								<ResultBlock i={result} />
+							</Fragment>
+						) : (
+							view
+						);
 					})}
 					{/* No turn of the worker is shown (nothing recorded for it): the result stands by itself. */}
 					{result && !closing && <ResultBlock i={result} />}

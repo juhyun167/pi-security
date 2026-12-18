@@ -252,7 +252,10 @@ the logo's grid (the planner an org chart, a worker a prompt), their messages, t
 the wait before a continuation are left out.
 
 A worker's own channel closes with the result of its intent: how it ended, how long it took, its
-method, and all of the summary the worker wrote, as record text on a raised ground. The Work card's
+method, and all of the summary the worker wrote, as record text on a raised ground. It follows the
+worker's last turn outside its rail, as wide as the conversation: it is the intent's record, not
+something the worker said. A message cut when it was recorded says so under it in `--dim`, so its
+end is not read as the worker's. The Work card's
 hover card is the preview of the same: four lines of the summary, its end fading when more follows,
 and then a quiet line that says a click on the row opens the rest. The hover card follows the pointer
 and cannot be scrolled, so it never holds the whole text. In the All channel an ended intent stays

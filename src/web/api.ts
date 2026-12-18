@@ -1,7 +1,7 @@
 // Responses of the web UI API (docs/web-ui/ARCHITECTURE.md §6). Each is built from the same store
 // functions the control panel uses, and holds only the fields the page shows: rows are never sent
 // as they are stored.
-import { USER_WAIT_TOOLS } from "../core/activity.ts";
+import { sayClipped, USER_WAIT_TOOLS } from "../core/activity.ts";
 import { answerAsk, AskError, shownAsks } from "../core/asks.ts";
 import type { Db } from "../core/db.ts";
 import { blockCursor, getEnforcement, getPolicy, listBlocks, listPolicies, type PolicyBlock } from "../core/policy-store.ts";
@@ -592,6 +592,7 @@ export function activity(db: Db, runId: number, q: ActivityQuery) {
 				tool: (r.tool as string | null) ?? null,
 				summary: r.summary as string,
 				detail: (r.detail as string | null) ?? null,
+				...(r.kind === "say" && typeof r.detail === "string" && sayClipped(r.detail) ? { clipped: true } : {}),
 				state: (r.state as string | null) ?? null,
 				ended_at: (r.ended_at as string | null) ?? null,
 				duration_ms: (r.duration_ms as number | null) ?? null,
