@@ -449,12 +449,12 @@ function RefusalPane({ runId, id, onClose }: { runId: number; id: number; onClos
 						<h3 class="section__title">To allow it</h3>
 						{b.suggestion ? (
 							<div class="prose">
-								<p>If this destination is in scope, ask the planner in pi to propose it, or add the rule in the control panel (ctrl+], Constraints). Either way the new policy needs your approval before it applies.</p>
+								<p>If this destination is in scope, ask the planner in pi to propose it, or add the rule in the control panel (ctrl+\, Constraints). Either way the new policy needs your approval before it applies.</p>
 								<CodeBlock text={b.suggestion} />
 							</div>
 						) : b.decided_by ? (
 							<p class="prose">
-								Rule {b.decided_by.id} refuses this on purpose. It would have to be switched off in the control panel of pi (ctrl+], Constraints), which needs your approval.
+								Rule {b.decided_by.id} refuses this on purpose. It would have to be switched off in the control panel of pi (ctrl+\, Constraints), which needs your approval.
 							</p>
 						) : (
 							<p class="prose">This refusal is not about a destination. See the reason above.</p>

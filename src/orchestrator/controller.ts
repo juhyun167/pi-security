@@ -34,7 +34,7 @@ import { type BashMode, sandboxedBashTool } from "../sandbox/bash.ts";
 import { attributionPatched, chooseBwrapPath, type CommandSandbox, createSandbox, explainSandboxFailure, resolveUpstream, tunnelPatched, type UpstreamProxy, upstreamInspectionPatched } from "../sandbox/runtime.ts";
 import { renderCheckpoint, renderOverviewText, renderRunResult, requestFile } from "../core/overview.ts";
 import { nodeLabel, numberedSince, resolveRefs, seqOf } from "../core/refs.ts";
-import { addFrontUsage, addPlannerUsage, deleteRun, deletionPreview, messageModel, messageUsage, removePaths, setSelectedModels, type Usage, workerPaths } from "../core/runs.ts";
+import { addFrontUsage, addPlannerUsage, deleteRun, deletionPreview, messageModel, messageUsage, rawUsage, removePaths, setSelectedModels, type Usage, workerPaths } from "../core/runs.ts";
 import {
 	addEvent,
 	createRun,
@@ -2437,9 +2437,22 @@ export class SecurityReviewController {
 					(thinking !== "off" ? { reasoning: thinking } : {}) as never,
 				)
 				.result()) as { content?: Array<{ type: string; text?: string }>; stopReason?: string; errorMessage?: string };
+			// The reviewer answers in the user's place: its calls are counted with the front session's, failed ones too.
+			const run = this.run();
+			if (run) this.addFrontCall(run.id, reply);
 			if (reply.stopReason === "error" || reply.stopReason === "aborted") throw new Error(reply.errorMessage || `model call ${reply.stopReason}`);
 			return (reply.content ?? []).filter((c) => c.type === "text").map((c) => c.text ?? "").join("\n");
 		};
+	}
+
+	/** Count a model call made in the front session's place (addFrontUsage). Its model is not recorded: the session's own stays shown. */
+	private addFrontCall(runId: number, reply: unknown): void {
+		try {
+			const usage = rawUsage((reply as { usage?: unknown } | undefined)?.usage, 1);
+			if (usage && this.db) addFrontUsage(this.db, runId, usage);
+		} catch {
+			// usage is informational; never disturb the session
+		}
 	}
 
 	/**
@@ -3218,6 +3231,8 @@ export class SecurityReviewController {
 					.join("\n")
 					.trim();
 				usage = (reply as { usage?: unknown }).usage;
+				// This call is the front session's: pi keeps it in the compaction entry, which no reply's count includes.
+				this.addFrontCall(run.id, reply);
 			}
 		} catch {
 			notes = "";

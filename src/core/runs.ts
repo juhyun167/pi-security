@@ -33,9 +33,27 @@ function sum(a: Usage, b: Usage): Usage {
 export function messageUsage(message: unknown): Usage | undefined {
 	const m = message as { role?: string; usage?: Record<string, any> } | undefined;
 	if (m?.role !== "assistant" || !m.usage || typeof m.usage !== "object") return undefined;
-	const u = m.usage;
+	return rawUsage(m.usage, 1);
+}
+
+/** A usage object as pi records it (pi-ai Usage), counted as `turns` replies; undefined when it is none. */
+export function rawUsage(usage: unknown, turns: number): Usage | undefined {
+	if (!usage || typeof usage !== "object") return undefined;
+	const u = usage as Record<string, any>;
 	const n = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
-	return { input: n(u.input), output: n(u.output), cacheRead: n(u.cacheRead), cacheWrite: n(u.cacheWrite), cost: n(u.cost?.total), turns: 1 };
+	return { input: n(u.input), output: n(u.output), cacheRead: n(u.cacheRead), cacheWrite: n(u.cacheWrite), cost: n(u.cost?.total), turns };
+}
+
+/**
+ * Usage of one entry of a pi session file. Besides assistant messages, pi counts two kinds of entries in
+ * a session's totals: usage entries (model calls that are no reply, such as cache warming) and the
+ * summary a compaction wrote. Neither is a reply, so neither counts as a turn.
+ */
+export function entryUsage(entry: unknown): Usage | undefined {
+	const e = entry as { type?: string; message?: unknown; usage?: unknown } | undefined;
+	if (e?.type === "message") return messageUsage(e.message);
+	if (e?.type === "usage" || e?.type === "compaction") return rawUsage(e.usage, 0);
+	return undefined;
 }
 
 /** The model that wrote one assistant message, as "provider/model id"; undefined when the message does not say. */
@@ -63,7 +81,7 @@ export function sessionModel(file: string): string | undefined {
 	return undefined;
 }
 
-/** Sum of the assistant messages in a pi session file (JSONL); undefined when the file cannot be read. */
+/** Sum of what pi counts in a session file (JSONL, see entryUsage); undefined when the file cannot be read. */
 export function sessionUsage(file: string): Usage | undefined {
 	let text: string;
 	try {
@@ -74,8 +92,7 @@ export function sessionUsage(file: string): Usage | undefined {
 	let total = ZERO_USAGE;
 	for (const line of text.split("\n")) {
 		if (!line.includes('"usage"')) continue;
-		const entry = parseJson<{ type?: string; message?: unknown }>(line, {});
-		const u = entry.type === "message" ? messageUsage(entry.message) : undefined;
+		const u = entryUsage(parseJson<unknown>(line, {}));
 		if (u) total = sum(total, u);
 	}
 	return total;
@@ -145,7 +162,9 @@ export function addPlannerUsage(db: Db, runId: number, u: Usage, model?: string)
 /**
  * Add one reply of the front session (the user's pi session, which scopes the run and answers the
  * user while the planner's rounds run) to the run's usage. Runs from before planner rounds have no
- * such record: their one session was the planner.
+ * such record: their one session was the planner. Model calls made in that session's place are added
+ * here too, without a model so that the session's own stays the one shown: the summary of its
+ * compaction, and auto mode's reviewer, which answers for the user.
  */
 export function addFrontUsage(db: Db, runId: number, u: Usage, model?: string): void {
 	write(db, runId, "front", null, u, true, model);
@@ -201,12 +220,20 @@ export class LiveWorkerUsage {
 
 	/** One message ended; an assistant reply adds its usage and the total is written. */
 	reply(message: unknown, sessionFile: string | undefined): void {
-		const u = messageUsage(message);
+		this.add(messageUsage(message), sessionFile, messageModel(message));
+	}
+
+	/** The session was compacted: the summary's model call is counted too (pi keeps it in the compaction entry). */
+	compacted(compactionEntry: unknown, sessionFile: string | undefined): void {
+		this.add(rawUsage((compactionEntry as { usage?: unknown } | undefined)?.usage, 0), sessionFile);
+	}
+
+	private add(u: Usage | undefined, sessionFile: string | undefined, model?: string): void {
 		const db = this.db();
 		this.file ??= sessionFile;
 		if (!u || !db || !this.file) return;
 		this.total = sum(this.total, u);
-		setLiveWorkerUsage(db, this.runId, this.intentId, this.file, this.total, messageModel(message));
+		setLiveWorkerUsage(db, this.runId, this.intentId, this.file, this.total, model);
 	}
 }
 

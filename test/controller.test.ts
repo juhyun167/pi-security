@@ -1326,10 +1326,18 @@ test("Constraints tab: shows rules and advisories, stages switches with Space, a
 	}
 });
 
-test("the control panel shortcut defaults to a ctrl key", async () => {
+test("the control panel shortcut defaults to a key pi does not use", async () => {
 	const t = await setup();
 	try {
-		assert.ok(t.pi.shortcuts.has("ctrl+]"), `registered: ${[...t.pi.shortcuts.keys()].join(", ")}`);
+		assert.ok(t.pi.shortcuts.has("ctrl+\\"), `registered: ${[...t.pi.shortcuts.keys()].join(", ")}`);
+		// pi lets an extension's shortcut win over its own binding of the same key, so a clash would hide pi's.
+		// pi exports its keybindings only as types: read the defaults from the installed pi.
+		const { KEYBINDINGS } = (await import(new URL("core/keybindings.js", import.meta.resolve("@earendil-works/pi-coding-agent")).href)) as {
+			KEYBINDINGS: Record<string, { defaultKeys: string | string[] }>;
+		};
+		const builtIn = Object.values(KEYBINDINGS).flatMap((k) => (Array.isArray(k.defaultKeys) ? k.defaultKeys : [k.defaultKeys]));
+		assert.ok(builtIn.includes("ctrl+]"), "the defaults were read");
+		assert.ok(!builtIn.includes("ctrl+\\"), "ctrl+\\ is a built-in keybinding of pi");
 	} finally {
 		await t.cleanup();
 	}
@@ -3110,6 +3118,25 @@ test("auto mode: rounds that keep failing are started again later instead of wai
 	}
 });
 
+test("the summary of the front session's compaction is counted with the front session's usage", async () => {
+	const t = await setup();
+	try {
+		await t.define();
+		const before = runUsage(t.db(), t.runId()).front;
+		const usage = { input: 2000, output: 300, cacheRead: 0, cacheWrite: 0, cost: { total: 0.04 } };
+		t.ctx.model = { provider: "anthropic", id: "session-model" };
+		t.ctx.modelRegistry = { complete: async () => ({ role: "assistant", content: [{ type: "text", text: "notes" }], stopReason: "stop", usage }) };
+		const result = await (t.controller as any).onBeforeCompact({ preparation: { messagesToSummarize: [], turnPrefixMessages: [], firstKeptEntryId: "e1", tokensBefore: 10 } }, t.ctx);
+		assert.match(result.compaction.summary, /Planner notes \(summarized conversation\)\nnotes/);
+		assert.deepEqual(result.compaction.usage, usage, "pi keeps it in the compaction entry");
+		const after = runUsage(t.db(), t.runId()).front;
+		assert.deepEqual([after.input - before.input, after.output - before.output, after.turns - before.turns], [2000, 300, 1]);
+		assert.equal(Math.round((after.cost - before.cost) * 100), 4);
+	} finally {
+		await t.cleanup();
+	}
+});
+
 test("auto mode's reviewer: autoModeModel pi does not know is said when auto mode starts, and the reviewer's thinking level is set", async () => {
 	const t = await setup();
 	try {
@@ -3121,7 +3148,13 @@ test("auto mode's reviewer: autoModeModel pi does not know is said when auto mod
 			find: (provider: string, id: string) => (provider === known.provider && id === known.id ? known : undefined),
 			streamSimple: (model: { provider: string; id: string }, _input: unknown, options: Record<string, unknown>) => {
 				calls.push({ model: `${model.provider}/${model.id}`, options });
-				return { result: async () => ({ content: [{ type: "text", text: '{"choice":0,"reason":"The user set no limit on it.","note":""}' }], stopReason: "stop" }) };
+				return {
+					result: async () => ({
+						content: [{ type: "text", text: '{"choice":0,"reason":"The user set no limit on it.","note":""}' }],
+						stopReason: "stop",
+						usage: { input: 1000, output: 50, cacheRead: 0, cacheWrite: 0, cost: { total: 0.01 } },
+					}),
+				};
 			},
 		};
 		const config = (t.controller as any).config;
@@ -3138,6 +3171,9 @@ test("auto mode's reviewer: autoModeModel pi does not know is said when auto mod
 		await t.planner("request_policy_approval", { rules: [{ effect: "allow", action: "net.connect", host: "api.example.com", ports: "443" }], reason: "reach the API" });
 		await until(() => getPolicy(t.db(), t.runId())!.version === 2);
 		assert.deepEqual(calls[0], { model: "anthropic/session-model", options: { reasoning: "max" } });
+		// The reviewer answers for the user: its call is counted with the front session's.
+		const front = runUsage(t.db(), t.runId()).front;
+		assert.deepEqual([front.input, front.output, front.turns, Math.round(front.cost * 100)], [1000, 50, 1, 1]);
 		// A model pi knows: no warning; the level is clamped to what the model supports.
 		config.autoModeModel = "anthropic/reviewer";
 		const before = t.notes.length;

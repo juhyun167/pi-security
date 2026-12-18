@@ -91,7 +91,7 @@ The web UI needs no access key: it listens on all network interfaces (`0.0.0.0`)
 - A run paused by a model API failure is resumed by itself after 1, 2, 5, 10, and 15 minutes, up to six times; a refused key or an empty balance is not retried.
 - Every automatic decision is recorded with its reason and listed in the run's report. No fixed list of forbidden changes backs the reviewer: write the limits that matter to you into the request (for example "only staging.example.com; production must not be touched"). There is no cost limit either.
 
-`ctrl+]` opens the control panel. It shows the plan, tasks, findings, and rules, and lets you switch individual rules on and off.
+`ctrl+\` opens the control panel (setting `panelShortcut`). It shows the plan, tasks, findings, and rules, and lets you switch individual rules on and off.
 
 ## 5. Rules of engagement
 

@@ -121,7 +121,8 @@ export const DEFAULT_CONFIG: PiSecurityConfig = {
 	plannerTimeoutMinutes: 10,
 	plannerHeartbeatMinutes: 10,
 	workerExtensions: [],
-	panelShortcut: "ctrl+]",
+	// Free in pi (ctrl+] is the editor's jump to character) and in the extensions pi-security is used with.
+	panelShortcut: "ctrl+\\",
 	reportThinking: DEFAULT_REPORT_THINKING,
 	targetCaCerts: [],
 	outputLanguage: "auto",

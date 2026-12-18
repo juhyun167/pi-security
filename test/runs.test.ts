@@ -108,6 +108,13 @@ test("workerPaths follows the pi-subagents layout only; sessionUsage sums assist
 
 		assert.deepEqual(sessionUsage(file), { input: 15, output: 4, cacheRead: 6, cacheWrite: 8, cost: 0.75, turns: 2 });
 		assert.equal(sessionUsage(join(dir, "missing.jsonl")), undefined);
+		// pi counts two more kinds of entries in a session's totals: usage entries (cache warming) and a compaction's summary.
+		const other = { input: 1, output: 1, cacheRead: 100, cacheWrite: 1, cost: { total: 0.125 } };
+		writeFileSync(
+			file,
+			[usage(10, 0.25), JSON.stringify({ type: "usage", kind: "cache_warm", usage: other }), JSON.stringify({ type: "compaction", summary: "s", usage: other }), JSON.stringify({ type: "compaction", summary: "no usage" }), JSON.stringify({ type: "custom", usage: other })].join("\n"),
+		);
+		assert.deepEqual(sessionUsage(file), { input: 12, output: 4, cacheRead: 203, cacheWrite: 6, cost: 0.5, turns: 1 }, "counted, and not as turns");
 	} finally {
 		cleanup();
 	}
@@ -141,6 +148,11 @@ test("a running worker counts its usage after each reply, from where its session
 			],
 			"most expensive first",
 		);
+		// A compaction's summary is a model call too; an entry without usage adds nothing.
+		live.compacted({ type: "compaction", usage: { input: 7, output: 1, cacheRead: 0, cacheWrite: 0, cost: { total: 0.01 } } }, file);
+		live.compacted({ type: "compaction" }, file);
+		u = runUsage(t.db, run.id);
+		assert.deepEqual([u.workers.input, u.workers.turns, Math.round(u.total.cost * 100)], [157, 3, 21]);
 		// The worker ends: its session is read in full, and the live count goes away (no double count).
 		setWorkerUsage(t.db, run.id, intentId, `${file}`, { input: 160, output: 3, cacheRead: 30, cacheWrite: 0, cost: 0.16, turns: 3 });
 		u = runUsage(t.db, run.id);

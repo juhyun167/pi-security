@@ -224,6 +224,13 @@ export default async function workerExtension(pi: ExtensionAPI) {
 			// usage is informational; never disturb the worker
 		}
 	});
+	pi.on("session_compact", (event, ctx) => {
+		try {
+			usage.compacted(event.compactionEntry, ctx.sessionManager.getSessionFile());
+		} catch {
+			// usage is informational; never disturb the worker
+		}
+	});
 
 	const enforcer = new PolicyEnforcer({
 		db: () => db,
