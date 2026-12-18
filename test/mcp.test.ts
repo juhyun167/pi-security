@@ -57,6 +57,10 @@ test("role-scoped tool lists and end-to-end calls across processes", async () =>
 		assert.equal(overview.recent_facts.length, 1);
 		const noStop = await planner.callTool({ name: "add_intents", arguments: { intents: [{ title: "t", objective: "o", method: "source_review" }] } });
 		assert.equal(noStop.isError, true, "add_intents requires done_when");
+		// The planner says of every intent what it can run beside: there is no default to fall back on.
+		const noUse = await planner.callTool({ name: "add_intents", arguments: { intents: [{ title: "t", objective: "o", done_when: "d", method: "source_review" }] } });
+		assert.equal(noUse.isError, true, "add_intents requires target_use");
+		assert.match(text(noUse), /target_use/);
 		const refused = await planner.callTool({ name: "prove_goal", arguments: { goal_id: 999, evidence_ids: ["fact #1"], reason: "x" } });
 		assert.equal(refused.isError, true);
 		assert.match(text(refused), /goal_id: there is no goal #999 in run #1/);

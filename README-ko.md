@@ -58,15 +58,15 @@ npm run setup-browser -- --login         # Linux에서 시스템 라이브러리
 3. **점검 진행:** planner와 worker들이 백그라운드에서 점검을 수행하며, 진행 상황은 화면 아래쪽의 상태 표시줄에 나타납니다. 그동안 사용자의 세션은 비어 있으므로, 진행 상황이나 결과를 언제든 물어볼 수 있고 방향을 바꾸라고 지시할 수도 있습니다. 세션은 그 지시를 기록하고, planner는 다음 라운드부터 그 지시를 따릅니다. planner가 사용자의 결정을 필요로 할 때에는(예: 목표를 포기할지, 네트워크 접근을 더 허용할지) 대화 상자가 표시됩니다.
 4. **보고서 확인:** 모든 목표가 끝나면 `.pi-security/runs/<run 번호>/report.md`에 보고서가 작성됩니다.
 
-**하나의 대상을 함께 사용하는 worker.** 대상이 하나뿐이고(VM 한 대, 시험 서버 한 대) 시험이 그 대상을 멈추거나 변경할 수 있다면, 요청에 그 사실을 적어 주십시오. planner는 intent마다 대상을 어떻게 사용하는지(`target_use`)를 표시하고, pi-security는 그 표시에 따라 intent를 시작합니다.
+**하나의 대상을 함께 사용하는 worker.** planner는 모든 intent에 어떤 작업과 함께 실행할 수 있는지(`target_use`)를 표시하고, pi-security는 그 표시에 따라 intent를 시작합니다. planner는 점검 기록을 근거로 이 값을 판단합니다. 대상이 하나뿐이고(VM 한 대, 시험 서버 한 대) 잘못 판단했을 때의 비용이 크다면, 얼마나 보수적으로 판단해야 하는지를 요청에 적어 주십시오.
 
 | 값 | 의미 | 시작 조건 |
 |---|---|---|
 | `none` | 대상에 아무것도 보내지 않습니다(코드 검토, 바이너리 분석, 도구 작성). | 항상 시작합니다. |
-| `shared` | 대상의 상태를 변경하지 않고 시험합니다. 표시가 없는 intent는 shared로 처리됩니다. | 실행 중인 exclusive intent가 없을 때 시작합니다. |
-| `exclusive` | 대상을 멈추거나, 충돌시키거나, 응답하지 못하게 하거나, 설정을 변경할 수 있습니다. | 실행 중인 shared intent와 exclusive intent가 모두 없을 때 시작합니다. |
+| `shared` | 대상을 시험하되 상태를 시험 전과 같게 유지합니다. | 실행 중인 exclusive intent가 없을 때 시작합니다. |
+| `exclusive` | 대상을 멈추거나, 충돌시키거나, 응답하지 못하게 하거나, 설정을 변경할 수 있습니다. 대상이 방해받지 않아야 결과에 의미가 있는 시험도 여기에 해당합니다. | 실행 중인 shared intent와 exclusive intent가 모두 없을 때 시작합니다. |
 
-대기 중인 exclusive intent보다 뒤에 있는 shared intent도 함께 대기합니다. 그렇게 하지 않으면 exclusive intent가 계속 시작되지 못할 수 있기 때문입니다. 제어판과 웹 UI는 intent의 정보 줄에 사용 방식("target to itself", "shares the target", "no target use")을 표시하고, 대기 중인 intent에는 어떤 intent를 기다리는지 표시합니다. 이 기능은 작업의 순서를 조정할 뿐이며 worker의 동작을 제한하지는 않습니다. `none`이나 `shared` intent의 worker는 대상을 방해하지 말라는 지시를 받지만, 지시를 어기더라도 차단되지 않습니다.
+대기 중인 exclusive intent보다 뒤에 있는 shared intent도 함께 대기합니다. 그렇게 하지 않으면 exclusive intent가 계속 시작되지 못할 수 있기 때문입니다. 제어판의 목록은 "target to itself"인 intent만 표시하고, 대기 중인 intent에는 어떤 intent를 기다리는지 표시합니다. intent를 열었을 때와 웹 UI의 툴팁에는 "shares the target"과 "no target use"도 표시됩니다. 이 표시가 도입되기 전에 기록된 intent는 shared로 처리됩니다. 이 기능은 작업의 순서를 조정할 뿐이며 worker의 동작을 제한하지는 않습니다. `none`이나 `shared` intent의 worker는 대상을 방해하지 말라는 지시를 받지만, 지시를 어기더라도 차단되지 않습니다.
 
 ## 4. 명령과 단축키
 

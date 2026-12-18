@@ -14,9 +14,10 @@ export function targetUseOf(body: { target_use?: unknown } | undefined): TargetU
 }
 
 /**
- * The words of an intent's meta row, after its method (DESIGN.md §9: plain and specific). Shown only
- * when the planner set the field. Neutral (§2.3): "target to itself" is the one that asks more of the
- * reader, so it alone is set in the text color; the others stay muted.
+ * The words of an intent's meta row, after its method (DESIGN.md §9: plain and specific). Neutral
+ * (§2.3). Every intent the planner adds has a use, so a list of intents names only the one that
+ * differs and asks more of the reader, "target to itself", in the text color (§1.1: quiet by default);
+ * an opened intent and the page's tooltip say the use whatever it is.
  */
 export const TARGET_USE_WORDS: Record<TargetUse, string> = {
 	none: "no target use",

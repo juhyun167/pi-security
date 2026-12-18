@@ -141,15 +141,17 @@ function targetWaits(db: Db, runId: number): Map<number, number[]> {
 }
 
 /**
- * An intent's use of the target in its meta row, in the words of the page (DESIGN.md §8): nothing
- * unless the planner set it, "target to itself" in the text color and the others muted, and for a
- * queued intent the intents it waits for.
+ * An intent's use of the target in its meta row, in the words of the page (DESIGN.md §8). Every intent
+ * has one, so the list (a theme is given) names only the one that differs, "target to itself" in the
+ * text color, and for a queued intent the intents it waits for. The opened intent (no theme: its meta
+ * line is muted as a whole) says its use whatever it is.
  */
 function targetWords(t: ThemeLike | undefined, i: NodeRow, waits?: Map<number, number[]>): string {
 	const muted = (s: string) => (t ? t.fg("muted", s) : s);
 	const use = i.body.target_use ? targetUseOf(i.body) : undefined;
+	const shown = use && (use === "exclusive" || !t);
 	const waitsFor = i.state === "queued" && !i.body.hold ? waits?.get(i.id) : undefined;
-	return `${use ? `${muted(" · ")}${use === "exclusive" ? TARGET_USE_WORDS[use] : muted(TARGET_USE_WORDS[use])}` : ""}${waitsFor ? muted(` · ${waitsForWords(waitsFor)}`) : ""}`;
+	return `${shown ? `${muted(" · ")}${TARGET_USE_WORDS[use]}` : ""}${waitsFor ? muted(` · ${waitsForWords(waitsFor)}`) : ""}`;
 }
 
 function elapsed(fromIso: string | undefined, toIso?: string | null): string {

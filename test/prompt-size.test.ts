@@ -83,7 +83,9 @@ const ATTENDING_BROWSER_MAX = 17_000;
 // (workers have no supervisor to ask while they run).
 // Raised from 31,400: target_use says how intents share one live target, so that a test that can
 // interrupt the target runs with no other test of it beside it (src/core/target-use.ts).
-const ROUND_MAX = 32_400;
+// Raised from 32,400: target_use is required and asked as a judgment (what can this intent run beside,
+// judged from the record) instead of a rule about when to set it.
+const ROUND_MAX = 32_800;
 const AUTO_NOTE_MAX = 1_400;
 
 /** The tools of a planner round, as its agent declares them (src/orchestrator/planner-tools.ts). */
@@ -267,7 +269,8 @@ const ROUND_GUIDANCE: Array<[string, RegExp]> = [
 	["limits from the request and the directions", /Keep to limits the user's request and directions set/],
 	["the request and the directions outrank the rules", /The user's request and directions outrank every rule above/],
 	["a blocked intent's question is answered with resume_intent", /A blocked intent whose summary asks a question waits for your answer/],
-	["target_use is set when tests can disturb each other", /target_use says how an intent uses a live target the workers share/],
+	["target_use is a judgment about what an intent can run beside", /decide what it can run beside, and say so in\s+target_use/],
+	["target_use is judged from the record", /Judge from the record, not from the kind of test/],
 	["waiting for the target is not a stall", /intents may wait for the target: that is not a stall/],
 	["ruled-out work is not created for a rule", /create no intent of that kind, even where a rule above asks for\s+one/],
 ];

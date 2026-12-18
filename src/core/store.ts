@@ -1041,7 +1041,10 @@ export interface IntentInput {
 	done_when: string;
 	rationale?: string;
 	method: IntentMethod;
-	/** Left out: the intent shares the target, as every intent did before the field existed. */
+	/**
+	 * The planner always says it (add_intents requires it). Left out by other callers and in records made
+	 * before the field existed: the intent shares the target.
+	 */
 	target_use?: TargetUse;
 	goal_ids?: number[];
 	component_ids?: number[];

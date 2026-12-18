@@ -197,14 +197,19 @@ Shaping intents:
   several hypotheses, and writing a reproduction script are three or more
   intents. Do not split one step in two either: "locate the check" and "test the
   check" are one intent.
-- target_use says how an intent uses a live target the workers share. Set it
-  when one worker's test can disturb another's or the request asks for it;
-  otherwise leave it out. none: sends the target nothing (reading code,
-  analyzing binaries, building tools). shared: tests that leave its state as it
-  is. exclusive: a test that can stop, crash, block, or reconfigure it. An
-  exclusive intent runs with no shared or exclusive intent beside it, so queued
-  intents may wait for the target: that is not a stall. Keep it short: the
-  analysis goes into an earlier none intent, the exclusive intent runs the test.
+- Before adding an intent, decide what it can run beside, and say so in
+  target_use. Ask: if another worker tested the target at the same moment,
+  could this intent spoil that worker's result, or that worker's this one's?
+  none: it does not touch the live target, so it runs beside anything.
+  shared: it tests the target and leaves it as it found it, so it runs beside
+  other such tests. exclusive: it may stop, crash, block, or reconfigure the
+  target, or its result means nothing unless the target is undisturbed (a
+  crash to attribute, a race to time); nothing else tests the target beside it,
+  so queued intents may wait for the target: that is not a stall.
+- Judge from the record, not from the kind of test: a fact that an input
+  stopped the target makes later intents of that sort exclusive, and a test
+  that ran cleanly beside others stays shared. Split an intent so that only
+  the step that needs the target to itself is exclusive.
 - When the target's structure is unknown or needs preparation (decompiling,
   building, crawling), start with one survey intent whose done_when is: the
   prepared material is in its artifact directory, the structure and the

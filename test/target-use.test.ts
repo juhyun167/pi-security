@@ -184,7 +184,7 @@ test("the words are plain, with correct plurals", () => {
 	assert.equal(waitsForWords([5, 7, 9]), "waits for intents #5, #7, and #9");
 });
 
-test("the panel says the use of the target in the intent's meta row, in the words of the page", () => {
+test("the panel's list names only the intent that has the target to itself; the opened intent says its use", () => {
 	const t = tempDb();
 	// A theme that marks colors as tags, so the test can read which words are muted.
 	const tagged = { fg: (c: string, s: string) => `<${c}>${s}</>`, bold: (s: string) => s };
@@ -197,12 +197,15 @@ test("the panel says the use of the target in the intent's meta row, in the word
 		try {
 			panel.show("Intents");
 			const out = panel.render(160).join("\n");
+			const rowOf = (id: number) => out.split("\n").find((l) => l.includes(`#${seq(id)} `))!;
 			// "target to itself" alone is in the text color (DESIGN.md §8); the rest of the row is muted.
-			assert.match(out, new RegExp(`#${seq(x)} .*<muted>queued · mixed</><muted> · </>target to itself<muted> · waits for intent #${seq(a)}</>`));
-			assert.match(out, new RegExp(`#${seq(n)} .*<muted>running · mixed</><muted> · </><muted>no target use</>`));
-			// An intent the planner said nothing about shows nothing.
-			assert.match(out, new RegExp(`#${seq(a)} .*<muted>running · source_review</><muted> · `));
-			assert.doesNotMatch(out.split("\n").find((l) => l.includes(`#${seq(a)} `))!, /target/);
+			assert.match(rowOf(x), new RegExp(`<muted>queued · mixed</><muted> · </>target to itself<muted> · waits for intent #${seq(a)}</>`));
+			// Every intent has a use, so the list stays quiet about the ordinary ones, and about records without one.
+			assert.doesNotMatch(rowOf(n), /target/);
+			assert.doesNotMatch(rowOf(a), /target/);
+			// The opened intent says its use whatever it is. The newest running intent is first: the none intent.
+			panel.handleInput("\r");
+			assert.match(panel.render(160).join("\n"), /<muted>running · mixed · no target use · /);
 		} finally {
 			panel.dispose();
 		}

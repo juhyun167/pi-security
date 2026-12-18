@@ -365,7 +365,7 @@ test("a planner round is a fresh agent run that gets the changes and the whole r
 		assert.ok(existsSync(agent.subagentOnlyExtensions[0]), "a path pi-subagents can load (not a URL path such as /C:/... on Windows)");
 
 		// The round creates and dispatches two intents, and ends.
-		const added = await t.planner("add_intents", { intents: [{ title: "Map the service", objective: "o1", done_when: "map recorded", method: "source_review" }, { title: "Check access control", objective: "o2", done_when: "checks recorded", method: "source_review" }] });
+		const added = await t.planner("add_intents", { intents: [{ title: "Map the service", objective: "o1", done_when: "map recorded", method: "source_review", target_use: "none" }, { title: "Check access control", objective: "o2", done_when: "checks recorded", method: "source_review", target_use: "none" }] });
 		const dispatched = await t.planner("dispatch_intents", { intent_ids: added.intent_ids ?? added.ids });
 		assert.equal(dispatched.started.length, 2);
 		assert.match(dispatched.next, /a later round is told what they recorded/);
@@ -382,7 +382,7 @@ test("a planner round is a fresh agent run that gets the changes and the whole r
 		const second = await t.roundStarted();
 		assert.match(second, /^\[pi-security round 2\]/);
 		assert.match(second, new RegExp(`Changes since the last round:\\n- intent #${intents[0]!.seq} "Map the service" -> done`));
-		assert.match(second, new RegExp(`running intent #${intents[1]!.seq} Check access control`));
+		assert.match(second, new RegExp(`running intent #${intents[1]!.seq} \\[none\\] Check access control`));
 		assert.doesNotMatch(second, /The run is active: the confirmed scope/, "only the first round has that lead");
 		// Nothing of this reached the front session's conversation.
 		assert.deepEqual(t.pi.sent.filter((s) => s.options?.triggerTurn), []);
