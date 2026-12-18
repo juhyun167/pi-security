@@ -2066,6 +2066,7 @@ test("settings changed while paused apply on resume: models, worker slots, auto 
 			const spawns = t.pi.rpcCalls.filter((c) => c.method === "spawn");
 			assert.equal(spawns.length, 3, "three slots: both held intents and the third");
 			for (const s of spawns) assert.equal(s.params.extensionBindings["pi-security/1"].sandbox, "disabled");
+			for (const s of spawns) assert.deepEqual(s.params.intercomBridge, { mode: "off" }, "no supervisor answers a worker");
 			for (const id of [...ids, third]) assert.equal(getNodeRow(t.db(), id)!.state, "running");
 			assert.match(getNodeRow(t.db(), ids[0]!)!.body.resumes.at(-1).message, /started again after a pause/);
 			const round = await t.roundStarted();

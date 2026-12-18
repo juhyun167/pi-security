@@ -79,7 +79,9 @@ const ATTENDING_BROWSER_MAX = 17_000;
 // compares new intents with those that ended (similar_ended).
 // Raised from 30,700: the user's request and directions outrank the rules of a round, so a kind of work
 // the user ruled out is not created because a rule asks for it.
-const ROUND_MAX = 31_200;
+// Raised from 31,200: a blocked intent whose summary asks a question is answered with resume_intent
+// (workers have no supervisor to ask while they run).
+const ROUND_MAX = 31_400;
 const AUTO_NOTE_MAX = 1_400;
 
 /** The tools of a planner round, as its agent declares them (src/orchestrator/planner-tools.ts). */
@@ -128,10 +130,12 @@ test("model-facing size per role and phase stays under its ceiling", async () =>
 	// Raised from 20,450 / 22,500 / 26,250: record_facts takes revises, the fields of a finding a fact shows to need a correction.
 	// Raised from 21,350 / 23,400 / 27,150: a worker searches and reads what the other workers of its run ran and saw
 	// (search_worker_activity, get_worker_activity), and list_components takes coverage.
-	assert.ok(worker <= 22_900, `worker: ${worker} characters`);
-	assert.ok(workerBrowser <= 24_950, `worker with the browser: ${workerBrowser} characters`);
+	// Raised from 22,900 / 24,950 / 28,700: nobody answers a worker while it runs, so a decision that is not
+	// its own ends the intent as blocked with the question.
+	assert.ok(worker <= 23_200, `worker: ${worker} characters`);
+	assert.ok(workerBrowser <= 25_250, `worker with the browser: ${workerBrowser} characters`);
 	// Only workers of runs whose policy allows IDA get its section and tools (docs/DESIGN.md §34.5).
-	assert.ok(workerIda <= 28_700, `worker with the browser and IDA: ${workerIda} characters`);
+	assert.ok(workerIda <= 29_000, `worker with the browser and IDA: ${workerIda} characters`);
 	// Korean runs add the style rules (docs/DESIGN.md §25.3) to the prompts and to each worker task, nothing else.
 	const koreanExtra = plannerPrompt("Korean", 8, { available: true }, true).length - plannerPrompt("English", 8, { available: true }, true).length;
 	console.log(`Korean style rules: ${koreanExtra} characters`);
@@ -260,6 +264,7 @@ const ROUND_GUIDANCE: Array<[string, RegExp]> = [
 	["restraint is about duplicates", /This restraint is about\s+duplicates, not about dispatching less/],
 	["limits from the request and the directions", /Keep to limits the user's request and directions set/],
 	["the request and the directions outrank the rules", /The user's request and directions outrank every rule above/],
+	["a blocked intent's question is answered with resume_intent", /A blocked intent whose summary asks a question waits for your answer/],
 	["ruled-out work is not created for a rule", /create no intent of that kind, even where a rule above asks for\s+one/],
 ];
 
@@ -281,6 +286,7 @@ test("worker guidance moved into tool descriptions is still there", async () => 
 	const text = `${workerPrompt()}\n${(await mcpTools("worker")).map((t) => t.text).join("\n")}`;
 	for (const re of [
 		/Call get_assignment first/,
+		/complete_intent as blocked\s+with the question in the summary/,
 		/A first obstacle does not settle your intent/,
 		/use up the ways around that\s+obstacle that fit this target/,
 		/list in the fact's\s+detail what you tried and how the target answered each attempt/,

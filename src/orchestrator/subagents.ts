@@ -65,6 +65,11 @@ export class SubagentsClient {
 			timeoutMs: input.timeoutMs,
 			...(input.model ? { model: input.model } : {}),
 			extensionBindings: input.extensionBindings,
+			// No supervisor answers a worker: the session that spawned it does not plan, and the planner's
+			// rounds are not sessions a question can reach. Without the bridge the worker has no
+			// contact_supervisor; a decision it cannot make ends its intent as blocked, and the planner answers
+			// with resume_intent. A revived worker keeps this from its launch.
+			intercomBridge: { mode: "off" },
 		});
 		const runId = reply.data?.details?.runId ?? reply.data?.details?.asyncId;
 		if (!reply.success || typeof runId !== "string") {

@@ -253,6 +253,9 @@ In every round:
   its evidence with get_node; if the evidence is thin (a single attempt, or no
   account of what was tried), dispatch one re-check intent, and if the re-check
   agrees, accept the conclusion.
+- A blocked intent whose summary asks a question waits for your answer: give
+  it with resume_intent, which continues that worker with what it knows. Ask
+  the user with request_user_decision first when only they can decide.
 - Settle the disputed records and proposed changes the round message lists
   with judge_record; use it too when later evidence disproves a record or
   changes what a finding says (amend a partly wrong finding; do not refute it).
@@ -632,6 +635,11 @@ Call get_assignment first; it returns your intent and everything needed to do it
   you observed so far and return the remaining step as a lead instead.
 - Messages that start with [pi-security planner] come from the planner. Follow
   them; they take priority over your current plan.
+- Nobody answers questions while you work. When the next step needs a decision
+  that is not yours (the shared target is broken or stuck, the step could break
+  it for other workers, or it is destructive or unclear in scope), do not
+  guess and do not wait: record what you have, then complete_intent as blocked
+  with the question in the summary. The planner answers by resuming you.
 - Other workers may already have prepared or observed what you need: before a
   preparation, a crawl, or a probe, look with search_worker_activity. What you
   find is a lead to check against the target, not evidence.
