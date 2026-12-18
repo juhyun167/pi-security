@@ -1961,6 +1961,42 @@ test("/security-review web serves this directory's records without a run, and a 
 
 // ── pause and resume (docs/DESIGN.md §31) ─────────────────────────────
 
+test("a scheduled pause is set and removed in pi, and pauses the run like /security-review pause when its time has come", async () => {
+	const t = await setup();
+	try {
+		const { ids, rids } = await t.activate();
+		await t.command("pause in 4h30m");
+		const due = getRun(t.db(), t.runId())!.pause_due_at!;
+		assert.ok(Math.abs(Date.parse(due) - Date.now() - 270 * 60_000) < 5000);
+		assert.match(t.notes.at(-1)!, /run #\d+ pauses at \d\d:\d\d, in 4h 30m\. \/security-review pause cancel removes the schedule\./);
+		await t.command("pause soon");
+		assert.match(t.notes.at(-1)!, /pause in 4h30m/, "the usage");
+		assert.equal(getRun(t.db(), t.runId())!.pause_due_at, due);
+		await (t.controller as any).checkScheduledPause();
+		assert.ok(!isPaused(getRun(t.db(), t.runId())), "not before its time");
+		await t.command("pause cancel");
+		assert.equal(getRun(t.db(), t.runId())!.pause_due_at, null);
+		assert.match(t.notes.at(-1)!, /the scheduled pause of run #\d+ is removed\./);
+
+		// Its time has come: the next tick pauses the run.
+		await t.command("pause in 1m");
+		t.db().prepare("UPDATE runs SET pause_due_at = ? WHERE id = ?").run(new Date(Date.now() - 1000).toISOString(), t.runId());
+		t.pi.rpcCalls.length = 0;
+		await (t.controller as any).checkScheduledPause();
+		const run = getRun(t.db(), t.runId())!;
+		assert.ok(isPaused(run));
+		assert.equal(run.pause_due_at, null, "the schedule is used up");
+		assert.deepEqual(t.pi.rpcCalls.filter((c) => c.method === "interrupt").map((c) => c.params.id).sort(), [...rids].sort());
+		for (const id of ids) assert.equal(getNodeRow(t.db(), id)!.body.hold.mode, "session");
+		assert.match(t.notes.at(-1)!, /run #\d+ paused as scheduled\. 2 workers stopped, their sessions are kept\. \/security-review resume \[message\] continues it\./);
+		assert.equal(runStatus(t.db(), t.runId()).run.paused_as_scheduled, true);
+		await t.command("pause in 1h");
+		assert.match(t.notes.at(-1)!, /already paused/);
+	} finally {
+		await t.cleanup();
+	}
+});
+
 test("pause interrupts every worker and holds its intent; nothing runs or wakes the planner until resume", async () => {
 	const t = await setup();
 	try {

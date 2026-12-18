@@ -74,6 +74,7 @@ npm run setup-browser -- --login         # Linux에서 시스템 라이브러리
 |---|---|
 | `/security-review <요청>` | 새 점검(run)을 시작합니다. 한 디렉토리에서는 한 번에 하나의 run만 진행할 수 있습니다. |
 | `/security-review pause` | 진행 중인 run을 일시 정지합니다. |
+| `/security-review pause in 4h30m` | 일시 정지를 예약합니다. 지정한 시간이 지나면 run이 자동으로 일시 정지됩니다. `pause at 18:30`은 시각을 지정하고, `pause cancel`은 예약을 취소합니다. 웹 UI에서는 슬라이더로 같은 예약을 설정합니다. |
 | `/security-review resume [메시지]` | 일시 정지한 run이나, pi를 종료하여 멈춘 run을 이어서 진행합니다. 메시지는 planner에게 전달할 지시로 기록됩니다. |
 | `/security-review stop` | run을 중지합니다. 그때까지의 결과를 보존할지 삭제할지 선택합니다. |
 | `/security-review auto [on \| off]` | 진행 중인 run의 auto mode를 켜거나 끕니다. 진행 중인 run이 없으면 다음 run에 적용하고, 인자가 없으면 현재 상태를 알려 줍니다. 아래 설명을 참고하십시오. |

@@ -10,7 +10,7 @@ import { answerAsk, type AskRule, askTitle, askView, createAsk, shownAsks } from
 import { openDb } from "../src/core/db.ts";
 import { seqOf } from "../src/core/refs.ts";
 import { getPolicy, recordBlock, savePolicy, setEnforcement } from "../src/core/policy-store.ts";
-import { addPlannerUsage, setLiveWorkerUsage, setWorkerUsage } from "../src/core/runs.ts";
+import { addPlannerUsage, setLiveWorkerUsage, setSelectedModels, setWorkerUsage } from "../src/core/runs.ts";
 import {
 	addIntents,
 	claimNextQueued,
@@ -19,6 +19,7 @@ import {
 	holdIntent,
 	releaseHeld,
 	MODEL_API_PAUSE,
+	SCHEDULED_PAUSE,
 	setRunAuto,
 	setRunPaused,
 	setRunResumed,
@@ -556,6 +557,8 @@ function build(dir: string, now: number): string {
 	at(42.2);
 	setLiveWorkerUsage(db, r2.id, upload, join(dir, "sessions", `intent-${upload}.jsonl`), tok(9000, 4200, 96000, 0.18, 7), WORKER_MODEL);
 	setLiveWorkerUsage(db, r2.id, rate, join(dir, "sessions", `intent-${rate}.jsonl`), tok(3100, 1500, 30000, 0.06, 3), WORKER_MODEL);
+	// The thinking level of each role, as the driving session records it (the navigation shows it beside the model).
+	setSelectedModels(db, r2.id, { plannerThinking: "high", workerThinking: "medium" });
 	void role;
 	void sqli;
 	db.prepare("UPDATE runs SET scope_confirmed_at = ? WHERE id = ?").run(new RealDate(start + 1.5 * 60_000).toISOString(), r2.id);
@@ -642,7 +645,7 @@ export function addWaiting(path: string): void {
 }
 
 /** Pause the live run as /security-review pause leaves it: its running workers held, the run paused (docs/DESIGN.md §31). */
-export function pauseFixture(path: string, failure = false): number {
+export function pauseFixture(path: string, failure = false, scheduled = false): number {
 	const db = openDb(path);
 	try {
 		const live = db.prepare("SELECT id FROM runs WHERE status IN ('active','needs_attention') ORDER BY id DESC LIMIT 1").get() as { id: number };
@@ -650,7 +653,7 @@ export function pauseFixture(path: string, failure = false): number {
 			holdIntent(db, i.id, "session", "with the run");
 		// `failure`: paused by pi-security because the model API failed (docs/DESIGN.md §35).
 		if (failure) setRunPaused(db, live.id, "system", `${MODEL_API_PAUSE} for the planner: 429 {"type":"error","error":{"type":"rate_limit_error","message":"This request would exceed your organization's rate limit"}}`);
-		else setRunPaused(db, live.id, "user", "by the user");
+		else setRunPaused(db, live.id, "user", scheduled ? SCHEDULED_PAUSE : "by the user");
 		return live.id;
 	} finally {
 		db.close();
@@ -897,4 +900,20 @@ export function answerAutomatically(path: string): number | undefined {
 	} finally {
 		db.close();
 	}
+}
+
+/**
+ * What the pi session that drives the run does every second: pause the live run when the time of its
+ * scheduled pause has come. Returns the run paused, if one was.
+ */
+export function pauseWhenDue(path: string): number | undefined {
+	const db = openDb(path);
+	let due = false;
+	try {
+		const live = db.prepare("SELECT pause_due_at, paused_at FROM runs WHERE status IN ('active','needs_attention') ORDER BY id DESC LIMIT 1").get() as { pause_due_at: string | null; paused_at: string | null } | undefined;
+		due = !!live?.pause_due_at && !live.paused_at && Date.parse(live.pause_due_at) <= Date.now();
+	} finally {
+		db.close();
+	}
+	return due ? pauseFixture(path, false, true) : undefined;
 }

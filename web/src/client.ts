@@ -97,7 +97,7 @@ export async function getJson<T>(path: string, keep = true): Promise<T> {
 	return data;
 }
 
-/** Send JSON to the API (the answer to a question is the only thing the page writes). */
+/** Send JSON to the API (the page writes two things: the answer to a question, and when the run pauses by itself). */
 export async function postJson<T>(path: string, body: unknown): Promise<T> {
 	const res = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
 	if (!res.ok) {

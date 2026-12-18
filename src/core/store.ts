@@ -47,6 +47,8 @@ export interface RunRow {
 	paused_at?: string | null;
 	/** Time spent paused before the current pause; not counted as run time. */
 	paused_ms?: number;
+	/** When the user scheduled the run to pause; null without a schedule. Absent in a database not yet migrated. */
+	pause_due_at?: string | null;
 	/** 1 while the run is in auto mode (docs/DESIGN.md §36). Absent in a database not yet migrated. */
 	auto_mode?: number;
 }
@@ -287,11 +289,16 @@ export function workingMs(run: RunRow, now = Date.now()): number {
 	return Math.max(0, end - Date.parse(run.created_at) - (run.paused_ms ?? 0));
 }
 
-/** Mark the run paused (once). The intents of its workers are held by the caller. */
+/**
+ * Mark the run paused (once). The intents of its workers are held by the caller. A scheduled pause ends
+ * with the pause, except when the model API's failure paused the run: the run may go on before the
+ * scheduled time, and then still pauses at it.
+ */
 export function setRunPaused(db: Db, runId: number, actor: string, reason: string): boolean {
 	return transaction(db, () => {
 		const r = db.prepare("UPDATE runs SET paused_at = ? WHERE id = ? AND paused_at IS NULL").run(nowIso(), runId);
 		if (!Number(r.changes)) return false;
+		if (!reason.startsWith(MODEL_API_PAUSE)) db.prepare("UPDATE runs SET pause_due_at = NULL WHERE id = ?").run(runId);
 		addEvent(db, runId, "run_status", actor, `run paused: ${reason}`);
 		return true;
 	});
@@ -305,6 +312,60 @@ export function setRunResumed(db: Db, runId: number, actor: string, reason: stri
 		const paused = Math.max(0, Date.now() - Date.parse(run.paused_at));
 		db.prepare("UPDATE runs SET paused_at = NULL, paused_ms = COALESCE(paused_ms, 0) + ? WHERE id = ?").run(paused, runId);
 		addEvent(db, runId, "run_status", actor, `run resumed: ${reason}`);
+		return true;
+	});
+}
+
+// ── scheduled pause ───────────────────────────────────────────────
+
+/** How the reason of a pause begins when it came at the time the user scheduled. */
+export const SCHEDULED_PAUSE = "as scheduled by the user";
+/** The longest a pause can be scheduled ahead: seven days. */
+export const PAUSE_DUE_MAX_MS = 7 * 24 * 3_600_000;
+
+/**
+ * Schedule the live run to pause at a time, or with null remove the schedule. A run has one schedule: a
+ * new time replaces the old one. Returns the time kept (null when none is). Throws for a run that is
+ * not live or is paused, and for a time that is past or more than seven days ahead.
+ */
+export function setPauseDue(db: Db, runId: number, at: Date | null, actor: string, now = Date.now()): string | null {
+	return transaction(db, () => {
+		const run = getRun(db, runId) ?? fail(`run #${runId} not found`);
+		if (at === null) {
+			if (!run.pause_due_at) return null;
+			db.prepare("UPDATE runs SET pause_due_at = NULL WHERE id = ?").run(runId);
+			addEvent(db, runId, "run_status", actor, "scheduled pause removed");
+			return null;
+		}
+		if (!isLive(run)) fail(`run #${runId} has ended; there is nothing to pause`);
+		if (isPaused(run)) fail(`run #${runId} is already paused`);
+		const ms = at.getTime();
+		if (!Number.isFinite(ms) || ms <= now) fail("the time to pause at must be in the future");
+		if (ms - now > PAUSE_DUE_MAX_MS) fail("a pause can be scheduled at most 7 days ahead");
+		const iso = at.toISOString();
+		db.prepare("UPDATE runs SET pause_due_at = ? WHERE id = ?").run(iso, runId);
+		// Read by people in Activity: the time of day where pi runs, not the record's UTC.
+		const p2 = (n: number) => String(n).padStart(2, "0");
+		addEvent(db, runId, "run_status", actor, `pause scheduled: for ${at.getFullYear()}-${p2(at.getMonth() + 1)}-${p2(at.getDate())} ${p2(at.getHours())}:${p2(at.getMinutes())}`);
+		return iso;
+	});
+}
+
+/** The scheduled pause of a live run is due: its time has come. */
+export function pauseDue(run: RunRow | undefined, now = Date.now()): boolean {
+	return !!run && isLive(run) && !!run.pause_due_at && Date.parse(run.pause_due_at) <= now;
+}
+
+/**
+ * The scheduled time came while the run was already paused by the model API's failure: the schedule is
+ * used up, and the pause is the user's from here on, so nothing resumes it but the user.
+ */
+export function scheduledPauseTakesOver(db: Db, runId: number): boolean {
+	return transaction(db, () => {
+		const run = getRun(db, runId);
+		if (!run || !isPaused(run) || !run.pause_due_at) return false;
+		db.prepare("UPDATE runs SET pause_due_at = NULL WHERE id = ?").run(runId);
+		addEvent(db, runId, "run_status", "user", `run paused: ${SCHEDULED_PAUSE}, while it was paused because ${MODEL_API_PAUSE}`);
 		return true;
 	});
 }
@@ -368,7 +429,7 @@ export function continueRun(db: Db, runId: number, input: { message: string; ses
 		const now = nowIso();
 		const gap = run.ended_at ? Math.max(0, Date.parse(now) - Date.parse(run.ended_at)) : 0;
 		db.prepare(
-			`UPDATE runs SET status = ?, ended_at = NULL, end_reason = NULL, pending_confirmation = NULL, paused_at = NULL,
+			`UPDATE runs SET status = ?, ended_at = NULL, end_reason = NULL, pending_confirmation = NULL, paused_at = NULL, pause_due_at = NULL,
          paused_ms = COALESCE(paused_ms, 0) + ?, pi_session_id = COALESCE(?, pi_session_id) WHERE id = ?`,
 		).run(status, gap, input.sessionId ?? null, runId);
 		const r = db
@@ -407,7 +468,7 @@ export function cancelContinuation(db: Db, runId: number): Continuation {
 		const run = getRun(db, runId)!;
 		const extra = run.paused_at ? Math.max(0, Date.now() - Date.parse(run.paused_at)) : 0;
 		db.prepare(
-			"UPDATE runs SET status = ?, ended_at = ?, end_reason = ?, pending_confirmation = NULL, paused_at = NULL, paused_ms = MAX(0, COALESCE(paused_ms, 0) + ? - ?) WHERE id = ?",
+			"UPDATE runs SET status = ?, ended_at = ?, end_reason = ?, pending_confirmation = NULL, paused_at = NULL, pause_due_at = NULL, paused_ms = MAX(0, COALESCE(paused_ms, 0) + ? - ?) WHERE id = ?",
 		).run(c.previous_status, c.previous_ended_at, c.previous_end_reason, extra, c.gap_ms, runId);
 		db.prepare("UPDATE run_continuations SET cancelled_at = ? WHERE id = ?").run(nowIso(), c.id);
 		addEvent(db, runId, "run_status", "user", `run continuation cancelled: back to ${c.previous_status}`);
@@ -442,14 +503,14 @@ export interface IntentHold {
 export const MODEL_API_PAUSE = "the model API failed";
 
 /** Why the run is paused: the reason of its latest pause, and whether the model API's failure caused it. Undefined when it is not paused. */
-export function pauseReason(db: Db, runId: number): { reason: string; failure: boolean; at: string } | undefined {
+export function pauseReason(db: Db, runId: number): { reason: string; failure: boolean; scheduled: boolean; at: string } | undefined {
 	const run = getRun(db, runId);
 	if (!isPaused(run)) return undefined;
 	const e = db.prepare("SELECT at, summary FROM run_events WHERE run_id = ? AND kind = 'run_status' AND summary LIKE 'run paused:%' ORDER BY id DESC LIMIT 1").get(runId) as
 		| { at: string; summary: string }
 		| undefined;
 	const reason = e ? e.summary.slice("run paused:".length).trim() : "";
-	return { reason, failure: reason.startsWith(MODEL_API_PAUSE), at: e?.at ?? run!.paused_at! };
+	return { reason, failure: reason.startsWith(MODEL_API_PAUSE), scheduled: reason.startsWith(SCHEDULED_PAUSE), at: e?.at ?? run!.paused_at! };
 }
 
 /**
@@ -608,6 +669,7 @@ export function setRunStatus(db: Db, runId: number, status: RunStatus, actor: st
 		const ended = status === "completed" || status === "aborted";
 		// A run that ends while paused: the pause ends with it, and its time stays uncounted.
 		if (ended) {
+			db.prepare("UPDATE runs SET pause_due_at = NULL WHERE id = ?").run(runId);
 			const paused = (db.prepare("SELECT paused_at FROM runs WHERE id = ?").get(runId) as { paused_at?: string | null } | undefined)?.paused_at;
 			if (paused) db.prepare("UPDATE runs SET paused_at = NULL, paused_ms = COALESCE(paused_ms, 0) + ? WHERE id = ?").run(Math.max(0, Date.now() - Date.parse(paused)), runId);
 		}

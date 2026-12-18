@@ -16,6 +16,7 @@ import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { BINDING_NAMESPACE, recordFiles, type WorkerBinding } from "../child/worker-ext.ts";
 import { loadConfig, type PiSecurityConfig, PLANNER_THINKING_LEVELS } from "../config.ts";
+import { clockWords, parsePauseTime, spanWords } from "../core/pause-schedule.ts";
 import { ActivityRecorder, messageText } from "../core/activity.ts";
 import { type Db, nowIso, openDb } from "../core/db.ts";
 import { blockCursor, getEnforcement, getPolicy, savePolicy, setEnforcement } from "../core/policy-store.ts";
@@ -49,7 +50,11 @@ import {
 	holdIntent,
 	isLive,
 	isPaused,
+	pauseDue,
 	pauseReason,
+	SCHEDULED_PAUSE,
+	scheduledPauseTakesOver,
+	setPauseDue,
 	listIntents,
 	maxEventId,
 	type NodeRow,
@@ -300,6 +305,8 @@ export class SecurityReviewController {
 	/** What the user last said to the front session, for questions that come from carrying it out. */
 	private lastUserText: string | undefined;
 	private autoTimer: ReturnType<typeof setTimeout> | undefined;
+	/** The scheduled pause is stopping the workers: the next tick does not start it again. */
+	private scheduledPausing = false;
 	/** Automatic tries to go on after a failure, and when the last one was (they count anew after a quiet half hour). */
 	private autoTries = 0;
 	private autoTriedAt = 0;
@@ -571,9 +578,9 @@ export class SecurityReviewController {
 	install(): void {
 		const pi = this.pi;
 		pi.registerCommand("security-review", {
-			description: "Start an authorized security review run (or: pause | resume [message] | stop | auto on|off | report | runs | web)",
+			description: "Start an authorized security review run (or: pause [in <time> | at <hh:mm> | cancel] | resume [message] | stop | auto on|off | report | runs | web)",
 			getArgumentCompletions: (prefix: string) => {
-				const items = ["pause", "resume", "continue", "stop", "auto on", "auto off", "report", "runs", "web", "web open", "web stop"].filter((s) => s.startsWith(prefix)).map((s) => ({ value: s, label: s }));
+				const items = ["pause", "pause in ", "pause at ", "pause cancel", "resume", "continue", "stop", "auto on", "auto off", "report", "runs", "web", "web open", "web stop"].filter((s) => s.startsWith(prefix)).map((s) => ({ value: s, label: s }));
 				return items.length ? items : null;
 			},
 			handler: async (args, ctx) => this.onCommand(args, ctx),
@@ -946,8 +953,10 @@ export class SecurityReviewController {
 		} else if (live.pi_session_id === this.sessionId) {
 			await this.enterMode(live);
 			await this.engine.reconcileWorkers();
+			// The time of a scheduled pause passed while pi was not running: the run pauses now, before anything starts.
+			if (pauseDue(live)) await this.checkScheduledPause();
 			// The run went on without this session for a while: a round reads where it stands.
-			if (live.status !== "scoping") this.rounds.trigger({ notice: "pi was started again while the run was in progress. Read the run state: intents may have ended meanwhile.", force: true });
+			else if (live.status !== "scoping") this.rounds.trigger({ notice: "pi was started again while the run was in progress. Read the run state: intents may have ended meanwhile.", force: true });
 		} else {
 			ctx.ui.notify(`pi-security: run #${live.id} is ${live.status} in another session. Use /security-review resume to continue it here.`, "info");
 		}
@@ -1894,12 +1903,13 @@ export class SecurityReviewController {
 		this.ctx = ctx;
 		const text = args.trim();
 		if (!text) {
-			ctx.ui.notify("Usage: /security-review <request> | pause | resume [message] | continue <message> | stop | auto [on | off] | report | runs | web [open | stop]", "info");
+			ctx.ui.notify("Usage: /security-review <request> | pause [in <time> | at <hh:mm> | cancel] | resume [message] | continue <message> | stop | auto [on | off] | report | runs | web [open | stop]", "info");
 			return;
 		}
 		try {
 			if (text === "stop") return await this.stopRun(ctx);
 			if (text === "pause") return await this.pauseRun(ctx);
+			if (text.startsWith("pause ")) return this.schedulePause(ctx, text.slice("pause".length).trim());
 			if (text === "auto" || /^auto\s+(on|off)$/.test(text)) return this.autoCommand(ctx, text === "auto" ? undefined : text.endsWith("on"));
 			if (text.startsWith("auto ")) throw new Error("use /security-review auto on, /security-review auto off, or /security-review auto to see which it is");
 			if (text === "resume" || text.startsWith("resume ")) return await this.resumeRun(ctx, text.slice("resume".length).trim());
@@ -2722,6 +2732,57 @@ export class SecurityReviewController {
 	}
 
 	/**
+	 * /security-review pause in <time> | at <hh:mm> | cancel: the run pauses by itself at that time, as
+	 * with /security-review pause. One schedule per run: a new time replaces the old one. The pi session
+	 * that drives the run pauses it (checkScheduledPause); the web UI sets the same schedule.
+	 */
+	private schedulePause(ctx: ExtensionCommandContext, arg: string): void {
+		const db = this.ensureDb();
+		const live = getLiveRun(db);
+		if (!live) throw new Error("there is no live run to pause");
+		if (arg === "cancel") {
+			const had = !!live.pause_due_at;
+			setPauseDue(db, live.id, null, "user");
+			ctx.ui.notify(had ? `pi-security: the scheduled pause of run #${live.id} is removed.` : `pi-security: run #${live.id} has no scheduled pause.`, "info");
+			this.refresh(true);
+			return;
+		}
+		const at = parsePauseTime(arg);
+		setPauseDue(db, live.id, at, "user");
+		const elsewhere = live.pi_session_id !== this.sessionId ? " The pi session that runs it pauses it." : "";
+		ctx.ui.notify(`pi-security: run #${live.id} pauses at ${clockWords(at)}, in ${spanWords(at.getTime() - Date.now())}.${elsewhere} /security-review pause cancel removes the schedule.`, "info");
+		this.refresh(true);
+	}
+
+	/**
+	 * The scheduled pause of this session's run, looked at every second: when its time has come the run
+	 * pauses as with /security-review pause. A run the model API's failure already paused stays paused,
+	 * and auto mode no longer resumes it: the user wanted nothing to run from that time on.
+	 */
+	private async checkScheduledPause(): Promise<void> {
+		const db = this.db;
+		const run = this.run();
+		if (!db || !run || !pauseDue(run) || this.scheduledPausing || run.pi_session_id !== this.sessionId) return;
+		if (isPaused(run)) {
+			if (!scheduledPauseTakesOver(db, run.id)) return;
+			this.autoStop();
+			this.ctx?.ui.notify(`pi-security: run #${run.id} stays paused, as scheduled. /security-review resume [message] continues it.`, "info");
+			this.refresh(true);
+			return;
+		}
+		if (this.engine.finishing || this.engine.pausing) return;
+		this.scheduledPausing = true;
+		try {
+			const { running, kept } = await this.engine.pauseLive(run.id, "user", SCHEDULED_PAUSE);
+			this.ctx?.ui.notify(`pi-security: run #${run.id} paused as scheduled.${this.engine.stoppedWords(running, kept)} /security-review resume [message] continues it.`, "info");
+		} catch (error) {
+			this.ctx?.ui.notify(`pi-security: run #${run.id} could not be paused as scheduled: ${error instanceof Error ? error.message : String(error)}`, "error");
+		} finally {
+			this.scheduledPausing = false;
+		}
+	}
+
+	/**
 	 * /security-review resume [message]: continue the live run in this session. A paused run, or one whose
 	 * workers were stopped from outside, continues where it stopped: each held intent goes on in its
 	 * worker's session when it can be revived, or with a new worker that reads what was recorded.
@@ -2731,6 +2792,8 @@ export class SecurityReviewController {
 		const live = getLiveRun(db);
 		if (!live) throw new Error("there is no paused or live run to resume. /security-review continue <message> reopens a run that has ended.");
 		const changes = await this.applySettings(db, live, ctx.ui);
+		// A scheduled pause whose time has passed is over: the run would pause again at once.
+		if (pauseDue(live)) setPauseDue(db, live.id, null, "system");
 		if (live.pi_session_id !== this.sessionId) {
 			setRunSession(db, live.id, this.sessionId);
 			this.adopted = true;
@@ -3313,9 +3376,12 @@ export class SecurityReviewController {
 			const session = m?.provider && m?.id ? `${m.provider}/${m.id}` : undefined;
 			const planner = this.config.plannerModel ?? session;
 			const worker = this.config.workerModel;
-			const key = `${run.id}|${planner ?? ""}|${worker ?? ""}`;
+			// The thinking level each role's replies are made with, for the web UI's navigation.
+			const plannerThinking = this.config.plannerThinking ?? this.sessionThinking();
+			const workerThinking = this.config.workerThinking;
+			const key = `${run.id}|${planner ?? ""}|${worker ?? ""}|${plannerThinking ?? ""}|${workerThinking ?? ""}`;
 			if (key === this.modelsKey) return;
-			setSelectedModels(db, run.id, { planner, worker });
+			setSelectedModels(db, run.id, { planner, worker, plannerThinking, workerThinking });
 			this.modelsKey = key;
 		} catch {
 			// informational; never disturb the session
@@ -3325,6 +3391,7 @@ export class SecurityReviewController {
 	private tick(): void {
 		this.ticks++;
 		this.syncModels();
+		void this.checkScheduledPause();
 		this.refresh(false);
 		if (this.ticks % 2 === 0) this.engine.checkRefusals();
 		// Poll-based completion detection backs up the check after a round's prove_goal or abandon_goal.

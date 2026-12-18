@@ -185,7 +185,9 @@ Each happens once per change. Nothing loops except the spinner and the live halo
 ### 5.1 Frame
 
 Navigation on the left (`--nav-width` 248 px, on `--bg-sunken`): the logo, the views with their
-counts, and at the foot the run's models and the state blocks. The current view has a neutral fill.
+counts, and at the foot the run's models and the state blocks. A model is named without its effort
+suffix; the thinking effort of its replies is a word on its right (`high`, `medium`), muted and in the
+UI face, and absent when it is not known. The same model at two efforts is two rows. The current view has a neutral fill.
 The top bar (60 px) holds the work directory in the pixel face, the run picker, the run's time, and the
 connection state. Notices (connection lost, model API failure) form a strip under the top bar that
 stays while the page scrolls. Below 760 px the navigation folds behind a menu button.
@@ -195,6 +197,20 @@ stays while the page scrolls. Below 760 px the navigation folds behind a menu bu
 One run is shown at a time: the live run, else the latest. The picker lists every run of the
 directory. Waiting questions are not announced: the question window opens by itself, and while it
 is closed a button in the top bar and the tab's title say that some wait.
+
+**Scheduled pause.** Beside the run's time, for a live run that is not paused, a small button says
+when the run pauses by itself: "Pause later" (tertiary) without a schedule, "Pauses in 4h 30m"
+(secondary) with one. It opens a card under it that floats like a dropdown's list (§4.3), not the
+question window: nothing waits for the user here. The card's title is the question ("Pause the run
+later?", "Change when the run pauses?"); a slider (§6.11) chooses from 15 minutes to 12 hours in steps
+of 15 minutes, and above it the choice is said in words, how long from now and the time of day ("In
+4h 30m", "at 18:42"). The buttons are the answer's verbs ("Schedule pause", "Change time", "Remove
+schedule"), all on dark grounds: the card is a small control, and a filled button would outweigh it.
+Esc or a click outside closes it and changes nothing. A schedule is not a state of §2.3, so all of it
+is neutral, and it never carries the paused bars: those are for a run that is paused. The run line
+under the statement says "pauses at 18:42", and after the pause "paused as scheduled at 18:42"; pi's
+footer says the same words. Below 760 px the button is in the folded navigation, above the models,
+and its card opens upward. A time beyond 12 hours is set in pi (`/security-review pause in 30h`).
 
 ### 5.3 Findings
 
@@ -303,6 +319,13 @@ in the text color, weight 600; "Shared" with a teal outline and teal text. An in
 touch the target carries no badge and no word: most intents are like that, and a mark on every row
 would say nothing. The words are the same in pi (`src/core/target-use.ts`). Teal means this and
 nothing else.
+
+### 6.11 Slider
+
+A native range input, so the keyboard works as in every slider: arrows one step, Page Up and Page Down
+a larger one, Home and End the ends. The chosen part of the track is in `--text`, the rest in
+`--line-strong`, the thumb a `--text` circle; no hue. Its value is always said in words beside it and
+in `aria-valuetext`; a scale of a few marks in `--dim` sits under the track.
 
 ## 7. The question window
 

@@ -1,5 +1,5 @@
 // Review record schema. See docs/DESIGN.md §4.4.
-export const SCHEMA_VERSION = 16;
+export const SCHEMA_VERSION = 17;
 
 /** Relations between nodes. v4 added contradicts and confirms (a fact about another record, docs/DESIGN.md §27). */
 export const EDGE_RELS = ["serves", "derived_from", "yields", "proves", "duplicates", "contradicts", "confirms"] as const;
@@ -155,7 +155,8 @@ CREATE TABLE IF NOT EXISTS runs (
   end_reason           TEXT,
   report_path          TEXT,
   paused_at            TEXT,            -- set while the run is paused (docs/DESIGN.md §31)
-  paused_ms            INTEGER NOT NULL DEFAULT 0  -- time spent paused before, not counted as run time
+  paused_ms            INTEGER NOT NULL DEFAULT 0, -- time spent paused before, not counted as run time
+  pause_due_at         TEXT             -- v17: when the user scheduled the run to pause; NULL without a schedule
 );
 
 -- v7: an ended run reopened with /security-review continue (docs/DESIGN.md §32)

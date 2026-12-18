@@ -6,6 +6,7 @@ import { connection, endReason, lastLive, reconnect, slow, useResource, useStore
 import { Callout, Icon, Logo, StatusTag, useTick } from "./components.tsx";
 import { Dropdown } from "./dropdown.tsx";
 import { Hints } from "./hint.tsx";
+import { PauseLater } from "./pause-later.tsx";
 import { clock, plural, RUN_STATUS, runTime } from "./format.ts";
 import { href, NAV, navigate, onLink, type Route, VIEWS } from "./router.ts";
 import type { Ask, Meta, RunStatus, RunSummary } from "./types.ts";
@@ -63,10 +64,16 @@ function modelName(model: string): string {
 function Models({ status }: { status: RunStatus | undefined }) {
 	const m = status?.models;
 	if (!m) return null;
-	// Planner first, then the workers; the front session's model is not shown.
-	const workers = [...new Set(m.workers.map(withoutEffort))];
-	const rows: Array<[string, string[]]> = [];
-	if (m.planner) rows.push(["Planner", [withoutEffort(m.planner)]]);
+	// Planner first, then the workers; the front session's model is not shown. The model is named without
+	// its effort suffix, and the thinking effort is a word on its right: the same model at two efforts is two rows.
+	type Shown = { model: string; thinking: string | null };
+	const workers: Shown[] = [];
+	m.workers.forEach((w, i) => {
+		const row = { model: withoutEffort(w), thinking: m.thinking?.workers[i] ?? null };
+		if (!workers.some((x) => x.model === row.model && x.thinking === row.thinking)) workers.push(row);
+	});
+	const rows: Array<[string, Shown[]]> = [];
+	if (m.planner) rows.push(["Planner", [{ model: withoutEffort(m.planner), thinking: m.thinking?.planner ?? null }]]);
 	if (workers.length) rows.push([workers.length > 1 ? "Workers" : "Worker", workers]);
 	if (!rows.length) return null;
 	return (
@@ -74,15 +81,35 @@ function Models({ status }: { status: RunStatus | undefined }) {
 			{rows.map(([who, models]) => (
 				<div key={who} class="nav__model">
 					<dt>{who}</dt>
-					{models.map((model) => (
-						<dd key={model} data-tip={model}>
-							{modelName(model)}
+					{models.map(({ model, thinking }) => (
+						<dd key={`${model}:${thinking ?? ""}`} data-tip={thinking ? `${model}\nThinking effort: ${thinking}` : model}>
+							<span class="nav__model-name">{modelName(model)}</span>
+							{thinking && (
+								<span class="nav__effort">
+									<span class="visually-hidden">thinking effort </span>
+									{thinking}
+								</span>
+							)}
 						</dd>
 					))}
 				</div>
 			))}
 		</dl>
 	);
+}
+
+/** The window is narrower than 760 px: the navigation is folded behind the menu button (DESIGN.md §5.1). */
+function useNarrow(): boolean {
+	const query = typeof matchMedia === "function" ? matchMedia("(max-width: 759px)") : undefined;
+	const [narrow, setNarrow] = useState(!!query?.matches);
+	useEffect(() => {
+		if (!query) return;
+		const on = () => setNarrow(query.matches);
+		on();
+		query.addEventListener("change", on);
+		return () => query.removeEventListener("change", on);
+	}, []);
+	return narrow;
 }
 
 function ConnectionIndicator() {
@@ -191,6 +218,10 @@ export function Shell(props: { route: Route; meta: Meta | undefined; runs: RunSu
 	const win = useAskWindow(online ? (asked.data?.asks ?? []) : []);
 	const ticking = !!run && !run.ended_at && !run.paused_at && conn === "live";
 	const now = useTick(ticking || !!win.open);
+	const narrow = useNarrow();
+	// The scheduled pause (DESIGN.md §5.2): for a live run that is not paused. In the top bar, and in the
+	// folded navigation where the top bar has no room for it.
+	const later = (up: boolean) => (run && !run.ended_at && !run.paused_at ? <PauseLater run={run} now={now} disabled={conn !== "live"} up={up} /> : null);
 	const perRun = VIEWS.find((v) => v.slug === route.view)!.perRun;
 	const n = counts(status);
 	// Questions are not announced: the window opens. With the window closed, the top bar and the tab's title say that some wait.
@@ -221,6 +252,7 @@ export function Shell(props: { route: Route; meta: Meta | undefined; runs: RunSu
 					))}
 				</ul>
 				<div class="nav__bottom">
+					{narrow && later(true)}
 					<Models status={status} />
 					<Enforcement status={status} />
 					<AutoMode status={status} />
@@ -254,6 +286,7 @@ export function Shell(props: { route: Route; meta: Meta | undefined; runs: RunSu
 								onChange={(v) => navigate(href({ view: route.view, run: Number(v) }, undefined))}
 							/>
 							{run && <span class="topbar__elapsed small num">{runTime(run, now)}</span>}
+							{!narrow && later(false)}
 						</div>
 					)}
 					{waits > 0 && !win.open && (

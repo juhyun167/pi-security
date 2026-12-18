@@ -138,6 +138,24 @@ test("a question open in pi is shown and answered once, from the page's own orig
 	assert.equal((await post(other, { choice: 2, feedback: "neither" })).status, 200);
 });
 
+test("a pause is scheduled and removed from the page's own origin only", { skip }, async () => {
+	const origin = `http://127.0.0.1:${server.port}`;
+	const json = { "content-type": "application/json", origin };
+	const post = (body: unknown, headers: Record<string, string> = json, id = runId) => call(server.port, `/api/runs/${id}/pause-schedule`, { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) });
+	assert.equal((await post({ minutes: 60 }, { "content-type": "application/json" })).status, 403, "no Origin: not the page");
+	assert.equal((await post({ minutes: 60 }, { ...json, origin: "http://evil.test" })).status, 403, "another page");
+	assert.equal((await post({ minutes: 60 }, { origin, "content-type": "text/plain" })).status, 415);
+	assert.equal((await post("{", json)).status, 400);
+	assert.equal((await post({ minutes: 0 })).status, 400);
+	assert.equal((await post({ minutes: 60 }, json, runId + 99)).status, 404);
+	const set = await post({ minutes: 270 });
+	assert.equal(set.status, 200);
+	const due = JSON.parse(set.body).pause_due_at as string;
+	assert.equal(JSON.parse((await call(server.port, `/api/runs/${runId}/status`)).body).run.pause_due_at, due, "the page reads it back");
+	assert.deepEqual(JSON.parse((await post({ minutes: null })).body), { ok: true, pause_due_at: null });
+	assert.equal(JSON.parse((await call(server.port, `/api/runs/${runId}/status`)).body).run.pause_due_at, null);
+});
+
 test("every answer carries the security headers and none allows other origins", { skip }, async () => {
 	for (const path of ["/", "/findings/3", "/api/ping", "/api/meta", "/nope.js", `/api/runs/${runId}/findings/${findingId}`]) {
 		const r = await call(server.port, path);

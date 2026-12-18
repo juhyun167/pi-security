@@ -20,6 +20,10 @@ export interface RunSummary {
 	/** Set while the run is paused; paused_ms is the time paused before (not run time). */
 	paused_at?: string | null;
 	paused_ms?: number;
+	/** When the run pauses by itself, as the user scheduled; null without a schedule. */
+	pause_due_at?: string | null;
+	/** The pause the run is in came at the scheduled time. */
+	paused_as_scheduled?: boolean;
 	/** Stretches that are not run time: ended pauses and the time before a continuation. */
 	gaps?: Array<[string, string]>;
 	/** The times the run was reopened with /security-review continue. */
@@ -35,9 +39,15 @@ export interface RunStatus {
 	enforcement: { sandbox: "enforced" | "disabled" | null; sandbox_reason: string | null; policy_version: number | null; http_inspection: boolean; refused: number };
 	counts: { running: number; queued: number; attention: number; critical_high: number };
 	/** "provider/model id" of the planner's latest reply and of the workers running now (or the last to run); a model chosen since then is shown instead. */
-	models: { planner: string | null; front?: string | null; workers: string[] };
+	models: {
+		planner: string | null;
+		front?: string | null;
+		workers: string[];
+		/** The thinking level of the planner's replies and of each of `workers`, in its order; null when it is not known. */
+		thinking?: { planner: string | null; workers: Array<string | null> };
+	};
 	/** Why the run is paused (null when it is not): `failure` when the model API failed and pi-security paused it. */
-	pause: { reason: string; failure: boolean; at: string } | null;
+	pause: { reason: string; failure: boolean; scheduled?: boolean; at: string } | null;
 	/** What waits for the user's answer in pi (a question, rules to approve, a login): open calls, and requests of the planner (negative ids). */
 	waiting: Array<{ id: number; tool: string; actor: string; intent_id: number | null; summary: string; at: string }>;
 }

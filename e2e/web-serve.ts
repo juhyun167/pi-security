@@ -4,14 +4,14 @@
 // Every further line on stdin prints the address again; the line "finding" instead records a new finding, "answer"
 // has auto mode's reviewer answer the first open question (with --asks), and
 // "pause" and "resume" pause and resume the live run (--paused starts it paused); "fail" pauses it as a
-// model API failure does. --continued and
+// model API failure does. A pause scheduled in the page pauses the run when its time has come. --continued and
 // --continuing reopen run #1 with /security-review continue.
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { WebServer } from "../src/web/server.ts";
-import { addArrival, addAsks, addAutoMode, addHostile, addWaiting, answerAutomatically, buildFixture, continueFixture, pauseFixture, resumeFixture, tickUsage } from "./web-fixture.ts";
+import { addArrival, addAsks, addAutoMode, addHostile, addWaiting, answerAutomatically, buildFixture, continueFixture, pauseFixture, pauseWhenDue, resumeFixture, tickUsage } from "./web-fixture.ts";
 
 const dir = resolve(process.argv[2] ?? mkdtempSync(join(tmpdir(), "pisec-web-")));
 if (process.argv.includes("--fixture")) buildFixture(dir);
@@ -30,6 +30,8 @@ await server.start();
 setInterval(() => {}, 1 << 30);
 // --ticking: the running workers reply every few seconds, for watching the usage count live.
 if (process.argv.includes("--ticking")) setInterval(() => tickUsage(join(dir, ".pi-security", "security.db")), 4000);
+// A pause scheduled in the page comes when its time has, as in pi (there the driving session's tick does it).
+setInterval(() => pauseWhenDue(join(dir, ".pi-security", "security.db")), 1000);
 console.log(JSON.stringify({ dir, origin: server.origin(), link: `${server.origin()}/`, ...(hostile ? { hostile } : {}) }));
 const db = join(dir, ".pi-security", "security.db");
 createInterface({ input: process.stdin }).on("line", (line) => {

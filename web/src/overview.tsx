@@ -7,7 +7,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { ActivityPane, type Channel } from "./activity.tsx";
 import { Store, useResource, useStore } from "./client.ts";
 import { Callout, SeverityBadge, Spinner, Statement, type StatementPart, StatusTag, useArrivals, useRises, useTick } from "./components.tsx";
-import { categoryName, clock, duration, localTime, METHOD_NAME, plural, RUN_STATUS, runTime, SEVERITY_NAME } from "./format.ts";
+import { categoryName, clock, clockDay, duration, localTime, METHOD_NAME, plural, RUN_STATUS, runTime, SEVERITY_NAME } from "./format.ts";
 import { FINDING_FAMILIES, type FindingFamily } from "../../src/report/types.ts";
 import { href, onLink } from "./router.ts";
 import { Sankey, type SankeyNode, type SankeyPath } from "./sankey.tsx";
@@ -82,6 +82,7 @@ function RunLine({ o }: { o: Overview }) {
 					)}
 					{queued ? `, ${plural(queued, "intent")} queued` : ""}
 				</span>
+				{o.run.paused_as_scheduled && o.run.paused_at && <span class="num">paused as scheduled at {clock(new Date(o.run.paused_at))}</span>}
 			</p>
 		);
 	}
@@ -97,6 +98,12 @@ function RunLine({ o }: { o: Overview }) {
 					) : (
 						"no worker running"
 					)}
+				</span>
+			)}
+			{/* A scheduled pause (DESIGN.md §5.2): said in words, without the paused bars, which are for a run that is paused. */}
+			{o.run.pause_due_at && LIVE.has(o.run.status) && (
+				<span class="num">
+					pauses at <b>{clockDay(new Date(o.run.pause_due_at))}</b>
 				</span>
 			)}
 		</p>

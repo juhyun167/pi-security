@@ -271,9 +271,16 @@ export class WebServer {
 		const path = url.pathname;
 		if (path === "/api/ping" && req.method === "GET") return this.send(res, 200, { instance: this.instance });
 		let m: RegExpExecArray | null;
-		// The one thing the page writes: its answer to a question that waits for the user.
-		if (req.method === "POST" && (m = /^\/api\/asks\/(\d+)\/answer$/.exec(path))) return await this.answer(req, res, Number(m[1]), origin);
-		if (req.method !== "GET") return this.fail(res, 405, "method", "the web UI only reads, except for answers to questions");
+		// The two things the page writes: its answer to a question that waits for the user, and when the run pauses by itself.
+		if (req.method === "POST" && (m = /^\/api\/asks\/(\d+)\/answer$/.exec(path))) {
+			const id = Number(m[1]);
+			return await this.write(req, res, origin, "answer", (db, body) => api.answer(db, id, body));
+		}
+		if (req.method === "POST" && (m = /^\/api\/runs\/(\d+)\/pause-schedule$/.exec(path))) {
+			const id = Number(m[1]);
+			return await this.write(req, res, origin, "schedule", (db, body) => api.pauseSchedule(db, id, body));
+		}
+		if (req.method !== "GET") return this.fail(res, 405, "method", "the web UI only reads, except for answers to questions and the scheduled pause");
 		if (path === "/api/events") return this.openStream(req, res);
 		const db = this.database();
 		if (path === "/api/meta") return this.reply(req, res, () => api.meta(db, this.cwd, this.opts.version));
@@ -292,30 +299,32 @@ export class WebServer {
 	}
 
 	/**
-	 * POST /api/asks/<id>/answer: only from this page (the Origin must be the server's own, which other
-	 * sites cannot forge), as JSON, and small. Whoever can open the page can answer; see LINK_NOTE.
+	 * What the page writes (POST /api/asks/<id>/answer, POST /api/runs/<id>/pause-schedule): only from
+	 * this page (the Origin must be the server's own, which other sites cannot forge), as JSON, and
+	 * small. Whoever can open the page can answer and can schedule a pause; see LINK_NOTE. A scheduled
+	 * pause only stops work, and lowers no protection.
 	 */
-	private async answer(req: IncomingMessage, res: ServerResponse, id: number, origin: string | undefined): Promise<void> {
-		if (origin === undefined) return this.fail(res, 403, "wrong_origin", "answers are taken from the web UI's own page only");
-		if (!/^application\/json\b/i.test(req.headers["content-type"] ?? "")) return this.fail(res, 415, "not_json", "the answer must be JSON");
+	private async write(req: IncomingMessage, res: ServerResponse, origin: string | undefined, what: "answer" | "schedule", apply: (db: Db, body: unknown) => unknown): Promise<void> {
+		if (origin === undefined) return this.fail(res, 403, "wrong_origin", what === "answer" ? "answers are taken from the web UI's own page only" : "a pause is scheduled from the web UI's own page only");
+		if (!/^application\/json\b/i.test(req.headers["content-type"] ?? "")) return this.fail(res, 415, "not_json", `the ${what} must be JSON`);
 		let text = "";
 		for await (const chunk of req) {
 			text += chunk;
-			if (text.length > MAX_ANSWER_BYTES) return this.fail(res, 413, "too_large", "the answer is too large");
+			if (text.length > MAX_ANSWER_BYTES) return this.fail(res, 413, "too_large", `the ${what} is too large`);
 		}
 		let body: unknown;
 		try {
 			body = JSON.parse(text);
 		} catch {
-			return this.fail(res, 400, "bad_answer", "the answer is not valid JSON");
+			return this.fail(res, 400, what === "answer" ? "bad_answer" : "bad_schedule", `the ${what} is not valid JSON`);
 		}
 		try {
 			if (!existsSync(this.opts.dbPath)) throw new ApiError(404, "not_found", "there are no review records in this directory yet");
 			this.writeDb ??= openDb(this.opts.dbPath);
-			this.send(res, 200, api.answer(this.writeDb, id, body));
+			this.send(res, 200, apply(this.writeDb, body));
 		} catch (error) {
 			if (error instanceof ApiError) return this.fail(res, error.status, error.code, error.message);
-			this.fail(res, 503, "database", `the answer could not be written: ${(error as Error).message}`);
+			this.fail(res, 503, "database", `the ${what} could not be written: ${(error as Error).message}`);
 		}
 	}
 

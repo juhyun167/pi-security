@@ -7,7 +7,7 @@ import type { Db } from "../core/db.ts";
 import { blockCursor, getEnforcement, getPolicy, listBlocks, listPolicies, type PolicyBlock } from "../core/policy-store.ts";
 import { allRuns, runModels, type RunUsage, runUsage, usageSamples, usageShares, ZERO_USAGE } from "../core/runs.ts";
 import { targetQueue, targetUseOf } from "../core/store.ts";
-import { getLiveRun, getNodeRow, getRun, getScope, intentCounts, listContinuations, listFindings, listGoals, listIntents, type RunRow, SEVERITIES, severityCounts, shownStatus, uncountedSpans, pauseReason } from "../core/store.ts";
+import { getLiveRun, getNodeRow, getRun, getScope, intentCounts, listContinuations, listFindings, listGoals, listIntents, type RunRow, SEVERITIES, severityCounts, shownStatus, uncountedSpans, pauseReason, isLive, isPaused, PAUSE_DUE_MAX_MS, setPauseDue } from "../core/store.ts";
 import { idOf, seqOf, seqsOf } from "../core/refs.ts";
 import { canonicalHost, describeRule, hostMatches, INSPECTION_NOTES, needsInspection, type Policy, type PolicyRule, portMatches } from "../policy/policy.ts";
 import { lookupCwe } from "../report/cwe.ts";
@@ -50,6 +50,20 @@ export function answer(db: Db, id: number, body: unknown) {
 	return { ok: true };
 }
 
+/**
+ * The page's schedule for a pause: `{ minutes }` from now, or `{ minutes: null }` to remove it. db is a
+ * connection that can write. The pi session that drives the run pauses it when the time comes.
+ */
+export function pauseSchedule(db: Db, runId: number, body: unknown) {
+	const minutes = ((body ?? {}) as { minutes?: unknown }).minutes;
+	if (minutes !== null && (typeof minutes !== "number" || !Number.isInteger(minutes) || minutes < 1 || minutes > PAUSE_DUE_MAX_MS / 60_000))
+		throw new ApiError(400, "bad_schedule", "minutes must be a whole number from 1 to 10080, or null to remove the schedule");
+	const run = getRun(db, runId) ?? (() => { throw notFound(`run #${runId}`); })();
+	if (minutes !== null && !isLive(run)) throw new ApiError(409, "not_live", `run #${runId} has ended; there is nothing to pause`);
+	if (minutes !== null && isPaused(run)) throw new ApiError(409, "paused", `run #${runId} is already paused`);
+	return { ok: true, pause_due_at: setPauseDue(db, runId, minutes === null ? null : new Date(Date.now() + minutes * 60_000), "user") };
+}
+
 const notFound = (what: string) => new ApiError(404, "not_found", `${what} does not exist in this directory's records`);
 
 function runSummary(db: Db, r: RunRow) {
@@ -62,6 +76,9 @@ function runSummary(db: Db, r: RunRow) {
 		ended_at: r.ended_at,
 		paused_at: r.paused_at ?? null,
 		paused_ms: r.paused_ms ?? 0,
+		// A scheduled pause: when the run pauses by itself, and whether the pause it is in came that way.
+		pause_due_at: r.pause_due_at ?? null,
+		paused_as_scheduled: pauseReason(db, r.id)?.scheduled ?? false,
 		auto: !!r.auto_mode,
 		// Pauses that ended and the time before a continuation (docs/DESIGN.md §32): the timeline leaves them out.
 		gaps: uncountedSpans(db, r.id),

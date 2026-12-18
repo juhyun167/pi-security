@@ -54,6 +54,26 @@ export function clock(d: Date): string {
 	return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
+/** A time ahead as "18:42", "03:41 tomorrow", or with its date when it is later than that. */
+export function clockDay(d: Date, now = Date.now()): string {
+	const day = (t: Date) => new Date(t.getFullYear(), t.getMonth(), t.getDate()).getTime();
+	const days = Math.round((day(d) - day(new Date(now))) / 86_400_000);
+	if (days === 0) return clock(d);
+	return days === 1 ? `${clock(d)} tomorrow` : localTime(d.toISOString());
+}
+
+/** Whole minutes as the page writes a span of time: "45m", "4h 30m". */
+export function minutesSpan(minutes: number): string {
+	return minutes < 60 ? `${minutes}m` : `${Math.floor(minutes / 60)}h ${String(minutes % 60).padStart(2, "0")}m`;
+}
+
+/** Whole minutes in words, for screen readers: "4 hours 30 minutes". */
+export function minutesWords(minutes: number): string {
+	const h = Math.floor(minutes / 60);
+	const m = minutes % 60;
+	return [h ? plural(h, "hour") : "", m || !h ? plural(m, "minute") : ""].filter(Boolean).join(" ");
+}
+
 export const RUN_STATUS: Record<string, string> = { scoping: "scoping", active: "active", paused: "paused", needs_attention: "needs attention", completed: "completed", aborted: "aborted" };
 
 export const hasHangul = (s: string) => /[\u1100-\u11ff\u3130-\u318f\uac00-\ud7a3]/.test(s);

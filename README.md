@@ -74,6 +74,7 @@ A shared intent queued behind an exclusive one that waits is held back too, so t
 |---|---|
 | `/security-review <request>` | Starts a new review (a run). A directory can have one run in progress at a time. |
 | `/security-review pause` | Pauses the run in progress. |
+| `/security-review pause in 4h30m` | Schedules the pause: the run pauses by itself after that time. `pause at 18:30` names the time of day, and `pause cancel` removes the schedule. The web UI sets the same schedule with a slider. |
 | `/security-review resume [message]` | Continues a paused run, or a run that stopped because pi exited. A message is kept as a direction for the planner. |
 | `/security-review stop` | Stops the run. You choose whether to keep or delete its results. |
 | `/security-review auto [on \| off]` | Switches auto mode for the run in progress (or, without one, for the next run), or says which it is. See below. |

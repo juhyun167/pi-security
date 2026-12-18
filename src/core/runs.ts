@@ -275,6 +275,20 @@ export interface RunModels {
 	front: string | null;
 	/** The models of the workers running now, or of the workers that ran last when none does; latest reply first. */
 	workers: string[];
+	/**
+	 * The thinking level the replies are made with: the planner's, and one for each of `workers` in its
+	 * order. It is the level in a model's ":<level>" suffix when the model carries one, else the level
+	 * the driving session last chose for the role; null when neither is known.
+	 */
+	thinking: { planner: string | null; workers: Array<string | null> };
+}
+
+/** The thinking levels a model's ":<level>" suffix can name. */
+const THINKING_SUFFIX = /:(off|minimal|low|medium|high|xhigh|max)$/i;
+
+/** The thinking level in a model's ":<level>" suffix, or undefined when it has none. */
+export function modelThinking(model: string | null | undefined): string | undefined {
+	return THINKING_SUFFIX.exec(model ?? "")?.[1]?.toLowerCase();
 }
 
 /**
@@ -288,6 +302,9 @@ export interface SelectedModels {
 	planner_at?: string;
 	worker?: string;
 	worker_at?: string;
+	/** The thinking level of planner rounds and of workers, when the session knows it; kept whether or not the role's model is chosen. */
+	planner_thinking?: string;
+	worker_thinking?: string;
 }
 
 const selectedKey = (runId: number) => `run_models:${runId}`;
@@ -298,7 +315,11 @@ export function selectedModels(db: Db, runId: number): SelectedModels {
 }
 
 /** Record the models chosen for the run's next replies. A role keeps its time while its model stays the same. Returns whether anything changed. */
-export function setSelectedModels(db: Db, runId: number, chosen: { planner?: string | undefined; worker?: string | undefined }): boolean {
+export function setSelectedModels(
+	db: Db,
+	runId: number,
+	chosen: { planner?: string | undefined; worker?: string | undefined; plannerThinking?: string | undefined; workerThinking?: string | undefined },
+): boolean {
 	if (!getRun(db, runId)) return false;
 	const before = selectedModels(db, runId);
 	const now = nowIso();
@@ -309,6 +330,8 @@ export function setSelectedModels(db: Db, runId: number, chosen: { planner?: str
 		after[role] = model;
 		after[`${role}_at`] = before[role] === model && before[`${role}_at`] ? before[`${role}_at`] : now;
 	}
+	if (chosen.plannerThinking) after.planner_thinking = chosen.plannerThinking;
+	if (chosen.workerThinking) after.worker_thinking = chosen.workerThinking;
 	if (JSON.stringify(after) === JSON.stringify(before)) return false;
 	db.prepare("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(selectedKey(runId), JSON.stringify(after));
 	return true;
@@ -321,14 +344,22 @@ export function runModels(db: Db, runId: number): RunModels {
 	const planner = rows.find((r) => r.source === "planner");
 	// A model chosen after the latest reply is the one the next reply comes from; shown while the run can still go on.
 	const run = getRun(db, runId);
-	const chosen = run && !run.ended_at ? selectedModels(db, runId) : {};
+	const selected = selectedModels(db, runId);
+	const chosen: SelectedModels = run && !run.ended_at ? selected : {};
 	const newer = (at: string | undefined, reply: Record<string, any> | undefined) => !!at && (!reply || at > String(reply.updated_at));
 	// Without a running worker, the model chosen since, or else the latest worker's, is the one a new worker would most likely use.
 	const shown = live.length ? live.map((r) => r.model as string) : chosen.worker && newer(chosen.worker_at, workers[0]) ? [chosen.worker] : workers.slice(0, 1).map((r) => r.model as string);
+	const plannerModel = chosen.planner && newer(chosen.planner_at, planner) ? chosen.planner : ((planner?.model as string | undefined) ?? null);
+	const workerModels = [...new Set(shown)];
 	return {
-		planner: chosen.planner && newer(chosen.planner_at, planner) ? chosen.planner : ((planner?.model as string | undefined) ?? null),
+		planner: plannerModel,
 		front: (rows.find((r) => r.source === "front")?.model as string | undefined) ?? null,
-		workers: [...new Set(shown)],
+		workers: workerModels,
+		// The level chosen last is kept after the run ended: it is what the latest replies were made with.
+		thinking: {
+			planner: plannerModel ? (modelThinking(plannerModel) ?? selected.planner_thinking ?? null) : null,
+			workers: workerModels.map((m) => modelThinking(m) ?? selected.worker_thinking ?? null),
+		},
 	};
 }
 

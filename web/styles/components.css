@@ -766,3 +766,85 @@
 	pointer-events: none;
 	animation: tip-in var(--fast) var(--ease);
 }
+
+/* Slider (DESIGN.md §6.11): the chosen part in the text color, the rest a line. Neutral; its value is
+   always said in words beside it. */
+.range {
+	--p: 0%;
+	--thumb: 18px;
+	appearance: none;
+	-webkit-appearance: none;
+	display: block;
+	width: 100%;
+	height: 28px;
+	margin: var(--space-1) 0 0;
+	padding: 0;
+	border-radius: var(--radius-2);
+	background: transparent;
+	cursor: pointer;
+}
+.range::-webkit-slider-runnable-track {
+	height: 4px;
+	border-radius: 2px;
+	background: linear-gradient(to right, var(--text) var(--p), var(--line-strong) var(--p));
+}
+.range::-moz-range-track {
+	height: 4px;
+	border-radius: 2px;
+	background: var(--line-strong);
+}
+.range::-moz-range-progress {
+	height: 4px;
+	border-radius: 2px;
+	background: var(--text);
+}
+.range::-webkit-slider-thumb {
+	-webkit-appearance: none;
+	width: var(--thumb);
+	height: var(--thumb);
+	margin-top: -7px;
+	border: 0;
+	border-radius: 50%;
+	background: var(--text);
+	box-shadow: 0 0 0 3px var(--bg-surface);
+	transition: transform var(--fast) var(--ease);
+}
+.range::-moz-range-thumb {
+	width: var(--thumb);
+	height: var(--thumb);
+	border: 0;
+	border-radius: 50%;
+	background: var(--text);
+	box-shadow: 0 0 0 3px var(--bg-surface);
+}
+.range:active::-webkit-slider-thumb {
+	transform: scale(1.12);
+}
+/* The scale under the track: each mark sits under the thumb's center at that value (--f, from 0 to 1). */
+.range__scale {
+	position: relative;
+	height: var(--lh-small);
+	color: var(--dim);
+	font-size: var(--fs-label);
+	line-height: var(--lh-small);
+}
+.range__scale span {
+	position: absolute;
+	left: calc(9px + (100% - 18px) * var(--f));
+	transform: translateX(-50%);
+	white-space: nowrap;
+}
+.range__scale span:first-child {
+	left: 0;
+	transform: none;
+}
+.range__scale span:last-child {
+	left: auto;
+	right: 0;
+	transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+	.range::-webkit-slider-thumb {
+		transition: none;
+	}
+}

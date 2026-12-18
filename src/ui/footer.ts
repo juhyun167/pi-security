@@ -2,6 +2,7 @@
 import type { Db } from "../core/db.ts";
 import { blockCursor, getEnforcement, getPolicy } from "../core/policy-store.ts";
 import { needsInspection } from "../policy/policy.ts";
+import { clockWords } from "../core/pause-schedule.ts";
 import { countOpenGoals, getRun, intentCounts, isPaused, listGoals, pauseReason, severityCounts, type RunRow } from "../core/store.ts";
 
 export type Phase = "planner" | "awaiting_user" | "idle";
@@ -64,8 +65,9 @@ export function footerRender(db: Db, runId: number, opts: FooterOpts): { spin: b
 	if (isPaused(run)) {
 		// Nothing runs while paused (docs/DESIGN.md §31).
 		// A pause the user did not ask for says why (docs/DESIGN.md §35).
-		const failed = pauseReason(db, runId)?.failure;
-		const rest = [failed ? color("warning", "paused: the model API failed") : "paused", color("dim", "/security-review resume [message] continues"), `goals ${resolved}/${goals.length}`, findings ? `F ${findings}` : "", hint]
+		const pause = pauseReason(db, runId);
+		const failed = pause?.failure;
+		const rest = [failed ? color("warning", "paused: the model API failed") : pause?.scheduled ? "paused as scheduled" : "paused", color("dim", "/security-review resume [message] continues"), `goals ${resolved}/${goals.length}`, findings ? `F ${findings}` : "", hint]
 			.filter(Boolean)
 			.join(" · ");
 		return { spin: false, render: () => `${tag(0)} · ${rest}` };
@@ -80,6 +82,8 @@ export function footerRender(db: Db, runId: number, opts: FooterOpts): { spin: b
 	else phase = "idle";
 
 	const parts = [run.status === "needs_attention" || phase === run.status ? "" : run.status, phase, run.auto_mode ? color("accent", "auto") : ""].filter((p, i) => i < 2 || p);
+	// A scheduled pause, in the words of the web UI's run line (DESIGN.md §5.2).
+	if (run.pause_due_at) parts.push(`pauses at ${clockWords(new Date(run.pause_due_at))}`);
 	const pv = getPolicy(db, runId);
 	const refused = blockCursor(db, runId).total;
 	const sandboxOff = getEnforcement(db, runId)?.sandbox === "disabled";
