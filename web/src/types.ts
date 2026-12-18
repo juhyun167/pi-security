@@ -153,7 +153,7 @@ export interface UsageShare extends Usage {
 export interface Overview {
 	run: RunSummary & { scope_confirmed_at: string | null };
 	targets: Array<{ kind: string; locator: string }>;
-	goals: Array<{ id: number; title: string; state: string }>;
+	goals: Array<{ id: number; title: string; state: string; completion: "any" | "exhaustive" }>;
 	intents: IntentBrief[];
 	facts: { total: number; times: string[] };
 	findings: { severity: Record<Severity, number>; times: Array<{ id: number; at: string; severity: Severity; intent: number | null }>; confirmed: number; likely: number };

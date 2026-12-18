@@ -7,7 +7,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { ActivityPane, type Channel } from "./activity.tsx";
 import { Store, useResource, useStore } from "./client.ts";
 import { Callout, SeverityBadge, Spinner, Statement, type StatementPart, StatusTag, useArrivals, useRises, useTick } from "./components.tsx";
-import { categoryName, clock, clockDay, duration, localTime, METHOD_NAME, plural, RUN_STATUS, runTime, SEVERITY_NAME } from "./format.ts";
+import { categoryName, clock, clockDay, COMPLETION, duration, localTime, METHOD_NAME, plural, RUN_STATUS, runTime, SEVERITY_NAME } from "./format.ts";
 import { FINDING_FAMILIES, type FindingFamily } from "../../src/report/types.ts";
 import { href, onLink } from "./router.ts";
 import { Sankey, type SankeyNode, type SankeyPath } from "./sankey.tsx";
@@ -804,6 +804,11 @@ const GoalsCard = memo(function GoalsCard({ o }: { o: Overview }) {
 						<li key={g.id} class={`goal goal--${g.state}`}>
 							<span class="goal__mark" aria-hidden="true" />
 							<span class="goal__text">{g.title.replace(/^G\d+:\s*/, "")}</span>
+							{g.completion === "exhaustive" && (
+								<span class="goal__kind" data-tip={COMPLETION.exhaustive.tip} tabIndex={0}>
+									{COMPLETION.exhaustive.label}
+								</span>
+							)}
 						</li>
 					))}
 				</ul>

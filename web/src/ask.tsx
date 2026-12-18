@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { HttpError, postJson } from "./client.ts";
 import { Icon } from "./components.tsx";
 import { RuleText } from "./constraints.tsx";
-import { clock, duration, plural } from "./format.ts";
+import { clock, COMPLETION, duration, plural } from "./format.ts";
 import type { Ask, AskRule } from "./types.ts";
 
 /** How long "answered in pi" stays before the window closes by itself. */
@@ -262,12 +262,6 @@ export function AskWindow({ ask, waiting, now, onClose, onNext, onSent }: { ask:
 		</div>
 	);
 }
-
-/** What it takes to prove a goal, in the words of the dialog in pi (src/ui/scope-view.ts). */
-const COMPLETION = {
-	any: { label: "Standard", tip: "Proved by evidence that meets its success criteria." },
-	exhaustive: { label: "Exhaustive", tip: "Every instance is to be found: proved only after a further search finds no more." },
-};
 
 /** A scope draft's goals: what each sets out to show, how it is judged, and what proves it. */
 function Goals({ goals }: { goals: NonNullable<Ask["goals"]> }) {

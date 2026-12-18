@@ -1824,7 +1824,7 @@ button.attn__row:hover .attn__text {
 }
 .goal {
 	display: grid;
-	grid-template-columns: 10px minmax(0, 1fr);
+	grid-template-columns: 10px minmax(0, 1fr) auto;
 	align-items: baseline;
 	gap: var(--space-3);
 }
@@ -1841,6 +1841,25 @@ button.attn__row:hover .attn__text {
 }
 .goal--abandoned .goal__mark {
 	border-color: var(--dim);
+}
+/* How the goal is proved (DESIGN.md §2.3, §11): neutral, as in the scope confirmation. Only Exhaustive
+   is marked; Standard is the default, and a word on every row would say nothing. */
+.goal__kind {
+	padding: 0 var(--space-2);
+	border-radius: 999px;
+	background: var(--tint-accent);
+	color: var(--text);
+	font-size: var(--fs-label);
+	line-height: 20px;
+	font-weight: 500;
+	white-space: nowrap;
+}
+.goal__kind:focus-visible {
+	outline: 2px solid var(--focus);
+	outline-offset: 2px;
+}
+.goal--abandoned .goal__kind {
+	color: var(--muted);
 }
 .goal--abandoned .goal__text {
 	color: var(--muted);
@@ -2415,33 +2434,6 @@ button.ccaret:hover {
 .avatar svg {
 	width: 18px;
 	height: 18px;
-}
-.avatar--worker {
-	color: var(--muted);
-}
-/* A running worker glows: a soft halo that swells and fades, so "working now" reads at a glance. */
-.avatar--live {
-	border-color: var(--accent);
-	color: var(--accent);
-	box-shadow:
-		0 0 0 2px color-mix(in srgb, var(--accent) 10%, transparent),
-		0 0 5px 0 color-mix(in srgb, var(--accent) 14%, transparent);
-	animation: avatar-glow 2.4s ease-in-out infinite;
-}
-@keyframes avatar-glow {
-	0%,
-	100% {
-		box-shadow:
-			0 0 0 1px color-mix(in srgb, var(--accent) 8%, transparent),
-			0 0 3px 0 color-mix(in srgb, var(--accent) 10%, transparent);
-		border-color: color-mix(in srgb, var(--accent) 80%, var(--line-strong));
-	}
-	50% {
-		box-shadow:
-			0 0 0 2px color-mix(in srgb, var(--accent) 14%, transparent),
-			0 0 8px 1px color-mix(in srgb, var(--accent) 22%, transparent);
-		border-color: var(--accent);
-	}
 }
 .fcard {
 	display: grid;

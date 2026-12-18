@@ -4,6 +4,12 @@ import type { Severity } from "./types.ts";
 
 export const SEVERITY_NAME: Record<Severity, string> = { critical: "Critical", high: "High", medium: "Medium", low: "Low", info: "Info" };
 
+/** What it takes to prove a goal, in the words of the dialog in pi (src/ui/scope-view.ts). */
+export const COMPLETION = {
+	any: { label: "Standard", tip: "Proved by evidence that meets its success criteria." },
+	exhaustive: { label: "Exhaustive", tip: "Every instance is to be found: proved only after a further search finds no more." },
+};
+
 export const METHOD_NAME: Record<string, string> = {
 	behavioral_observation: "behavioral observation",
 	source_review: "source review",

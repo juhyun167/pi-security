@@ -215,9 +215,7 @@
 	overflow: hidden;
 	text-overflow: ellipsis;
 	white-space: nowrap;
-	font-family: var(--font-mono);
 	font-size: var(--fs-small);
-	font-variant-ligatures: none;
 	color: var(--muted);
 }
 .frow--aside .frow__title {

@@ -93,7 +93,7 @@ progress apart from the gray of what is done.
 | Stopped, abandoned, dismissed | muted; abandoned goals are hatched, not colored |
 
 Everything not in this table is neutral. Examples of neutral status words: the goal completion badges
-("Exhaustive" on `--tint-accent`, "Standard" outlined), the "New" pill of an unread finding, "Answered
+("Exhaustive" on `--tint-accent`, "Standard" outlined; the Goals card marks only Exhaustive), the "New" pill of an unread finding, "Answered
 automatically", the kind of a component.
 
 **Code.** Syntax colors stay quiet so code never reads as a status: keys in the body color, strings a
@@ -176,9 +176,7 @@ color transitions remain.
 - A count that goes up is lit for a moment; a live cost shows "+$0.02" briefly.
 - A donut arc that gains a finding sends out one ring of its color.
 - Ribbons whose count grew are crossed by one light, left to right.
-- A running worker's avatar has a soft halo that swells and fades.
-
-Each happens once per change. Nothing loops except the spinner and the live halo.
+Each happens once per change. Nothing loops except the spinner.
 
 ## 5. Views
 

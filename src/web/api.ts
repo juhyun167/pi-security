@@ -7,7 +7,7 @@ import type { Db } from "../core/db.ts";
 import { blockCursor, getEnforcement, getPolicy, listBlocks, listPolicies, type PolicyBlock } from "../core/policy-store.ts";
 import { allRuns, runModels, type RunUsage, runUsage, usageSamples, usageShares, ZERO_USAGE } from "../core/runs.ts";
 import { targetQueue, targetUseOf } from "../core/store.ts";
-import { getLiveRun, getNodeRow, getRun, getScope, intentCounts, listContinuations, listFindings, listGoals, listIntents, type RunRow, SEVERITIES, severityCounts, shownStatus, uncountedSpans, pauseReason, isLive, isPaused, PAUSE_DUE_MAX_MS, setPauseDue } from "../core/store.ts";
+import { getLiveRun, getNodeRow, getRun, getScope, goalCompletion, intentCounts, listContinuations, listFindings, listGoals, listIntents, type RunRow, SEVERITIES, severityCounts, shownStatus, uncountedSpans, pauseReason, isLive, isPaused, PAUSE_DUE_MAX_MS, setPauseDue } from "../core/store.ts";
 import { idOf, seqOf, seqsOf } from "../core/refs.ts";
 import { canonicalHost, describeRule, hostMatches, INSPECTION_NOTES, needsInspection, type Policy, type PolicyRule, portMatches } from "../policy/policy.ts";
 import { lookupCwe } from "../report/cwe.ts";
@@ -274,7 +274,7 @@ export function overview(db: Db, runId: number) {
 	return {
 		run: { ...runSummary(db, run), scope_confirmed_at: run.scope_confirmed_at ?? null },
 		targets: (scope?.targets ?? []).map((t) => ({ kind: t.kind, locator: t.locator })),
-		goals: listGoals(db, runId).map((g) => ({ id: g.seq, title: g.title, state: g.state })),
+		goals: listGoals(db, runId).map((g) => ({ id: g.seq, title: g.title, state: g.state, completion: goalCompletion(g) })),
 		intents: intents.map(({ iid, ...i }) => ({ ...i, findings: results.get(iid) ?? null })),
 		facts: { total: facts.length, times: facts.map((f) => f.created_at) },
 		findings: {

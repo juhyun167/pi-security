@@ -50,6 +50,10 @@ test("the overview carries the run's goals, intents, findings over time, and a c
 		const o = overview(t.db, run.id);
 		assert.equal(o.goals.length, 2);
 		assert.deepEqual(
+			o.goals.map((g) => g.completion),
+			["any", "any"],
+		);
+		assert.deepEqual(
 			o.intents.map((i) => [i.id, i.state]),
 			[
 				[n(intentId), "running"],

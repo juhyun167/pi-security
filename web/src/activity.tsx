@@ -398,9 +398,9 @@ function BlockIcon({ rows }: { rows: string[] }) {
 	);
 }
 
-function Avatar({ kind, live = false }: { kind: "planner" | "worker"; live?: boolean }) {
+function Avatar({ kind }: { kind: "planner" | "worker" }) {
 	return (
-		<span class={`avatar avatar--${kind}${live ? " avatar--live" : ""}`} aria-hidden="true">
+		<span class="avatar" aria-hidden="true">
 			<BlockIcon rows={kind === "planner" ? PLANNER_ICON : WORKER_ICON} />
 		</span>
 	);
@@ -423,8 +423,8 @@ const WAITS = new Set(["confirm_scope", "ask_user_question", "request_policy_app
  * One speaker's turn. Given only what it shows (the worker's title, whether it runs), and the same turn
  * object while its items are the same (useStableTurns), so it renders again only when it changed.
  */
-const TurnView = memo(function TurnView(props: { t: Extract<Turn, { kind: "turn" }>; title: string | undefined; running: boolean; channel: Channel; onChannel: (c: Channel) => void }) {
-	const { t, title, running, channel, onChannel } = props;
+const TurnView = memo(function TurnView(props: { t: Extract<Turn, { kind: "turn" }>; title: string | undefined; channel: Channel; onChannel: (c: Channel) => void }) {
+	const { t, title, channel, onChannel } = props;
 	const who = speaker(t, title, channel);
 	if (t.actor === "user")
 		return (
@@ -448,10 +448,9 @@ const TurnView = memo(function TurnView(props: { t: Extract<Turn, { kind: "turn"
 		if (last && last.kind === kind && kind !== "say" && kind !== "wait") last.items.push(i);
 		else groups.push({ key: i.key, kind, items: [i] });
 	}
-	const live = !t.mixed && t.actor === "worker" && t.intent !== null && running;
 	return (
 		<div class={`turn turn--${t.actor}`}>
-			<Avatar kind={t.actor === "planner" || t.actor === "front" ? "planner" : "worker"} live={live} />
+			<Avatar kind={t.actor === "planner" || t.actor === "front" ? "planner" : "worker"} />
 			<div class="turn__body">
 				<div class="turn__head">
 					{t.actor === "worker" && channel === "all" && t.intent !== null && !t.mixed ? (
@@ -528,7 +527,7 @@ function Working({ intents, items, channel }: { intents: IntentBrief[]; items: A
 	if (!quiet.length) return null;
 	return (
 		<div class="working" aria-live="off">
-			<Avatar kind="worker" live />
+			<Avatar kind="worker" />
 			<span class="working__dots" aria-hidden="true">
 				<span />
 				<span />
@@ -710,7 +709,7 @@ export const ActivityPane = memo(function ActivityPane(props: { runId: number; l
 					{shown.map((t) => {
 						if (t.kind === "run") return <RunLine key={t.key} i={t.item} />;
 						const intent = t.intent !== null && !t.mixed ? names.get(t.intent) : undefined;
-						return <TurnView key={t.key} t={t} title={intent?.title} running={intent?.state === "running"} channel={channel} onChannel={onChannel} />;
+						return <TurnView key={t.key} t={t} title={intent?.title} channel={channel} onChannel={onChannel} />;
 					})}
 					{live && feed && <Working intents={intents} items={feed.items} channel={channel} />}
 				</div>

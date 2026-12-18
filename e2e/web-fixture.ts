@@ -183,7 +183,7 @@ function build(dir: string, now: number): string {
 		},
 		goals: [
 			{ text: "Order and account endpoints enforce ownership", success_criteria: "each endpoint tested with two accounts" },
-			{ text: "Search and filter parameters are safe from injection", success_criteria: "each parameter tested" },
+			{ text: "Search and filter parameters are safe from injection", success_criteria: "each parameter tested", completion: "exhaustive" },
 			{ text: "Admin functions require the admin role", success_criteria: "admin routes tested as a customer" },
 		],
 		plan_steps: [{ text: "Map the API" }, { text: "Test ownership on orders and accounts" }, { text: "Test injection in search" }, { text: "Test admin routes" }],
