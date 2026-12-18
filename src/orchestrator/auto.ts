@@ -33,7 +33,6 @@ export interface AutoVerdict {
 
 const RECORD_MAX = 24_000;
 const BODY_MAX = 12_000;
-const REQUEST_MAX = 8_000;
 
 export const AUTO_SYSTEM = `You answer questions for a user who is away. The user started an authorized
 security review with pi-security, confirmed its scope and goals, approved its
@@ -131,7 +130,11 @@ in <options>.
 Reply with one JSON object and nothing else:
 {"choice": <number of the option>, "reason": "<one or two sentences: which words of the user, or which records, decided it>", "note": "<what the one who asked needs in order to act on it; the text of an option that takes text; empty when there is nothing to add>"}`;
 
-/** What the user wrote and what the review recorded, for the reviewer. */
+/**
+ * What the user wrote and what the review recorded, for the reviewer. The user's own words (the request
+ * and the instruction) are given whole, however long: a limit cut off the end of them would let the
+ * reviewer approve what the user ruled out. Only the record, written by models, is cut.
+ */
 export function autoContext(db: Db, runId: number, instruction?: string): string {
 	const run = getRun(db, runId);
 	const scope = getScope(db, runId);
@@ -151,10 +154,10 @@ export function autoContext(db: Db, runId: number, instruction?: string): string
 				.join("\n")
 		: "(not recorded)";
 	return [
-		`<request>\n${truncate(run?.request ?? "", REQUEST_MAX)}\n</request>`,
+		`<request>\n${run?.request ?? ""}\n</request>`,
 		`<scope>\n${scopeText}\n</scope>`,
 		`<hints>\n${hints.length ? hints.map((h) => `- ${h.text}`).join("\n") : "(none)"}\n</hints>`,
-		...(instruction ? [`<user_instruction>\n${truncate(instruction, REQUEST_MAX)}\n</user_instruction>`] : []),
+		...(instruction ? [`<user_instruction>\n${instruction}\n</user_instruction>`] : []),
 		`<record>\n${truncate(renderOverviewText(db, runId), RECORD_MAX)}\n</record>`,
 	].join("\n\n");
 }

@@ -15,11 +15,12 @@ import { ATTENDING_TOOLS, BROWSER_CONTROL_TOOLS, CONTROL_TOOLS, MCP_TOOL_PREFIX,
 import { plannerToolDeclarations } from "../src/orchestrator/planner-tools.ts";
 import { renderOverviewText, renderWakeChanges } from "../src/core/overview.ts";
 import { addNote, MAX_ACTIVE_NOTES, NOTE_MAX_CHARS, renderNotes } from "../src/core/rounds.ts";
-import { recordFacts } from "../src/core/store.ts";
+import { createRun, recordFacts } from "../src/core/store.ts";
+import { autoContext } from "../src/orchestrator/auto.ts";
 import { activeRun, tempDb } from "./helpers.ts";
 import { browserToolDescription } from "../src/browser/tool.ts";
 import { idaToolDefinitions } from "../src/ida/tool.ts";
-import { autoModeNote, frontPrompt, plannerPrompt, roundMessage, workerPrompt } from "../src/prompts.ts";
+import { autoModeNote, frontPrompt, plannerPrompt, roundMessage, roundRequest, workerPrompt } from "../src/prompts.ts";
 import { FakePi } from "./support/fake-pi.ts";
 
 interface ToolText {
@@ -76,7 +77,9 @@ const ATTENDING_BROWSER_MAX = 17_000;
 // (revises), so a partly wrong finding is amended instead of refuted.
 // Raised from 30,300: expand_digest reads the records a digest of settled work covers, and add_intents
 // compares new intents with those that ended (similar_ended).
-const ROUND_MAX = 30_700;
+// Raised from 30,700: the user's request and directions outrank the rules of a round, so a kind of work
+// the user ruled out is not created because a rule asks for it.
+const ROUND_MAX = 31_200;
 const AUTO_NOTE_MAX = 1_400;
 
 /** The tools of a planner round, as its agent declares them (src/orchestrator/planner-tools.ts). */
@@ -156,6 +159,41 @@ test("a round message carries the run state once, whatever round it is", () => {
 	}
 });
 
+// The user's request reaches every round verbatim, and the scope's limits with it (in scope, out of
+// scope, assumptions), so a limit the user set at the start holds after many rounds.
+test("a round message carries the user's request and the scope's limits", () => {
+	const t = tempDb();
+	try {
+		const { run } = activeRun(t.db, t.dir);
+		const message = (request: string) =>
+			roundMessage({ runId: run.id, round: 1, time: "t", minutes: 10, lead: "", request, changes: "", notes: renderNotes(t.db, run.id), requests: "", leads: "", overview: renderOverviewText(t.db, run.id) });
+		const text = message(roundRequest(run.request));
+		assert.match(text, /<request>\nReview the admin API for access-control issues\n<\/request>/);
+		assert.match(text, /\n {2}out of scope: payment gateway/);
+		assert.doesNotMatch(message(""), /<request>/, "no section without a request");
+		const long = `${"x".repeat(20_000)}\n## 8. tail`;
+		assert.equal(roundRequest(long), long, "a long request is given whole, never cut");
+	} finally {
+		t.cleanup();
+	}
+});
+
+// Auto mode's reviewer answers in the user's place by the user's words: a limit at the end of a long
+// request ("Allow no other connections") must reach it.
+test("auto mode's reviewer gets the user's request and instruction whole", () => {
+	const t = tempDb();
+	try {
+		const request = `${"r".repeat(20_000)}\nAllow no other connections.`;
+		const instruction = `${"i".repeat(12_000)}\nLeave the DNS server alone.`;
+		const run = createRun(t.db, { request, sessionId: "s1" });
+		const text = autoContext(t.db, run.id, instruction);
+		assert.ok(text.includes(`<request>\n${request}\n</request>`), "the request is not cut");
+		assert.ok(text.includes(`<user_instruction>\n${instruction}\n</user_instruction>`), "the instruction is not cut");
+	} finally {
+		t.cleanup();
+	}
+});
+
 test("listed schemas leave out keywords the model does not need, and tools still validate them", async () => {
 	for (const role of ["planner", "worker"] as const) {
 		for (const t of await mcpTools(role)) {
@@ -221,6 +259,8 @@ const ROUND_GUIDANCE: Array<[string, RegExp]> = [
 	["a direction is closed only when the approaches were used up", /closed only by a negative fact whose evidence shows that the\s+approaches fitting the target were used up/],
 	["restraint is about duplicates", /This restraint is about\s+duplicates, not about dispatching less/],
 	["limits from the request and the directions", /Keep to limits the user's request and directions set/],
+	["the request and the directions outrank the rules", /The user's request and directions outrank every rule above/],
+	["ruled-out work is not created for a rule", /create no intent of that kind, even where a rule above asks for\s+one/],
 ];
 
 test("guidance is present where it applies: the front session per phase, and the planner's rounds", async () => {

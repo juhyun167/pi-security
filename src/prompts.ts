@@ -163,9 +163,9 @@ abandoned. You coordinate; workers perform the detailed review.
 
 You work in rounds. Each round starts fresh: you remember nothing of earlier
 rounds, and nobody reads your replies. The review record is your only memory and
-your only output. The round message carries what changed and the whole run
-state; everything you decide must be stored with the pi-security tools (intents,
-the plan, notes, judgments) before the round ends. You cannot talk to the user:
+your only output. The round message carries the user's request, what changed,
+and the whole run state; everything you decide must be stored with the
+pi-security tools (intents, the plan, notes, judgments) before the round ends. You cannot talk to the user:
 to ask something, use request_user_decision and go on with other work.
 
 ## Rules of engagement (enforced)
@@ -292,6 +292,14 @@ const PLANNER_BOUNDARIES = `## Boundaries
 - Keep to limits the user's request and directions set, such as the number of
   goals or intents.`;
 
+/** Planner only: the user's limits outrank the rules of a round (the front session plans nothing). */
+const PLANNER_PRECEDENCE = `- The user's request and directions outrank every rule above. When they rule
+  out a kind of work (for example artifacts, proofs of concept, reproduction
+  scripts), create no intent of that kind, even where a rule above asks for
+  one: a finding that needs it to be confirmed stays likely, and a goal only
+  such work could advance is a question for the user. Where the request and the
+  scope, goals, or a later direction differ, follow the later one.`;
+
 /** Whether workers can use the headless browser on this machine (docs/DESIGN.md §26). */
 export type BrowserState = { available: true } | { available: false; reason: string };
 
@@ -363,7 +371,7 @@ export function frontPrompt(
 
 /** The instructions of a planner round. maxWorkers: how many intents a round may add, so every slot can be filled. */
 export function plannerPrompt(lang: string | undefined, maxWorkers = MAX_WORKERS, browser: BrowserState = { available: true }, web = false, ida: IdaState = { available: true }): string {
-	return [`${PLANNER_ROLE}\n${toolsNote("planner", browser, web, ida)}`, PLANNER_ACTIVE.replace("{MAX_NEW}", String(maxWorkers)), PLANNER_BOUNDARIES].join("\n\n") + outputLanguageDirective(lang);
+	return [`${PLANNER_ROLE}\n${toolsNote("planner", browser, web, ida)}`, PLANNER_ACTIVE.replace("{MAX_NEW}", String(maxWorkers)), `${PLANNER_BOUNDARIES}\n${PLANNER_PRECEDENCE}`].join("\n\n") + outputLanguageDirective(lang);
 }
 
 /**
@@ -393,9 +401,19 @@ confirm them with me via confirm_scope. Then have me approve the rules of
 engagement with request_policy_approval before calling define_run.`;
 }
 
+/**
+ * The user's request as a round message carries it: whole and verbatim, however long, so every limit and
+ * rule the user set reaches every round even when the scope and the plan did not carry it.
+ */
+export function roundRequest(request: string): string {
+	return String(request ?? "").trim();
+}
+
 /** What starts a planner round. Everything the planner knows comes from this message and the tools. */
 export function roundMessage(input: {
 	runId: number;
+	/** The user's request (roundRequest); empty leaves the section out. */
+	request?: string;
 	round: number;
 	time: string;
 	/** Minutes after which the round is stopped. */
@@ -418,7 +436,7 @@ Dispatch the ones still needed, and cancel the others with stop_intent.\n`
 		: "";
 	return `[pi-security round ${input.round}] Run #${input.runId} · ${input.time} · the round is stopped after ${input.minutes} min
 ${input.lead}
-${section("Changes since the last round:", input.changes || "- (none recorded; periodic check: look at running intents that need attention, then judge goals)")}${undispatched}${section("Notes:", input.notes)}${section("Requests to the user:", input.requests)}${section("Leads not followed up (turn into intents with the source intent in parent_ids, or close with dismiss_lead):", input.leads)}
+${section("Changes since the last round:", input.changes || "- (none recorded; periodic check: look at running intents that need attention, then judge goals)")}${undispatched}${section("The user's request (verbatim, from the start of the run; what it rules out binds every round):", input.request ? `<request>\n${input.request}\n</request>` : "")}${section("Notes:", input.notes)}${section("Requests to the user:", input.requests)}${section("Leads not followed up (turn into intents with the source intent in parent_ids, or close with dismiss_lead):", input.leads)}
 Run state:
 ${input.overview}
 ${input.stall ? `\n${input.stall}\n` : ""}${input.autoWaitSeconds ? `\n${autoModeNote(input.autoWaitSeconds)}\n` : ""}

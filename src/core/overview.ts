@@ -394,7 +394,7 @@ export function overviewSections(db: Db, runId: number): OverviewSection[] {
 				? [`Continued by the user (${o.continuation.times}x; last from ${o.continuation.previous_status})${o.continuation.message ? `: ${truncate(o.continuation.message, 300)}` : ""}`]
 				: [],
 		},
-		{ key: "scope", title: "Scope", lines: o.scope ? [`Scope: ${o.scope.targets.map((t: Row) => `${t.kind} ${t.locator}`).join("; ")} · modes: ${o.scope.modes.join(", ")}`] : [] },
+		{ key: "scope", title: "Scope", lines: scopeLines(o.scope) },
 		{ key: "roe", title: "Rules of engagement", lines: roe.filter((l) => !l.startsWith("Refused accesses:")) },
 		{ key: "refused", title: "Refused accesses", lines: roe.filter((l) => l.startsWith("Refused accesses:")) },
 		{ key: "goals", title: "Goals", lines: ["Goals:", ...o.goals.map(goalLine)] },
@@ -421,6 +421,21 @@ export function overviewSections(db: Db, runId: number): OverviewSection[] {
 		},
 		{ key: "disputes", title: "Disputed records", lines: disputeLines(db, runId) },
 		{ key: "revisions", title: "Proposed changes of findings", lines: revisionLines(db, runId) },
+	];
+}
+
+/**
+ * The confirmed scope as the planner reads it. In scope, out of scope, and the assumptions carry the
+ * limits the user set at scoping (FRONT_SCOPING puts them there), so they are given whole.
+ */
+function scopeLines(scope: Row | null): string[] {
+	if (!scope) return [];
+	const list = (label: string, items: unknown) => (Array.isArray(items) && items.length ? [`  ${label}: ${items.join("; ")}`] : []);
+	return [
+		`Scope: ${scope.targets.map((t: Row) => `${t.kind} ${t.locator}`).join("; ")} · modes: ${scope.modes.join(", ")}`,
+		...list("in scope", scope.in_scope),
+		...list("out of scope", scope.out_of_scope),
+		...list("assumptions and limits", scope.assumptions),
 	];
 }
 

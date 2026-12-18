@@ -12,7 +12,7 @@ import { beginRound, endRound, openLeads, openRound, pendingRequests, renderNote
 import { addPlannerUsage, type Usage } from "../core/runs.ts";
 import { maintainFolds } from "../core/digest.ts";
 import { countOpenGoals, getRun, intentCounts, isLive, isPaused, listContinuations, listGoals, listIntents, MODEL_API_PAUSE, type RunRow, setRunStatus, truncate } from "../core/store.ts";
-import { roundMessage, stallMessage } from "../prompts.ts";
+import { roundMessage, roundRequest, stallMessage } from "../prompts.ts";
 import type { Engine } from "./engine.ts";
 
 /** Rounds that end with goals open and nothing in progress before the user is told. */
@@ -296,6 +296,7 @@ export class PlannerRounds {
 				time: new Date().toLocaleString(),
 				minutes: this.config.plannerTimeoutMinutes,
 				lead,
+				request: roundRequest(run.request),
 				changes: [...taken.notices.map((n) => `- ${n}`), renderWakeChanges(db, taken.ids, taken.started)].filter(Boolean).join("\n"),
 				notes: renderNotes(db, run.id),
 				requests: this.requestLines(db, run.id),

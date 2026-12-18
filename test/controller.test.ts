@@ -348,6 +348,7 @@ test("a planner round is a fresh agent run that gets the changes and the whole r
 		assert.equal(readFileSync(join(t.cwd, ".pi-security", "runs", String(t.runId()), "request.md"), "utf8"), "Review the sample service", "the request is kept verbatim for tools that cut it");
 		assert.match(first, new RegExp(`^\\[pi-security round 1\\] Run #${t.runId()} · .* · the round is stopped after 10 min\\nThe run is active: the confirmed scope, goals, and policy are recorded\\.`));
 		assert.match(first, /\nRun state:\nStatus: active\nScope: /);
+		assert.match(first, /The user's request \(verbatim[^\n]*\n<request>\nReview the sample service\n<\/request>/, "every round reads the user's request verbatim");
 		assert.match(first, /Rules of engagement: policy v1/);
 		const request = t.pi.delegations[0];
 		assert.equal(request.agent, "security-planner");
