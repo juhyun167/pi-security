@@ -5,7 +5,7 @@ import { USER_WAIT_TOOLS } from "../core/activity.ts";
 import { answerAsk, AskError, shownAsks } from "../core/asks.ts";
 import type { Db } from "../core/db.ts";
 import { blockCursor, getEnforcement, getPolicy, listBlocks, listPolicies, type PolicyBlock } from "../core/policy-store.ts";
-import { allRuns, runModels, type RunUsage, runUsage, usageShares, ZERO_USAGE } from "../core/runs.ts";
+import { allRuns, runModels, type RunUsage, runUsage, usageSamples, usageShares, ZERO_USAGE } from "../core/runs.ts";
 import { targetQueue, targetUseOf } from "../core/store.ts";
 import { getLiveRun, getNodeRow, getRun, getScope, intentCounts, listContinuations, listFindings, listGoals, listIntents, type RunRow, SEVERITIES, severityCounts, shownStatus, uncountedSpans, pauseReason } from "../core/store.ts";
 import { idOf, seqOf, seqsOf } from "../core/refs.ts";
@@ -315,6 +315,8 @@ function usageSummary(db: Db, runId: number, usage: RunUsage, intents: Array<{ i
 		shares,
 		live: shares.filter((s) => s.live).length,
 		updated_at: updated,
+		// The totals over time, for the curves; a run from before they were kept has none.
+		samples: usageSamples(db, runId),
 	};
 }
 

@@ -70,8 +70,8 @@ examined with nothing found in `--muted`, one not examined in `--dim`.
 
 The page is darker than pi's export colors, with their hues kept, so the web UI and pi read as one
 product. Hues: `--red`, `--yellow`, `--green`, `--blue`, `--teal`, `--orange`. Each meaningful hue has
-a dark tint for grounds: `--tint-red`, `--tint-amber`, `--tint-green`, `--tint-blue`, and the neutral
-`--tint-accent`. Text on a tint stays `--text`; the tint carries the meaning.
+a dark tint for grounds: `--tint-red`, `--tint-amber`, `--tint-green`, `--tint-blue`, `--tint-teal`,
+and the neutral `--tint-accent`. Text on a tint stays `--text`; the tint carries the meaning.
 
 `--accent` is a light neutral, not a hue: it marks "in progress", where shape (the spinner) tells
 progress apart from the gray of what is done.
@@ -87,6 +87,7 @@ progress apart from the gray of what is done.
 | Confirmed; completed; goal met; sandbox enforced | green |
 | Sandbox not enforced; error; refused | red |
 | Auto mode answering for the user | blue tint |
+| An intent has the shared target to itself; shares it | teal: `--tint-teal` fill; teal outline and text (§6.10) |
 | In progress | `--accent` with the braille spinner |
 | Paused | two bars in the text color; no hue |
 | Stopped, abandoned, dismissed | muted; abandoned goals are hatched, not colored |
@@ -101,7 +102,8 @@ and green are never used in code.
 
 **Charts.** Color belongs to the first dimension only (severity). Later columns, bars, and ribbons are
 gray, and pointing at a node lights the paths through it. Work bars are neutral; only live or failed
-work has color.
+work has color. Curves and the strip of the whole run are neutral too. The one tint in the Work card is
+teal, for the time an exclusive intent had the target to itself, shown while that intent is pointed at.
 
 **Navigation state blocks.** At the foot of the navigation, blocks sit on the tint of what they say:
 green when the sandbox enforces the rules, red when it does not, blue while auto mode answers. No
@@ -209,8 +211,25 @@ the window.
 ### 5.5 Overview cards and Activity
 
 Cards answer, in order: what was found and how bad, how well established, what needs a look, what
-kinds of weakness, how much was covered, which goals are met, where in the target, and how the work
-went. "Needs your attention" is one line above the cards with the rest on demand. Lists show a fixed
+kinds of weakness, how much was covered, which goals are met, how the work went, and where in the
+target. The components tree comes last and opens folded to its roots, each with the findings under
+it: the reader unfolds the branch they want instead of reading every component. Component names are
+in the UI face, not the monospace one: they are read as a list of names, not as code.
+
+**Work.** One row per intent over working time. While every row fits, the axis is the whole run. Once
+the list scrolls, the axis shows the time of the rows in view, in steps (5 m, 10 m, ... 1 h, ...), so
+a bar keeps a readable length however long the run is; a bar that began before the axis fades in at
+its edge. Below the axis a strip shows the whole run as one smooth line of how many intents ran at
+once, with the part in view lit; pointing or dragging in it, or the arrow keys on it, scrolls the
+rows. A column between the title and the bar marks the intents that use the shared target (§6.10),
+and is absent in a run where none does.
+
+**Usage.** A part of a whole is drawn only where the parts can differ from run to run. On any long
+run nearly all cost is the workers' and nearly all tokens are cache reads, so those are said in a
+sentence. What is drawn is the rate over working time, as a smooth line: cost per minute (a dot at
+its end while the run is live), and tokens per minute, new reading below and writing above. The lines
+come from the run's totals kept every half minute; a run from before they were kept has the sentences
+only. Many thin bars side by side are not used anywhere: a quantity over time is one line. "Needs your attention" is one line above the cards with the rest on demand. Lists show a fixed
 number of rows, then scroll with faded edges. The user's request shows two lines and opens in place.
 
 Activity is a conversation: the planner and each worker as speakers with block-icon avatars drawn on
@@ -276,6 +295,15 @@ text, with an action when there is one. Skeletons are raised blocks without shim
 color of the text around it. With a title it is announced to screen readers; without one it is
 decoration.
 
+### 6.10 Target use badge
+
+How an intent uses a target that the workers share, as a word in the shape of the severity badge
+(fixed width, so a column of them lines up) and with its ladder of forms: "Exclusive" on `--tint-teal`
+in the text color, weight 600; "Shared" with a teal outline and teal text. An intent that does not
+touch the target carries no badge and no word: most intents are like that, and a mark on every row
+would say nothing. The words are the same in pi (`src/core/target-use.ts`). Teal means this and
+nothing else.
+
 ## 7. The question window
 
 Every request that waits for the user (rules of engagement, scope, the planner's questions, logins,
@@ -314,10 +342,9 @@ The control panel, the question dialog, and the footer follow the pi theme, so t
   paused, and no tag once ended.
 - Words match the web UI: a goal is "Exhaustive" or "Standard" in both, and the Exhaustive label is
   emphasized while Standard is muted.
-- An intent's use of a shared target is words in its meta row, after the method, in both
-  (`src/core/target-use.ts`). Every intent has a use, so the list of intents names only the one that
-  differs, "target to itself", in the text color; the opened intent and the page's tooltip also say
-  "shares the target" or "no target use", muted. No hue (§2.3). A queued intent says which intents it
+- An intent's use of a shared target is the word of its badge (§6.10) in its meta row, after the
+  method: "Exclusive" in the text color, "Shared" muted, nothing for an intent that does not touch the
+  target. pi's theme has no teal, so the word carries it alone. A queued intent says which intents it
   waits for ("waits for intents #5 and #7").
 
 ## 9. Words

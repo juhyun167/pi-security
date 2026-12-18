@@ -34,7 +34,7 @@ import {
 	yieldedBy,
 	listContinuations,
 } from "../core/store.ts";
-import { TARGET_USE_WORDS, waitsForWords } from "../core/target-use.ts";
+import { TARGET_USE_LABEL, waitsForWords } from "../core/target-use.ts";
 
 import { ComponentsView } from "./components-view.ts";
 import { blank, type DetailLine, FRAME, label, meta, pair, renderDetail, renderSections, row, RULE, section, severityBadge, severityColor, type ThemeLike, wrapWords } from "./style.ts";
@@ -141,17 +141,17 @@ function targetWaits(db: Db, runId: number): Map<number, number[]> {
 }
 
 /**
- * An intent's use of the target in its meta row, in the words of the page (DESIGN.md §8). Every intent
- * has one, so the list (a theme is given) names only the one that differs, "target to itself" in the
- * text color, and for a queued intent the intents it waits for. The opened intent (no theme: its meta
- * line is muted as a whole) says its use whatever it is.
+ * An intent's use of the target in its meta row, with the labels of the page (DESIGN.md §6.10, §8):
+ * "Exclusive" and "Shared", and nothing for an intent that does not touch the target. In the list
+ * (a theme is given) "Exclusive" is in the text color and "Shared" muted; pi's theme has no hue for
+ * it. A queued intent names the intents it waits for.
  */
 function targetWords(t: ThemeLike | undefined, i: NodeRow, waits?: Map<number, number[]>): string {
 	const muted = (s: string) => (t ? t.fg("muted", s) : s);
 	const use = i.body.target_use ? targetUseOf(i.body) : undefined;
-	const shown = use && (use === "exclusive" || !t);
+	const shown = use === "exclusive" || use === "shared";
 	const waitsFor = i.state === "queued" && !i.body.hold ? waits?.get(i.id) : undefined;
-	return `${shown ? `${muted(" · ")}${TARGET_USE_WORDS[use]}` : ""}${waitsFor ? muted(` · ${waitsForWords(waitsFor)}`) : ""}`;
+	return `${shown ? `${muted(" · ")}${use === "exclusive" ? TARGET_USE_LABEL[use] : muted(TARGET_USE_LABEL[use])}` : ""}${waitsFor ? muted(` · ${waitsForWords(waitsFor)}`) : ""}`;
 }
 
 function elapsed(fromIso: string | undefined, toIso?: string | null): string {

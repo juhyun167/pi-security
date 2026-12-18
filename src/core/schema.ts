@@ -1,5 +1,5 @@
 // Review record schema. See docs/DESIGN.md §4.4.
-export const SCHEMA_VERSION = 15;
+export const SCHEMA_VERSION = 16;
 
 /** Relations between nodes. v4 added contradicts and confirms (a fact about another record, docs/DESIGN.md §27). */
 export const EDGE_RELS = ["serves", "derived_from", "yields", "proves", "duplicates", "contradicts", "confirms"] as const;
@@ -339,6 +339,20 @@ CREATE TABLE IF NOT EXISTS run_usage (
   updated_at  TEXT NOT NULL,
   model       TEXT,
   PRIMARY KEY (run_id, source)
+);
+
+-- v16: the run's totals over time, one row per half minute in which they changed (src/core/runs.ts).
+-- The web UI draws the cost and the tokens over the run from them; runs from before have none.
+CREATE TABLE IF NOT EXISTS run_usage_samples (
+  run_id      INTEGER NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  bucket      INTEGER NOT NULL,
+  at          TEXT NOT NULL,
+  cost        REAL NOT NULL,
+  input       INTEGER NOT NULL,
+  output      INTEGER NOT NULL,
+  cache_read  INTEGER NOT NULL,
+  cache_write INTEGER NOT NULL,
+  PRIMARY KEY (run_id, bucket)
 );
 
 ${ACTIVITY_SQL}

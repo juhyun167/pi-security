@@ -94,14 +94,15 @@ type Row =
 	| { type: "fold"; parent: number; count: number; depth: number; trail: boolean[] }
 	| { type: "group"; name: string };
 
-function rows(roots: MapNode[], info: Map<number, Info>, opts: { onlyFindings: boolean; collapsed: Set<number>; unfolded: Set<number> }): Row[] {
+function rows(roots: MapNode[], info: Map<number, Info>, opts: { onlyFindings: boolean; expanded: Set<number>; unfolded: Set<number> }): Row[] {
 	const out: Row[] = [];
 	const sort = order(info);
 	const keep = (n: MapNode) => !opts.onlyFindings || info.get(n.id)!.below.length > 0;
 	const walk = (n: MapNode, depth: number, trail: boolean[], last: boolean) => {
 		const i = info.get(n.id)!;
 		out.push({ type: "node", info: i, depth, trail, last });
-		if (opts.collapsed.has(n.id)) return;
+		// A branch stays folded until the reader unfolds it: the card opens on the roots, not on every component.
+		if (!opts.expanded.has(n.id)) return;
 		const kids = i.kids.filter(keep).sort(sort);
 		const still = new Set(kids.filter((k) => quiet(info.get(k.id)!)));
 		const fold = still.size >= FOLD_AT && !opts.unfolded.has(n.id);
@@ -143,14 +144,14 @@ function Name({ n }: { n: MapNode }) {
 		const m = /^([A-Z]+)\s+(.*)$/.exec(n.name);
 		if (m)
 			return (
-				<span class="cname mono" data-tip={n.name} data-tip-clip>
+				<span class="cname" data-tip={n.name} data-tip-clip>
 					<span class="cname__method">{m[1]}</span>
 					{m[2]}
 				</span>
 			);
 	}
 	return (
-		<span class="cname mono" data-tip={n.name} data-tip-clip>
+		<span class="cname" data-tip={n.name} data-tip-clip>
 			{n.name}
 			{n.kind === "code.function" && <span class="cname__paren">()</span>}
 		</span>
@@ -385,7 +386,8 @@ export const ComponentTree = memo(function ComponentTree(props: { o: Overview; h
 	const [tab, setTab] = useState<string | undefined>();
 	const cat = tab && cats.includes(tab as never) ? tab : first;
 	const [onlyFindings, setOnlyFindings] = useState(false);
-	const [collapsed, setCollapsed] = useState<Set<number>>(new Set());
+	/** Branches the reader unfolded. Every branch starts folded, also the ones recorded while the page is open. */
+	const [expanded, setExpanded] = useState<Set<number>>(new Set());
 	const [unfolded, setUnfolded] = useState<Set<number>>(new Set());
 	const [open, setOpen] = useState<number | undefined>();
 	const [flash, setFlash] = useState<number | undefined>();
@@ -393,8 +395,8 @@ export const ComponentTree = memo(function ComponentTree(props: { o: Overview; h
 
 	const shown = useMemo(() => {
 		const roots = nodes.filter((n) => n.category === cat && (n.parent_id === null || !byId.has(n.parent_id)));
-		return rows(roots, info, { onlyFindings, collapsed, unfolded });
-	}, [nodes, byId, info, cat, onlyFindings, collapsed, unfolded]);
+		return rows(roots, info, { onlyFindings, expanded, unfolded });
+	}, [nodes, byId, info, cat, onlyFindings, expanded, unfolded]);
 	const { examined, withFindings } = useMemo(() => ({ examined: nodes.filter((n) => n.examined).length, withFindings: nodes.filter((n) => n.findings.length).length }), [nodes]);
 	// Which categories hold a component the worker under the pointer worked on.
 	const pinged = useMemo(() => new Set(ping === undefined ? [] : nodes.filter((n) => n.intents.includes(ping)).map((n) => n.category)), [nodes, ping]);
@@ -403,7 +405,7 @@ export const ComponentTree = memo(function ComponentTree(props: { o: Overview; h
 		() => ({
 			open: (id) => setOpen((cur) => (cur === id ? undefined : id)),
 			toggle: (id) =>
-				setCollapsed((cur) => {
+				setExpanded((cur) => {
 					const next = new Set(cur);
 					if (next.has(id)) next.delete(id);
 					else next.add(id);
@@ -421,13 +423,13 @@ export const ComponentTree = memo(function ComponentTree(props: { o: Overview; h
 		if (!target) return;
 		setTab(target.category);
 		setOnlyFindings(false);
-		const up = new Set(collapsed);
+		const up = new Set(expanded);
 		const opened = new Set(unfolded);
 		for (let p = target.parent_id; p !== null; p = byId.get(p)?.parent_id ?? null) {
-			up.delete(p);
+			up.add(p);
 			opened.add(p);
 		}
-		setCollapsed(up);
+		setExpanded(up);
 		setUnfolded(opened);
 		setOpen(undefined);
 		setFlash(id);
@@ -452,10 +454,10 @@ export const ComponentTree = memo(function ComponentTree(props: { o: Overview; h
 			items[Math.max(0, Math.min(items.length - 1, at + (e.key === "ArrowDown" ? 1 : -1)))]?.focus();
 		} else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && id && info.get(id)?.kids.length) {
 			e.preventDefault();
-			const next = new Set(collapsed);
-			if (e.key === "ArrowLeft") next.add(id);
-			else next.delete(id);
-			setCollapsed(next);
+			const next = new Set(expanded);
+			if (e.key === "ArrowLeft") next.delete(id);
+			else next.add(id);
+			setExpanded(next);
 		}
 	};
 
@@ -542,7 +544,7 @@ export const ComponentTree = memo(function ComponentTree(props: { o: Overview; h
 											r={r}
 											first={k === 0}
 											isOpen={isOpen}
-											folded={collapsed.has(n.id)}
+											folded={!expanded.has(n.id)}
 											hl={(ping !== undefined && n.intents.includes(ping)) || flash === n.id}
 											running={running}
 											act={act}

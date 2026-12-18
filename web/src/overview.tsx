@@ -1,7 +1,7 @@
 // The Overview (docs/web-ui/DESIGN.md §5.5): where the run stands for the person reviewing it, on the
 // left; the Activity conversation on the right, from the top bar to the bottom of the window.
 // Cards answer, in order: what was found and how bad, how well established, what needs a look, what
-// kinds of weakness, how much was covered, which goals are met, where in the target, and how the work went.
+// kinds of weakness, how much was covered, which goals are met, how the work went, and where in the target.
 import { createPortal, memo } from "preact/compat";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { ActivityPane, type Channel } from "./activity.tsx";
@@ -13,7 +13,9 @@ import { href, onLink } from "./router.ts";
 import { Sankey, type SankeyNode, type SankeyPath } from "./sankey.tsx";
 import { ComponentTree, type Hover, NO_IDS } from "./tree.tsx";
 import { type IntentBrief, type Overview, SEVERITIES, type Severity } from "./types.ts";
-import { TARGET_USE_WORDS, waitsForWords } from "../../src/core/target-use.ts";
+import { TARGET_USE_LABEL, waitsForWords } from "../../src/core/target-use.ts";
+import { blur, rateNow, type Rates, rates, smoothSegments } from "./curve.ts";
+import { concurrency, ROW_PX, rowAt, tickLabel, ticks, windowOf } from "./timeline.ts";
 
 const reduced = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -382,28 +384,52 @@ function order(shares: Overview["usage"]["shares"]) {
 	return [...shares].sort((a, b) => rank(a) - rank(b) || b.cost - a.cost);
 }
 
-function Split({ parts, label }: { parts: Array<{ n: number; name: string; value: string; tone: "a" | "b" | "c" }>; label: string }) {
-	const total = parts.reduce((n, p) => n + p.n, 0);
+/** The size of a curve's drawing, in the units of its paths; the page stretches it to the figure's width. */
+const CURVE_W = 200;
+const CURVE_H = 44;
+
+/**
+ * A rate over the run as one smooth line (DESIGN.md §5.5): how fast, not how much of a whole, so it
+ * says as much after a day as after an hour. One total is a line over a fading ground, with a dot at
+ * its end while the run is live; two are stacked, the first below in the dimmer fill.
+ */
+function Curve({ r, label, live }: { r: Rates; label: string; live?: boolean }) {
+	const sums = r.x.map((_x, k) => r.layers.reduce((n, l) => n + l[k]!, 0));
+	const max = Math.max(...sums, 1e-9) * 1.05;
+	const y = (v: number) => CURVE_H - 2 - (v / max) * (CURVE_H - 8);
+	// The first and the last value reach the ends of the time they stand for.
+	const line = (values: number[]) => {
+		const points = values.map((v, k) => [r.x[k]! * CURVE_W, y(v)] as const);
+		return [[points[0]![0] - (points[1]![0] - points[0]![0]) / 2, points[0]![1]] as const, ...points, [CURVE_W, points.at(-1)![1]] as const];
+	};
+	const d = (points: ReadonlyArray<readonly [number, number]>) => `M${points[0]![0].toFixed(2)},${points[0]![1].toFixed(2)}${smoothSegments(points)}`;
+	const lower = line(r.layers[0]!);
+	const upper = r.layers.length > 1 ? line(sums) : undefined;
+	const floor = `L${CURVE_W},${CURVE_H}L${lower[0]![0].toFixed(2)},${CURVE_H}Z`;
+	const back = [...lower].reverse();
 	return (
-		<>
-			{total > 0 && (
-				<div class="use__split" role="img" aria-label={label}>
-					{parts
-						.filter((p) => p.n > 0)
-						.map((p) => (
-							<i key={p.name} class={`use__part--${p.tone}`} style={{ flexGrow: String(p.n) }} />
-						))}
-				</div>
-			)}
-			<div class="use__key">
-				{parts.map((p) => (
-					<span key={p.name}>
-						<i class={`use__part--${p.tone}`} aria-hidden="true" />
-						{p.name} <span class="num">{p.value}</span>
-					</span>
-				))}
-			</div>
-		</>
+		<div class="curve" role="img" aria-label={label}>
+			<svg viewBox={`0 0 ${CURVE_W} ${CURVE_H}`} preserveAspectRatio="none" aria-hidden="true">
+				{upper ? (
+					<>
+						<path class="curve__b" d={`${d(lower)}${floor}`} />
+						<path class="curve__a" d={`${d(upper)}L${back[0]![0].toFixed(2)},${back[0]![1].toFixed(2)}${smoothSegments(back)}Z`} />
+					</>
+				) : (
+					<>
+						<defs>
+							<linearGradient id="curve-fade" x1="0" y1="0" x2="0" y2="1">
+								<stop offset="0" class="curve__fade-top" />
+								<stop offset="1" class="curve__fade-end" />
+							</linearGradient>
+						</defs>
+						<path d={`${d(lower)}${floor}`} fill="url(#curve-fade)" />
+						<path class="curve__line" d={d(lower)} vector-effect="non-scaling-stroke" />
+					</>
+				)}
+			</svg>
+			{live && !upper && <span class="curve__dot" style={{ top: `${((lower.at(-1)![1] / CURVE_H) * 100).toFixed(1)}%` }} />}
+		</div>
 	);
 }
 
@@ -426,6 +452,15 @@ const UsageCard = memo(function UsageCard({ o }: { o: Overview }) {
 	const workers = u.shares.filter((s) => s.actor === "worker").length;
 	const max = Math.max(...u.shares.map((s) => s.cost), 0.000001);
 	const byId = new Map(o.intents.map((i) => [i.id, i]));
+	// The totals over working time, as the Work card counts it (pauses are left out).
+	const { to: total, at } = span(o, now);
+	const readings = (pick: (s: NonNullable<Overview["usage"]["samples"]>[number]) => number) => (u.samples ?? []).map((s) => ({ t: at(Date.parse(s.at)), v: pick(s) }));
+	const spent = readings((s) => s.cost);
+	const costRates = rates([spent], 0, total);
+	const tokenRates = rates([readings((s) => s.read), readings((s) => s.written)], 0, total);
+	const perMinuteNow = live && costRates ? rateNow(spent, total) : undefined;
+	const readNew = u.total.input + u.total.cacheWrite;
+	const readAll = readNew + u.total.cacheRead;
 	const note = o.run.paused_at ? (
 		<span class="use__paused paused-mark">Paused {clock(new Date(o.run.paused_at))}, time not counted</span>
 	) : counting ? (
@@ -468,15 +503,29 @@ const UsageCard = memo(function UsageCard({ o }: { o: Overview }) {
 									</span>
 								)}
 							</div>
-							<Split
-								label={`Planner ${dollars(u.planner.cost)}, ${u.front?.turns ? `front session ${dollars(u.front.cost)}, ` : ""}workers ${dollars(u.workers.cost)}`}
-								parts={[
-									{ n: u.planner.cost, name: "Planner", value: dollars(u.planner.cost), tone: "a" },
-									// The user's pi session; runs from before planner rounds have none.
-									...(u.front?.turns ? [{ n: u.front.cost, name: "Front session", value: dollars(u.front.cost), tone: "c" as const }] : []),
-									{ n: u.workers.cost, name: "Workers", value: dollars(u.workers.cost), tone: "b" },
-								]}
-							/>
+							{costRates && <Curve r={costRates} label="Cost per minute over the run" live={live} />}
+							{/* A split of the cost by who spent it is all workers on any long run, so it is said, not drawn. */}
+							<p class="use__d">
+								{costRates ? (
+									<>
+										{perMinuteNow !== undefined && (
+											<>
+												<b class="num">{dollars(perMinuteNow)}</b> a minute now,{" "}
+											</>
+										)}
+										<b class="num">{dollars(u.total.cost / (total / 60_000))}</b> {perMinuteNow !== undefined ? "on average" : "a minute on average"}, planner{"\u00a0"}<b class="num">{dollars(u.planner.cost)}</b>
+									</>
+								) : (
+									<>
+										Workers <b class="num">{dollars(u.workers.cost)}</b>, planner <b class="num">{dollars(u.planner.cost)}</b>
+										{u.front?.turns ? (
+											<>
+												, front session <b class="num">{dollars(u.front.cost)}</b>
+											</>
+										) : null}
+									</>
+								)}
+							</p>
 						</div>
 						<div class="use__fig">
 							<div class="use__k">Time</div>
@@ -506,14 +555,23 @@ const UsageCard = memo(function UsageCard({ o }: { o: Overview }) {
 									</span>
 								)}
 							</div>
-							<Split
-								label="Tokens by kind"
-								parts={[
-									{ n: u.total.input, name: "In", value: tokens(u.total.input), tone: "a" },
-									{ n: u.total.output, name: "Out", value: tokens(u.total.output), tone: "b" },
-									{ n: u.total.cacheRead + u.total.cacheWrite, name: "Cached", value: tokens(u.total.cacheRead + u.total.cacheWrite), tone: "c" },
-								]}
-							/>
+							{tokenRates && <Curve r={tokenRates} label="Tokens written and read per minute over the run" />}
+							{/* What came from the cache is nearly all of it on any run, so it is a sentence; the rest is drawn. */}
+							<div class="use__key">
+								<span>
+									<i class="use__part--a" aria-hidden="true" />
+									Written <span class="num">{tokens(u.total.output)}</span>
+								</span>
+								<span>
+									<i class="use__part--b" aria-hidden="true" />
+									Read new <span class="num">{tokens(readNew)}</span>
+								</span>
+							</div>
+							{readAll > 0 && (
+								<p class="use__d use__d--tight">
+									<b class="num">{Math.round((u.total.cacheRead / readAll) * 100)}%</b> of what was read came from the cache
+								</p>
+							)}
 						</div>
 					</div>
 					<div class="use__more">
@@ -762,14 +820,6 @@ function span(o: Overview, now: number): { from: number; to: number; at: (t: num
 	return { from: 0, to: Math.max(60_000, at(end ? Date.parse(end) : now)), at };
 }
 
-function ticks(from: number, to: number): Array<{ at: number; label: string }> {
-	const minutes = (to - from) / 60_000;
-	const step = [1, 2, 5, 10, 15, 30, 60, 120, 240, 480, 1440].find((s) => minutes / s <= 6) ?? 1440;
-	const out = [];
-	for (let m = 0; m <= minutes; m += step) out.push({ at: from + m * 60_000, label: m >= 60 ? `${Math.floor(m / 60)}h${m % 60 ? ` ${m % 60}m` : ""}` : `${m}m` });
-	return out;
-}
-
 /** Rows the timeline shows before it scrolls. */
 const TIMELINE_ROWS = 10;
 
@@ -824,8 +874,7 @@ function IntentTip({ i, now, point, place }: { i: IntentBrief; now: number; poin
 				<StatusTag kind="intent" status={i.state} label={i.attention && i.state === "running" ? "running, needs a look" : i.state} />
 				{i.started_at && <span class="num">{duration(i.started_at, i.ended_at, now)}</span>}
 				{method && <span>{method}</span>}
-				{/* The words of pi's panel (src/core/target-use.ts); only "target to itself" is set in the text color. */}
-				{i.target_use && (i.target_use === "exclusive" ? <b>{TARGET_USE_WORDS[i.target_use]}</b> : <span>{TARGET_USE_WORDS[i.target_use]}</span>)}
+				{(i.target_use === "exclusive" || i.target_use === "shared") && <span class={`tuse tuse--${i.target_use}`}>{TARGET_USE_LABEL[i.target_use]}</span>}
 			</p>
 			{i.state === "queued" && i.waits_for && (
 				<p class="tip__meta">
@@ -859,8 +908,23 @@ interface RowActions {
 }
 
 /** One row of the timeline. Rendered again only when what it shows changes. */
-const TimelineRow = memo(function TimelineRow(props: { i: IntentBrief; n: number; left: string; right: string; on: boolean; linked: boolean; described: boolean; act: RowActions }) {
-	const { i, n, left, right, on, linked, described, act } = props;
+const TimelineRow = memo(function TimelineRow(props: {
+	i: IntentBrief;
+	n: number;
+	left: string;
+	right: string;
+	/** The bar started before the time the axis shows. */
+	cut: boolean;
+	/** The card has a column for the use of the target (some intent of the run shares it or has it to itself). */
+	useCol: boolean;
+	on: boolean;
+	linked: boolean;
+	described: boolean;
+	act: RowActions;
+}) {
+	const { i, n, left, right, cut, useCol, on, linked, described, act } = props;
+	// Most intents do not touch the target: only the ones that do are marked (DESIGN.md §6.10).
+	const use = i.target_use === "exclusive" || i.target_use === "shared" ? i.target_use : undefined;
 	return (
 		<button
 			type="button"
@@ -877,14 +941,15 @@ const TimelineRow = memo(function TimelineRow(props: { i: IntentBrief; n: number
 			}}
 			onBlur={act.blur}
 			aria-describedby={described ? "tl-tip" : undefined}
-			aria-label={`#${i.id} ${i.title}: ${i.state}. Show its activity.`}
+			aria-label={`#${i.id} ${i.title}: ${i.state}${use ? `, ${TARGET_USE_LABEL[use]}` : ""}. Show its activity.`}
 		>
 			<span class="tl__label">
 				<span class="tl__id num">#{i.id}</span>
 				{i.title}
 			</span>
+			{useCol && (use ? <span class={`tuse tuse--${use}`}>{TARGET_USE_LABEL[use]}</span> : <span />)}
 			<span class="tl__track">
-				<span class={`tl__bar ${barClass(i)}`} style={{ left, width: `max(4px, calc(${right} - ${left}))`, "--i": String(n) }}>
+				<span class={`tl__bar ${barClass(i)}${cut ? " tl__bar--cut" : ""}`} style={{ left, width: `max(4px, calc(${right} - ${left}))`, "--i": String(n) }}>
 					{i.state === "running" && <Spinner class="tl__spin" />}
 				</span>
 			</span>
@@ -905,17 +970,22 @@ const TimelineRow = memo(function TimelineRow(props: { i: IntentBrief; n: number
 /** Ticks of the timeline: about one pixel of a running bar's growth on a wide card, at least a second apart. */
 const tickMs = (spanMs: number) => Math.min(10_000, Math.max(1000, Math.round(spanMs / 800)));
 
+/** The whole run under the axis: how many intents ran at once, and the time the rows above show. */
+const WHOLE_H = 22;
+
 const WorkCard = memo(function WorkCard(props: { o: Overview; channel: Channel; onPick: (id: number) => void; hover: Hover }) {
 	const { o, channel, onPick, hover } = props;
 	const live = LIVE.has(o.run.status);
 	// The card keeps its own clock; on a long run the bars move less than a pixel a second, so it ticks less often.
 	const now = useTick(live, tickMs(span(o, Date.now()).to));
-	const { from, to, at } = span(o, now);
-	const pct = (t: number) => `${Math.min(100, Math.max(0, ((t - from) / (to - from)) * 100)).toFixed(2)}%`;
+	const { to: total, at } = span(o, now);
 	const rows = useMemo(() => o.intents.filter((i) => i.started_at).sort((a, b) => Date.parse(a.started_at!) - Date.parse(b.started_at!)), [o.intents]);
 	const done = o.intents.filter((i) => !["open", "queued", "running", "paused"].includes(i.state)).length;
 	const linked = useStore(hover.linked);
+	const nowAt = Math.min(at(now), total);
+	const spans = rows.map((i) => ({ from: at(Date.parse(i.started_at!)), to: i.ended_at ? at(Date.parse(i.ended_at)) : nowAt }));
 	// A long run keeps a fixed height and scrolls; it opens at the latest intents, where the live ones are.
+	const scrolls = rows.length > TIMELINE_ROWS;
 	const list = useRef<HTMLDivElement>(null);
 	const opened = useRef(false);
 	useEffect(() => {
@@ -924,6 +994,13 @@ const WorkCard = memo(function WorkCard(props: { o: Overview; channel: Channel; 
 		opened.current = true;
 		el.scrollTop = el.scrollHeight;
 	}, [rows.length]);
+	// The axis shows the time of the rows in view, so their bars keep a readable length however long the
+	// run is; `top` is the first of them once the list was scrolled (before that: the latest rows).
+	const [top, setTop] = useState<number>();
+	const first = Math.max(0, Math.min(top ?? rows.length, rows.length - TIMELINE_ROWS));
+	const win = windowOf(spans, first, TIMELINE_ROWS, total);
+	const pct = (t: number) => `${Math.min(100, Math.max(0, ((t - win.from) / (win.to - win.from)) * 100)).toFixed(2)}%`;
+	const useCol = useMemo(() => o.intents.some((i) => i.target_use === "exclusive" || i.target_use === "shared"), [o.intents]);
 	// The row under the pointer (or the one the keyboard is on); where its card goes is kept apart.
 	const [tip, setTip] = useState<number>();
 	const tipRef = useRef<number>();
@@ -951,8 +1028,37 @@ const WorkCard = memo(function WorkCard(props: { o: Overview; channel: Channel; 
 		[hover],
 	);
 	const tipped = tip !== undefined ? rows.find((i) => i.id === tip) : undefined;
+	// While an exclusive intent is pointed at or selected, the time it had the target to itself is
+	// marked across every row: nothing else that uses the target overlaps it.
+	const held = [tip, typeof channel === "number" ? channel : undefined].map((id) => rows.findIndex((i) => i.id === id && i.target_use === "exclusive")).find((k) => k >= 0);
 	const note = `${plural(o.intents.length, "intent")} · ${done} done${o.activity.recorded ? ` · ${plural(o.activity.commands, "command")}` : ""}`;
-	const nowAt = Math.min(at(now), to);
+	const waiting = o.intents.length - rows.length;
+	const forTarget = o.intents.filter((i) => i.state === "queued" && i.waits_for?.length).length;
+	// The whole run: one smooth line of how many intents ran at once.
+	const whole = useMemo(() => {
+		if (!scrolls) return undefined;
+		const counts = blur(concurrency(spans, total), 1.2);
+		const max = Math.max(1, ...counts);
+		const points = counts.map((v, k) => [(k / (counts.length - 1)) * 100, WHOLE_H - 1 - (v / max) * (WHOLE_H - 3)] as const);
+		const line = `M${points[0]![0]},${points[0]![1].toFixed(2)}${smoothSegments(points)}`;
+		return { line, area: `${line}L100,${WHOLE_H}L0,${WHOLE_H}Z` };
+		// The rows' times change with every tick of a live run; the drawing follows the clock, not each render.
+	}, [scrolls, rows, total]);
+	const seek = (clientX: number, el: HTMLElement) => {
+		const r = el.getBoundingClientRect();
+		const t = Math.min(1, Math.max(0, (clientX - r.left) / r.width)) * total;
+		if (list.current) list.current.scrollTop = rowAt(spans, t, TIMELINE_ROWS) * ROW_PX;
+	};
+	const step = (e: KeyboardEvent) => {
+		const el = list.current;
+		if (!el) return;
+		const by = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1, PageUp: -TIMELINE_ROWS, PageDown: TIMELINE_ROWS, Home: -rows.length, End: rows.length }[e.key];
+		if (by === undefined) return;
+		e.preventDefault();
+		el.scrollTop += by * ROW_PX;
+	};
+	const a = (win.from / total) * 100;
+	const b = (win.to / total) * 100;
 	return (
 		<Card title="Work" note={note} span={12}>
 			<div class="card__body">
@@ -960,20 +1066,41 @@ const WorkCard = memo(function WorkCard(props: { o: Overview; channel: Channel; 
 					<p class="card__empty--plain">No intent has started yet.</p>
 				) : (
 					<div
-						class="timeline"
+						class={`timeline${useCol ? " timeline--use" : ""}`}
 						onMouseLeave={() => {
 							hover.ping.set(undefined);
 							setTip(undefined);
 						}}
 					>
-						<div class={`timeline__rows${rows.length > TIMELINE_ROWS ? " timeline__rows--scroll" : ""}`} role="list" ref={list} tabIndex={rows.length > TIMELINE_ROWS ? 0 : undefined} aria-label="Intents over time">
+						<div
+							class={`timeline__rows${scrolls ? " timeline__rows--scroll" : ""}`}
+							role="list"
+							ref={list}
+							tabIndex={scrolls ? 0 : undefined}
+							aria-label="Intents over time"
+							onScroll={(e) => {
+								const i = Math.round(e.currentTarget.scrollTop / ROW_PX);
+								setTop((cur) => (cur === i ? cur : i));
+							}}
+						>
+							{held !== undefined && (
+								<span class="tl tl--band" style={{ height: `${rows.length * ROW_PX - 2}px` }} aria-hidden="true">
+									<span />
+									{useCol && <span />}
+									<span class="tl__track">
+										<span class="tl__band" style={{ left: pct(spans[held]!.from), width: `calc(${pct(spans[held]!.to)} - ${pct(spans[held]!.from)})` }} />
+									</span>
+								</span>
+							)}
 							{rows.map((i, n) => (
 								<TimelineRow
 									key={i.id}
 									i={i}
 									n={n}
-									left={pct(at(Date.parse(i.started_at!)))}
-									right={pct(i.ended_at ? at(Date.parse(i.ended_at)) : nowAt)}
+									left={pct(spans[n]!.from)}
+									right={pct(spans[n]!.to)}
+									cut={spans[n]!.from < win.from && spans[n]!.to > win.from}
+									useCol={useCol}
 									on={channel === i.id}
 									linked={linked.includes(i.id)}
 									described={tip === i.id}
@@ -983,19 +1110,60 @@ const WorkCard = memo(function WorkCard(props: { o: Overview; channel: Channel; 
 						</div>
 						<div class="tl tl--axis" aria-hidden="true">
 							<span />
+							{useCol && <span />}
 							<span class="tl__track">
-								{ticks(from, to).map((t) => (
-									<span key={t.at} class="tl__tick" style={{ left: pct(t.at) }}>
+								{ticks(win.from, win.to).map((t) => (
+									<span key={t.at} class="tl__tick" style={{ left: pct(t.at), transform: t.at === win.from ? "none" : "translateX(-50%)" }}>
 										{t.label}
 									</span>
 								))}
 							</span>
 							<span />
 						</div>
+						{whole && (
+							<div class="tl tl--axis tl--whole">
+								<span class="tl__label tl__whole-label">Whole run · {tickLabel(total)}</span>
+								{useCol && <span />}
+								<span
+									class="tl__track tl__whole"
+									role="slider"
+									tabIndex={0}
+									aria-label="The part of the run the rows above show"
+									aria-valuemin={0}
+									aria-valuemax={rows.length - TIMELINE_ROWS}
+									aria-valuenow={first}
+									aria-valuetext={`${tickLabel(win.from)} to ${tickLabel(win.to)} of ${tickLabel(total)}`}
+									onPointerDown={(e) => {
+										e.currentTarget.setPointerCapture(e.pointerId);
+										seek(e.clientX, e.currentTarget);
+									}}
+									onPointerMove={(e) => {
+										if (e.buttons & 1) seek(e.clientX, e.currentTarget);
+									}}
+									onKeyDown={step}
+								>
+									<span class="tl__brush" style={{ left: `${a.toFixed(2)}%`, width: `${(b - a).toFixed(2)}%` }} />
+									<svg viewBox={`0 0 100 ${WHOLE_H}`} preserveAspectRatio="none" aria-hidden="true">
+										<path class="tl__whole-all" d={whole.area} />
+									</svg>
+									{/* The same drawing, lit where the rows above are. */}
+									<svg viewBox={`0 0 100 ${WHOLE_H}`} preserveAspectRatio="none" aria-hidden="true" style={{ clipPath: `inset(-4px ${(100 - b).toFixed(2)}% -4px ${a.toFixed(2)}%)` }}>
+										<path class="tl__whole-in" d={whole.area} />
+										<path class="tl__whole-line" d={whole.line} vector-effect="non-scaling-stroke" />
+									</svg>
+								</span>
+								<span />
+							</div>
+						)}
 					</div>
 				)}
 				{tipped && <IntentTip i={tipped} now={now} point={point} place={place} />}
-				{o.intents.length > rows.length && <p class="small muted">{plural(o.intents.length - rows.length, "intent")} not started yet.</p>}
+				{waiting > 0 && (
+					<p class="small muted">
+						{plural(waiting, "intent")} not started yet
+						{forTarget > 0 && (forTarget === waiting ? (waiting === 1 ? ": it waits for the target" : ": they wait for the target") : `, ${forTarget} of them ${forTarget === 1 ? "waits" : "wait"} for the target`)}.
+					</p>
+				)}
 			</div>
 		</Card>
 	);
@@ -1063,8 +1231,8 @@ export function OverviewView({ runId }: { runId: number }) {
 							<UsageCard o={o} />
 							<WeaknessCard o={o} />
 							<GoalsCard o={o} />
-							<ComponentTree o={o} hover={hover} onWorker={pick} />
 							<WorkCard o={o} channel={channel} onPick={pick} hover={hover} />
+							<ComponentTree o={o} hover={hover} onWorker={pick} />
 						</div>
 					</>
 				)}

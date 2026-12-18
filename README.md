@@ -66,7 +66,7 @@ After you enter the request:
 | `shared` | Tests the target and leaves it as it found it. | While no exclusive intent runs. |
 | `exclusive` | May stop, crash, block, or reconfigure the target, or needs the target undisturbed for its result to mean anything. | When no shared or exclusive intent runs. |
 
-A shared intent queued behind an exclusive one that waits is held back too, so the exclusive intent is not kept waiting forever. The control panel's list names only the intents that have the "target to itself" and, for a queued intent, which intents it waits for; an opened intent and the web UI's tooltip also say "shares the target" or "no target use". Intents recorded before this mark existed count as shared. This orders the work; it does not restrain a worker: a worker in a `none` or `shared` intent is told not to disturb the target, and nothing stops it if it does.
+A shared intent queued behind an exclusive one that waits is held back too, so the exclusive intent is not kept waiting forever. The control panel and the web UI mark these intents "Exclusive" or "Shared" (an intent that does not touch the target is not marked), and say of a queued intent which intents it waits for. In the web UI's Work card, pointing at an exclusive intent shows the time it had the target to itself. Intents recorded before this mark existed count as shared. This orders the work; it does not restrain a worker: a worker in a `none` or `shared` intent is told not to disturb the target, and nothing stops it if it does.
 
 ## 4. Commands and shortcut
 

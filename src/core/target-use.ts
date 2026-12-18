@@ -14,15 +14,14 @@ export function targetUseOf(body: { target_use?: unknown } | undefined): TargetU
 }
 
 /**
- * The words of an intent's meta row, after its method (DESIGN.md §9: plain and specific). Neutral
- * (§2.3). Every intent the planner adds has a use, so a list of intents names only the one that
- * differs and asks more of the reader, "target to itself", in the text color (§1.1: quiet by default);
- * an opened intent and the page's tooltip say the use whatever it is.
+ * The label of an intent's use of the target, the same word in pi and on the page (DESIGN.md §6.10).
+ * Only "Exclusive" and "Shared" are shown: most intents do not touch the target, and saying so on
+ * every one of them would say nothing. "No target" is the word for where all three are listed.
  */
-export const TARGET_USE_WORDS: Record<TargetUse, string> = {
-	none: "no target use",
-	shared: "shares the target",
-	exclusive: "target to itself",
+export const TARGET_USE_LABEL: Record<TargetUse, string> = {
+	none: "No target",
+	shared: "Shared",
+	exclusive: "Exclusive",
 };
 
 /** Why a queued intent has not started, by the numbers of the intents it waits for: "waits for intents #5 and #7". */

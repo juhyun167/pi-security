@@ -159,6 +159,8 @@ export interface Overview {
 		/** Running workers whose count moves after each reply. */
 		live: number;
 		updated_at: string | null;
+		/** The run's totals over time, oldest first; empty in runs from before they were kept. */
+		samples?: Array<{ at: string; cost: number; written: number; read: number }>;
 	};
 	components: { nodes: MapNode[]; edges: Array<{ src: number; dst: number; rel: string }> };
 	activity: { recorded: boolean; commands: number; running: number; errors: number };

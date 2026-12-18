@@ -5,7 +5,7 @@ import { test } from "node:test";
 import type { Db } from "../src/core/db.ts";
 import { getAssignment, renderOverviewText, runOverview } from "../src/core/overview.ts";
 import { addIntents, claimNextQueued, finalizeIntent, getNodeRow, holdIntent, type IntentInput, queueIntents, releaseHeld, targetBlockers, targetQueue } from "../src/core/store.ts";
-import { TARGET_USE_WORDS, type TargetUse, waitsForWords } from "../src/core/target-use.ts";
+import { TARGET_USE_LABEL, type TargetUse, waitsForWords } from "../src/core/target-use.ts";
 import { SecurityPanel } from "../src/ui/panel.ts";
 import { overview } from "../src/web/api.ts";
 import { activeRun, tempDb } from "./helpers.ts";
@@ -178,19 +178,19 @@ test("the planner, the worker, and the page are told the use of the target and w
 });
 
 test("the words are plain, with correct plurals", () => {
-	assert.deepEqual(TARGET_USE_WORDS, { none: "no target use", shared: "shares the target", exclusive: "target to itself" });
+	assert.deepEqual(TARGET_USE_LABEL, { none: "No target", shared: "Shared", exclusive: "Exclusive" });
 	assert.equal(waitsForWords([5]), "waits for intent #5");
 	assert.equal(waitsForWords([5, 7]), "waits for intents #5 and #7");
 	assert.equal(waitsForWords([5, 7, 9]), "waits for intents #5, #7, and #9");
 });
 
-test("the panel's list names only the intent that has the target to itself; the opened intent says its use", () => {
+test("the panel marks Exclusive and Shared and says nothing of intents that do not touch the target", () => {
 	const t = tempDb();
 	// A theme that marks colors as tags, so the test can read which words are muted.
 	const tagged = { fg: (c: string, s: string) => `<${c}>${s}</>`, bold: (s: string) => s };
 	try {
 		const { run, intentId: a } = activeRun(t.db, t.dir);
-		const [x, n] = add(t.db, run.id, ["exclusive", "none"]) as [number, number];
+		const [x, n, s] = add(t.db, run.id, ["exclusive", "none", "shared"]) as [number, number, number];
 		pump(t.db, run.id);
 		const seq = (id: number) => getNodeRow(t.db, id)!.seq;
 		const panel = new SecurityPanel({ requestRender: () => {}, terminal: { rows: 40 } } as never, tagged as never, () => t.db, () => run.id, "ctrl+]", () => {});
@@ -198,14 +198,15 @@ test("the panel's list names only the intent that has the target to itself; the 
 			panel.show("Intents");
 			const out = panel.render(160).join("\n");
 			const rowOf = (id: number) => out.split("\n").find((l) => l.includes(`#${seq(id)} `))!;
-			// "target to itself" alone is in the text color (DESIGN.md §8); the rest of the row is muted.
-			assert.match(rowOf(x), new RegExp(`<muted>queued · mixed</><muted> · </>target to itself<muted> · waits for intent #${seq(a)}</>`));
-			// Every intent has a use, so the list stays quiet about the ordinary ones, and about records without one.
+			// "Exclusive" alone is in the text color (DESIGN.md §8); the rest of the row is muted.
+			assert.match(rowOf(x), new RegExp(`<muted>queued · mixed</><muted> · </>Exclusive<muted> · waits for intent #${seq(a)}</>`));
+			assert.match(rowOf(s), new RegExp(`<muted>queued · mixed</><muted> · </><muted>Shared</><muted> · waits for intent #${seq(x)}</>`));
+			// Most intents do not touch the target: the list says nothing of them, nor of records without a use.
 			assert.doesNotMatch(rowOf(n), /target/);
 			assert.doesNotMatch(rowOf(a), /target/);
-			// The opened intent says its use whatever it is. The newest running intent is first: the none intent.
+			// The opened intent says no more. The newest running intent is first: the one that does not touch the target.
 			panel.handleInput("\r");
-			assert.match(panel.render(160).join("\n"), /<muted>running · mixed · no target use · /);
+			assert.match(panel.render(160).join("\n"), /<muted>running · mixed · \d/);
 		} finally {
 			panel.dispose();
 		}

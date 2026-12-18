@@ -71,6 +71,7 @@ function migrate(db: Db): void {
 		// v9: the model of each usage record's latest reply. A new column only; earlier records have none.
 		const usageCols = new Set((db.prepare("PRAGMA table_info(run_usage)").all() as Array<{ name: string }>).map((c) => c.name));
 		if (!usageCols.has("model")) db.exec("ALTER TABLE run_usage ADD COLUMN model TEXT");
+		// v16: run_usage_samples is new; SCHEMA_SQL above creates it.
 		// v11: the stateless planner's tables (planner_rounds, run_notes, user_requests) are new; SCHEMA_SQL
 		// above creates them. pi-security never had v10, which only opencode-security used.
 		// The front session became an actor of the activity record. SQLite cannot change a CHECK, so the

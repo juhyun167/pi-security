@@ -66,7 +66,7 @@ npm run setup-browser -- --login         # Linux에서 시스템 라이브러리
 | `shared` | 대상을 시험하되 상태를 시험 전과 같게 유지합니다. | 실행 중인 exclusive intent가 없을 때 시작합니다. |
 | `exclusive` | 대상을 멈추거나, 충돌시키거나, 응답하지 못하게 하거나, 설정을 변경할 수 있습니다. 대상이 방해받지 않아야 결과에 의미가 있는 시험도 여기에 해당합니다. | 실행 중인 shared intent와 exclusive intent가 모두 없을 때 시작합니다. |
 
-대기 중인 exclusive intent보다 뒤에 있는 shared intent도 함께 대기합니다. 그렇게 하지 않으면 exclusive intent가 계속 시작되지 못할 수 있기 때문입니다. 제어판의 목록은 "target to itself"인 intent만 표시하고, 대기 중인 intent에는 어떤 intent를 기다리는지 표시합니다. intent를 열었을 때와 웹 UI의 툴팁에는 "shares the target"과 "no target use"도 표시됩니다. 이 표시가 도입되기 전에 기록된 intent는 shared로 처리됩니다. 이 기능은 작업의 순서를 조정할 뿐이며 worker의 동작을 제한하지는 않습니다. `none`이나 `shared` intent의 worker는 대상을 방해하지 말라는 지시를 받지만, 지시를 어기더라도 차단되지 않습니다.
+대기 중인 exclusive intent보다 뒤에 있는 shared intent도 함께 대기합니다. 그렇게 하지 않으면 exclusive intent가 계속 시작되지 못할 수 있기 때문입니다. 제어판과 웹 UI는 이런 intent에 "Exclusive" 또는 "Shared" 표지를 붙이고(대상을 사용하지 않는 intent에는 표지가 없습니다), 대기 중인 intent에는 어떤 intent를 기다리는지 표시합니다. 웹 UI의 Work 카드에서 exclusive intent에 포인터를 올리면, 그 intent가 대상을 단독으로 사용한 구간이 표시됩니다. 이 표시가 도입되기 전에 기록된 intent는 shared로 처리됩니다. 이 기능은 작업의 순서를 조정할 뿐이며 worker의 동작을 제한하지는 않습니다. `none`이나 `shared` intent의 worker는 대상을 방해하지 말라는 지시를 받지만, 지시를 어기더라도 차단되지 않습니다.
 
 ## 4. 명령과 단축키
 

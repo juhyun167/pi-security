@@ -93,6 +93,48 @@ function write(db: Db, runId: number, source: string, intentId: number | null, u
        cost = ${add ? "cost + " : ""}excluded.cost, turns = ${add ? "turns + " : ""}excluded.turns, updated_at = excluded.updated_at,
        model = COALESCE(excluded.model, model)`,
 	).run(runId, source, intentId, u.input, u.output, u.cacheRead, u.cacheWrite, u.cost, u.turns, nowIso(), model ?? null);
+	sampleUsage(db, runId);
+}
+
+/** How far apart the samples of a run's totals are kept. */
+export const USAGE_SAMPLE_MS = 30_000;
+
+/**
+ * Keep the run's totals as they stand now, one row per half minute: a later write in the same half
+ * minute replaces the row. Every write of usage ends here, also a worker's own (its process has the
+ * same database open), so the samples follow the totals whoever counted.
+ */
+function sampleUsage(db: Db, runId: number, now = Date.now()): void {
+	const t = runUsage(db, runId).total;
+	db.prepare(
+		`INSERT INTO run_usage_samples(run_id, bucket, at, cost, input, output, cache_read, cache_write) VALUES (?,?,?,?,?,?,?,?)
+     ON CONFLICT(run_id, bucket) DO UPDATE SET at = excluded.at, cost = excluded.cost, input = excluded.input, output = excluded.output,
+       cache_read = excluded.cache_read, cache_write = excluded.cache_write`,
+	).run(runId, Math.floor(now / USAGE_SAMPLE_MS), new Date(now).toISOString(), t.cost, t.input, t.output, t.cacheRead, t.cacheWrite);
+}
+
+export interface UsageSample {
+	at: string;
+	/** Totals of the run at that time. */
+	cost: number;
+	/** Tokens the models wrote. */
+	written: number;
+	/** Tokens read that did not come from the cache (input and cache writes). */
+	read: number;
+}
+
+/** The run's totals over time, oldest first, thinned evenly to at most `max` (the first and the last are kept). */
+export function usageSamples(db: Db, runId: number, max = 240): UsageSample[] {
+	let rows: Array<Record<string, any>>;
+	try {
+		rows = db.prepare("SELECT at, cost, input, output, cache_write FROM run_usage_samples WHERE run_id = ? ORDER BY bucket").all(runId) as Array<Record<string, any>>;
+	} catch {
+		// A database opened read-only before this version migrated it has no such table yet.
+		return [];
+	}
+	const step = Math.max(1, (rows.length - 1) / (max - 1));
+	const picked = rows.length <= max ? rows : Array.from({ length: max }, (_x, i) => rows[Math.min(rows.length - 1, Math.round(i * step))]!);
+	return picked.map((r) => ({ at: r.at, cost: r.cost, written: r.output, read: r.input + r.cache_write }));
 }
 
 /** Add the usage of a planner round to the run's planner usage. */
