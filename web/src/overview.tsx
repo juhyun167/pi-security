@@ -563,7 +563,7 @@ const UsageCard = memo(function UsageCard({ o }: { o: Overview }) {
 								)}
 							</div>
 							{tokenRates && <Curve r={tokenRates} label="Tokens written and read per minute over the run" />}
-							{/* What came from the cache is nearly all of it on any run, so it is a sentence; the rest is drawn. */}
+							{/* What came from the cache is nearly all of it on any run, so it is a rate in words; the rest is drawn. */}
 							<div class="use__key">
 								<span>
 									<i class="use__part--a" aria-hidden="true" />
@@ -576,7 +576,9 @@ const UsageCard = memo(function UsageCard({ o }: { o: Overview }) {
 							</div>
 							{readAll > 0 && (
 								<p class="use__d use__d--tight">
-									<b class="num">{Math.round((u.total.cacheRead / readAll) * 100)}%</b> of what was read came from the cache
+									<span data-tip="The share of input tokens read from the prompt cache instead of read new" tabIndex={0}>
+										Cache hit rate <b class="num">{Math.round((u.total.cacheRead / readAll) * 100)}%</b>
+									</span>
 								</p>
 							)}
 						</div>

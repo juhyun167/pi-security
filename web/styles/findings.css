@@ -5,6 +5,11 @@
 	gap: var(--space-6);
 	margin-bottom: var(--space-6);
 }
+/* No findings yet: the sentence under the statement keeps the statement's own distance, not twice it
+   (the head's margin and the empty state's padding). */
+.findings__head + .empty {
+	padding-top: 0;
+}
 
 /* Distribution bar: the bar is drawn to scale, the legend below is what the keyboard reaches. */
 .dist {
