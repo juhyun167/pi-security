@@ -158,20 +158,25 @@
 	font-size: var(--fs-small);
 	line-height: var(--lh-small);
 }
+/* How the goal is proved, as in the Overview's Goals card (.goal__kind): a word outlined in its own
+   color, in the shape of the target use badge. Neutral (DESIGN.md §2.3); Exhaustive in --muted,
+   Standard, the default, a step quieter in --dim. The border is mixed with the list's sunken ground. */
 .ask__kind {
+	display: inline-flex;
+	align-items: center;
+	height: 20px;
 	padding: 0 var(--space-2);
-	border: 1px solid var(--line-strong);
-	border-radius: 999px;
-	color: var(--muted);
+	border: 1px solid color-mix(in srgb, var(--dim) 70%, var(--bg-sunken));
+	border-radius: var(--radius-1);
+	color: var(--dim);
 	font-size: var(--fs-label);
-	line-height: 20px;
+	line-height: 18px;
+	font-weight: 500;
 	white-space: nowrap;
 }
 .ask__kind--exhaustive {
-	border-color: transparent;
-	background: var(--tint-accent);
-	color: var(--text);
-	font-weight: 500;
+	border-color: color-mix(in srgb, var(--muted) 70%, var(--bg-sunken));
+	color: var(--muted);
 }
 .ask__kind:focus-visible {
 	outline: 2px solid var(--focus);

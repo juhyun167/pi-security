@@ -93,7 +93,8 @@ progress apart from the gray of what is done.
 | Stopped, abandoned, dismissed | muted; abandoned goals are hatched, not colored |
 
 Everything not in this table is neutral. Examples of neutral status words: the goal completion badges
-("Exhaustive" on `--tint-accent`, "Standard" outlined; the Goals card marks only Exhaustive, outlined in gray in the shape of the target use badge), the "New" pill of an unread finding, "Answered
+(a word outlined in its own color, in the shape of the target use badge: "Exhaustive" in `--muted`,
+"Standard" a step quieter in `--dim`; the Goals card marks only Exhaustive), the "New" pill of an unread finding, "Answered
 automatically", the kind of a component.
 
 **Code.** Syntax colors stay quiet so code never reads as a status: keys in the body color, strings a
@@ -412,10 +413,10 @@ Before something new ships, check it against this list. The goal completion badg
 confirmation (§7) is a worked example.
 
 1. **Does it carry a meaning from §2.3?** If not, it is neutral. The completion badge tells how a goal
-   is proved, not whether something is wrong, so it has no hue: Exhaustive is filled, Standard
-   outlined.
+   is proved, not whether something is wrong, so it has no hue: Exhaustive is outlined in `--muted`,
+   Standard a step quieter in `--dim`.
 2. **Is there already a form for it?** Reuse lists, pills, tags, and tokens before adding any. The
-   goal list reuses the sunken list of the rule rows; the badge reuses the pill shape.
+   goal list reuses the sunken list of the rule rows; the badge reuses the shape of the target use badge.
 3. **Is it said in words?** The badge is a word, with a hint that explains it.
 4. **Does it look the same in pi?** The same labels in the dialog, emphasized and muted as in the page.
 5. **Does it hold up narrow, from the keyboard, and with reduced motion?**
