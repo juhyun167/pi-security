@@ -40,9 +40,24 @@ ol {
 }
 button,
 input,
-select {
+select,
+textarea {
 	font: inherit;
 	color: inherit;
+}
+/* Code anywhere is in the code face (DESIGN.md §3.1), not the browser's own monospace: a place that
+   styles its code (prose, notices, messages) sets only its size and ground on top of this. */
+code,
+kbd,
+samp,
+pre {
+	font-family: var(--font-mono);
+	font-variant-ligatures: none;
+}
+code,
+kbd,
+samp {
+	font-size: 0.875em;
 }
 a {
 	color: inherit;
