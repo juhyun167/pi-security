@@ -149,8 +149,12 @@ export function usageSamples(db: Db, runId: number, max = 240): UsageSample[] {
 		// A database opened read-only before this version migrated it has no such table yet.
 		return [];
 	}
-	const step = Math.max(1, (rows.length - 1) / (max - 1));
-	const picked = rows.length <= max ? rows : Array.from({ length: max }, (_x, i) => rows[Math.min(rows.length - 1, Math.round(i * step))]!);
+	// A long run is thinned to every k-th row, k a power of two, and its last row: the rows kept stay
+	// the same as new ones are written (k changes only when the run doubles), so a live curve drawn
+	// from them does not change shape at every new row.
+	let k = 1;
+	while (Math.ceil(rows.length / k) + 1 > max) k *= 2;
+	const picked = k === 1 ? rows : rows.filter((_r, i) => i % k === 0 || i === rows.length - 1);
 	return picked.map((r) => ({ at: r.at, cost: r.cost, written: r.output, read: r.input + r.cache_write }));
 }
 

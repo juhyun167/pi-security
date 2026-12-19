@@ -14,7 +14,7 @@ import { Sankey, type SankeyNode, type SankeyPath } from "./sankey.tsx";
 import { ComponentTree, type Hover, NO_IDS } from "./tree.tsx";
 import { type IntentBrief, type Overview, SEVERITIES, type Severity } from "./types.ts";
 import { TARGET_USE_LABEL, waitsForWords } from "../../src/core/target-use.ts";
-import { blur, rateNow, type Rates, rates, smoothSegments } from "./curve.ts";
+import { between, blur, rateNow, type Rates, rates, smoothSegments } from "./curve.ts";
 import { concurrency, ROW_PX, rowAt, tickLabel, ticks, windowOf } from "./timeline.ts";
 
 const reduced = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -395,10 +395,48 @@ function order(shares: Overview["usage"]["shares"]) {
 const CURVE_W = 200;
 const CURVE_H = 44;
 
+type Line = Array<readonly [number, number]>;
+
+/** How long a changed curve takes to settle into its new line. */
+const EASE_MS = 700;
+
+/**
+ * The lines as drawn: when they change (a new reading, the run's time growing), each is eased from
+ * where it was to where it goes, read at the new points (curve.ts between), so the curve moves rather
+ * than jumps. Under reduced motion, it goes there at once.
+ */
+function useEased(lines: Line[]): Line[] {
+	const [shown, setShown] = useState(lines);
+	const drawn = useRef(lines);
+	const sig = lines.map((l) => l.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ")).join("|");
+	useEffect(() => {
+		const from = drawn.current;
+		if (reduced() || from.length !== lines.length) {
+			drawn.current = lines;
+			setShown(lines);
+			return;
+		}
+		const t0 = performance.now();
+		let raf = 0;
+		const frame = (now: number) => {
+			const t = Math.min(1, (now - t0) / EASE_MS);
+			const e = 1 - (1 - t) ** 3;
+			const next = lines.map((l, k) => between(from[k]!, l, e));
+			drawn.current = next;
+			setShown(next);
+			if (t < 1) raf = requestAnimationFrame(frame);
+		};
+		raf = requestAnimationFrame(frame);
+		return () => cancelAnimationFrame(raf);
+	}, [sig]);
+	return shown;
+}
+
 /**
  * A rate over the run as one smooth line (DESIGN.md §5.5): how fast, not how much of a whole, so it
  * says as much after a day as after an hour. One total is a line over a fading ground, with a dot at
- * its end while the run is live; two are stacked, the first below in the dimmer fill.
+ * its end while the run is live; two are stacked, the first below in the dimmer fill. A change is
+ * eased in (useEased), so a live curve moves smoothly.
  */
 function Curve({ r, label, live }: { r: Rates; label: string; live?: boolean }) {
 	const sums = r.x.map((_x, k) => r.layers.reduce((n, l) => n + l[k]!, 0));
@@ -410,8 +448,8 @@ function Curve({ r, label, live }: { r: Rates; label: string; live?: boolean }) 
 		return [[points[0]![0] - (points[1]![0] - points[0]![0]) / 2, points[0]![1]] as const, ...points, [CURVE_W, points.at(-1)![1]] as const];
 	};
 	const d = (points: ReadonlyArray<readonly [number, number]>) => `M${points[0]![0].toFixed(2)},${points[0]![1].toFixed(2)}${smoothSegments(points)}`;
-	const lower = line(r.layers[0]!);
-	const upper = r.layers.length > 1 ? line(sums) : undefined;
+	const target = r.layers.length > 1 ? [line(r.layers[0]!), line(sums)] : [line(r.layers[0]!)];
+	const [lower, upper] = useEased(target) as [Line, Line | undefined];
 	const floor = `L${CURVE_W},${CURVE_H}L${lower[0]![0].toFixed(2)},${CURVE_H}Z`;
 	const back = [...lower].reverse();
 	return (

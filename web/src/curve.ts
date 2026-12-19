@@ -84,29 +84,69 @@ export interface Rates {
 const MIN_POINTS = 6;
 const MIN_SPAN_MS = 3 * 60_000;
 
+/** Widths of a step of the curve: round times, so the steps stay where they are while the run grows. */
+const STEPS_MS = [15, 30, 60, 120, 180, 300, 600, 900, 1200, 1800, 3600, 7200, 10800, 21600, 43200, 86400].map((s) => s * 1000);
+
 /**
- * Totals over time as rates per minute, in `bins` equal steps from `from` to `to`. The time before
- * the first reading is left out (nothing was read then), the time after the last one counts as
- * nothing spent. Undefined while there is too little to draw.
+ * The time after the last reading that is still waiting for the next one (readings are kept every
+ * half minute, so one is due): it is left out rather than counted as nothing spent, or the end of a
+ * live curve would sink between readings and jump back at each one.
+ */
+export const READING_DUE_MS = 75_000;
+
+/**
+ * Totals over time as rates per minute, in steps of a round width (at most `bins` of them from `from`
+ * to `to`), laid on a grid that starts at `from`: while the run grows the steps stay put and only the
+ * last one changes, so the curve does not shift as a whole every second. The time before the first
+ * reading is left out (nothing was read then); after the last one, the time while the next is due is
+ * left out too, and longer quiet counts as nothing spent. Undefined while there is too little to draw.
  */
 export function rates(totals: ReadonlyArray<readonly Reading[]>, from: number, to: number, bins = 48): Rates | undefined {
 	const first = totals[0];
 	if (!first || first.length < 2 || to - from <= 0) return undefined;
 	const start = Math.max(from, first[0]!.t);
 	if (to - start < MIN_SPAN_MS) return undefined;
-	const step = (to - from) / bins;
+	const lastRead = Math.max(...totals.map((r) => r.at(-1)?.t ?? from));
+	const end = to - lastRead <= READING_DUE_MS ? Math.min(to, lastRead) : to;
+	const step = STEPS_MS.find((s) => s * bins >= to - from) ?? (to - from) / bins;
 	const x: number[] = [];
 	const raw: number[][] = totals.map(() => []);
-	for (let k = 0; k < bins; k++) {
-		const a = from + k * step;
-		const b = a + step;
-		if (b <= start) continue;
+	for (let a = from + Math.floor((start - from) / step) * step; a < end; a += step) {
 		const lo = Math.max(a, start);
+		const b = Math.min(a + step, end);
+		if (b - lo < 1000) continue;
 		x.push(((lo + b) / 2 - from) / (to - from));
 		totals.forEach((r, l) => raw[l]!.push(Math.max(0, (totalAt(r, b) - totalAt(r, lo)) / ((b - lo) / 60_000))));
 	}
 	if (x.length < MIN_POINTS) return undefined;
 	return { x, layers: raw.map((r) => blur(r, 1.6)) };
+}
+
+type Point = readonly [number, number];
+
+/**
+ * The heights of a drawn line at other places along it: straight between its points, and level past
+ * its ends. A curve that changes is eased from the old line read at the new points, so points that
+ * are new grow out of the old end instead of jumping in.
+ */
+export function heightsAt(line: readonly Point[], xs: readonly number[]): number[] {
+	return xs.map((x) => {
+		if (!line.length) return 0;
+		if (x <= line[0]![0]) return line[0]![1];
+		const last = line[line.length - 1]!;
+		if (x >= last[0]) return last[1];
+		let hi = 1;
+		while (line[hi]![0] < x) hi++;
+		const [x0, y0] = line[hi - 1]!;
+		const [x1, y1] = line[hi]!;
+		return x1 === x0 ? y1 : y0 + ((y1 - y0) * (x - x0)) / (x1 - x0);
+	});
+}
+
+/** The line `t` of the way (0 to 1) from `from` to `to`, at the places of `to`. */
+export function between(from: readonly Point[], to: readonly Point[], t: number): Point[] {
+	const old = heightsAt(from, to.map((p) => p[0]));
+	return to.map(([x, y], k) => [x, old[k]! + (y - old[k]!) * t] as const);
 }
 
 /** What was spent per minute over the last `windowMs` before `to`. */

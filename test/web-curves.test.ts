@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { addPlannerUsage, setLiveWorkerUsage, usageSamples } from "../src/core/runs.ts";
 import { overview } from "../src/web/api.ts";
-import { blur, rateNow, rates, smoothSegments } from "../web/src/curve.ts";
+import { between, blur, heightsAt, rateNow, READING_DUE_MS, rates, smoothSegments } from "../web/src/curve.ts";
 import { concurrency, rowAt, tickLabel, ticks, windowOf } from "../web/src/timeline.ts";
 import { activeRun, tempDb } from "./helpers.ts";
 
@@ -67,14 +67,15 @@ test("totals over time become rates per minute; the time before the first readin
 	// Two dollars a minute for an hour, read every half minute.
 	const steady = Array.from({ length: 121 }, (_x, i) => ({ t: i * 30_000, v: i }));
 	const r = rates([steady], 0, 60 * MIN)!;
-	assert.equal(r.x.length, 48);
+	// An hour in steps of a round width: two minutes (75 seconds would make 48), so 30 of them.
+	assert.equal(r.x.length, 30);
 	for (const v of r.layers[0]!) assert.ok(Math.abs(v - 2) < 1e-6, `2 a minute, got ${v}`);
 	assert.ok(Math.abs(rateNow(steady, 60 * MIN)! - 2) < 1e-9);
 
 	// Readings that begin 30 minutes into the run (it was started before they were kept): nothing is drawn before.
 	const late = steady.slice(60);
 	const half = rates([late], 0, 60 * MIN)!;
-	assert.ok(half.x[0]! >= 0.5 && half.x.length === 24, "only the second half");
+	assert.ok(half.x[0]! >= 0.5 && half.x.length === 15, "only the second half");
 	// Nothing read after the last reading means nothing was spent: the rate falls to zero.
 	const quiet = rates([steady], 0, 120 * MIN)!;
 	assert.ok(quiet.layers[0]!.at(-1)! < 1e-6);
@@ -86,6 +87,31 @@ test("totals over time become rates per minute; the time before the first readin
 	// Two totals are evened out alike and keep their order.
 	const two = rates([steady, steady.map((s) => ({ t: s.t, v: s.v / 2 }))], 0, 60 * MIN)!;
 	assert.ok(Math.abs(two.layers[1]![10]! - 1) < 1e-6);
+});
+
+test("a live curve keeps its steps while the run grows, and waits for a reading that is due", () => {
+	const steady = Array.from({ length: 61 }, (_x, i) => ({ t: i * 30_000, v: i }));
+	// A second later the steps are where they were: the same places in time, the same rates.
+	const at = (to: number) => {
+		const r = rates([steady], 0, to)!;
+		return r.x.map((x, k) => [Math.round(x * to), Math.round(r.layers[0]![k]! * 1e6)]);
+	};
+	assert.deepEqual(at(30 * MIN + 21_000), at(30 * MIN + 20_000), "nothing moves between two readings");
+	// 20 s after the last reading the next is still due: the end keeps the rate, it does not sink.
+	const r = rates([steady], 0, 30 * MIN + 20_000)!;
+	assert.ok(Math.abs(r.layers[0]!.at(-1)! - 2) < 0.05, `the end stays near 2 a minute, got ${r.layers[0]!.at(-1)}`);
+	// Quiet for longer than a reading takes: that time counts as nothing spent.
+	const quiet = rates([steady], 0, 30 * MIN + READING_DUE_MS + 10 * MIN)!;
+	assert.ok(quiet.layers[0]!.at(-1)! < 0.1);
+});
+
+test("a changed curve is eased from the old line, read at the new points", () => {
+	const old = [[0, 10], [10, 20]] as const;
+	assert.deepEqual(heightsAt(old, [-5, 0, 5, 10, 15]), [10, 10, 15, 20, 20], "straight between points, level past the ends");
+	const next = [[0, 0], [10, 0], [20, 40]] as const;
+	assert.deepEqual(between(old, next, 0), [[0, 10], [10, 20], [20, 20]], "at the start: the old line, a new point grows out of its end");
+	assert.deepEqual(between(old, next, 1), [[0, 0], [10, 0], [20, 40]]);
+	assert.deepEqual(between(old, next, 0.5), [[0, 5], [10, 10], [20, 30]]);
 });
 
 test("the run's totals are kept over time as usage is written, one row per half minute", () => {
@@ -105,10 +131,16 @@ test("the run's totals are kept over time as usage is written, one row per half 
 		const insert = t.db.prepare("INSERT OR REPLACE INTO run_usage_samples(run_id, bucket, at, cost, input, output, cache_read, cache_write) VALUES (?,?,?,?,0,0,0,0)");
 		for (let i = 0; i < 1000; i++) insert.run(run.id, i, new Date(i * 30_000).toISOString(), i);
 		const thin = usageSamples(t.db, run.id, 100);
-		assert.equal(thin.length, 100);
+		// Every 16th of 1000 rows, and the last: 64. At most `max`, and never fewer than half of it.
+		assert.equal(thin.length, 64);
 		assert.equal(thin[0]!.cost, 0);
 		assert.equal(thin.at(-1)!.cost, usageSamples(t.db, run.id, 5000).at(-1)!.cost);
 		for (let i = 1; i < thin.length; i++) assert.ok(thin[i]!.at >= thin[i - 1]!.at);
+		// A new row keeps the rows already kept: only the end changes.
+		insert.run(run.id, 1000, new Date(1000 * 30_000).toISOString(), 1000);
+		const grown = usageSamples(t.db, run.id, 100);
+		assert.deepEqual(grown.slice(0, -1), thin.slice(0, -1));
+		assert.deepEqual(grown.at(-1), usageSamples(t.db, run.id, 5000).at(-1));
 	} finally {
 		t.cleanup();
 	}
