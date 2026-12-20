@@ -3050,6 +3050,33 @@ test("auto mode: a run paused by a model API failure is resumed by itself, but n
 	}
 });
 
+test("auto mode: /security-review pause while it waits to try again pauses the run for good", async () => {
+	const t = await setup();
+	try {
+		await t.activate();
+		await t.command("auto on");
+		t.controller.autoWaitMs = 40;
+		await t.controller.engine.pauseForFailure("the model API failed for the planner: 429 rate limit");
+		assert.match(t.notes.join("\n"), /is resumed in under 1 min \(try 1 of 6\)/);
+		await t.command("pause");
+		assert.match(t.notes.at(-1)!, /run #\d+ stays paused: auto mode no longer resumes it/);
+		const reason = pauseReason(t.db(), t.runId())!;
+		assert.equal(reason.failure, false, "the pause is the user's now");
+		assert.match(events(t, "run_status").at(-1)!, /run paused: by the user, while it was paused because the model API failed/);
+		// Well past the wait: still paused.
+		await sleep(150);
+		assert.ok(isPaused(getRun(t.db(), t.runId())!));
+		// Asked again: it is simply paused.
+		await t.command("pause");
+		assert.match(t.notes.at(-1)!, /is already paused/);
+		// The user's resume goes on as from any pause.
+		await t.command("resume");
+		assert.ok(!isPaused(getRun(t.db(), t.runId())!));
+	} finally {
+		await t.cleanup();
+	}
+});
+
 test("auto mode can be the default of new runs, or chosen for the next run before it starts", async () => {
 	const t = await setup();
 	try {

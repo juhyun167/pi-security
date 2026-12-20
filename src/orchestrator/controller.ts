@@ -54,6 +54,7 @@ import {
 	pauseReason,
 	SCHEDULED_PAUSE,
 	scheduledPauseTakesOver,
+	userPauseTakesOver,
 	setPauseDue,
 	listIntents,
 	maxEventId,
@@ -2722,6 +2723,16 @@ export class SecurityReviewController {
 		const live = getLiveRun(db);
 		if (!live) throw new Error("there is no live run to pause");
 		if (isPaused(live)) {
+			// Paused by the model API's failure, and auto mode may be waiting to try again: from now on the
+			// pause is the user's, and nothing resumes it but the user. Recorded in the database, so a timer
+			// in another pi session that drives the run finds it so too.
+			if (userPauseTakesOver(db, live.id)) {
+				if (this.runId === live.id) this.autoStop();
+				this.refresh(true);
+				const why = live.auto_mode ? "auto mode no longer resumes it" : "the pause is yours now";
+				ctx.ui.notify(`pi-security: run #${live.id} stays paused: ${why}. /security-review resume [message] continues it.`, "info");
+				return;
+			}
 			ctx.ui.notify(`pi-security: run #${live.id} is already paused. /security-review resume [message] continues it.`, "info");
 			return;
 		}

@@ -370,6 +370,20 @@ export function scheduledPauseTakesOver(db: Db, runId: number): boolean {
 	});
 }
 
+/**
+ * The user paused a run that the model API's failure had already paused: the pause is the user's from
+ * here on, so auto mode's next try does not resume it (it goes on only for a failure pause), and a
+ * scheduled pause has nothing left to do. False when the run is not paused by a failure.
+ */
+export function userPauseTakesOver(db: Db, runId: number): boolean {
+	return transaction(db, () => {
+		if (!pauseReason(db, runId)?.failure) return false;
+		db.prepare("UPDATE runs SET pause_due_at = NULL WHERE id = ?").run(runId);
+		addEvent(db, runId, "run_status", "user", `run paused: by the user, while it was paused because ${MODEL_API_PAUSE}`);
+		return true;
+	});
+}
+
 // ── continuing an ended run (docs/DESIGN.md §32) ─────────────────
 
 export interface Continuation {

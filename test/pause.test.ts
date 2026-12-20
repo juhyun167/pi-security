@@ -22,6 +22,7 @@ import {
 	pauseReason,
 	SCHEDULED_PAUSE,
 	scheduledPauseTakesOver,
+	userPauseTakesOver,
 	setPauseDue,
 	setRunStatus,
 	queueIntents,
@@ -300,6 +301,23 @@ test("the run's status tells the thinking level of each model: its suffix, else 
 		assert.deepEqual(runStatus(t.db, run.id).models.thinking, { planner: "high", workers: ["low"] });
 		setRunStatus(t.db, run.id, "completed", "system", "done");
 		assert.equal(runStatus(t.db, run.id).models.thinking.planner, "high", "kept after the run ended");
+	} finally {
+		t.cleanup();
+	}
+});
+
+test("the user's pause takes over a pause the model API's failure made, once, and not another pause", () => {
+	const t = tempDb();
+	try {
+		const { run } = activeRun(t.db, t.dir);
+		assert.ok(!userPauseTakesOver(t.db, run.id), "the run is not paused");
+		setPauseDue(t.db, run.id, new Date(Date.now() + 3_600_000), "user");
+		setRunPaused(t.db, run.id, "system", `${MODEL_API_PAUSE} for the planner: 429`);
+		assert.ok(userPauseTakesOver(t.db, run.id));
+		const reason = pauseReason(t.db, run.id)!;
+		assert.deepEqual([reason.failure, reason.scheduled], [false, false], "nothing resumes it but the user");
+		assert.equal(getRun(t.db, run.id)!.pause_due_at, null, "a scheduled pause has nothing left to do");
+		assert.ok(!userPauseTakesOver(t.db, run.id), "once");
 	} finally {
 		t.cleanup();
 	}

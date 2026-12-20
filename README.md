@@ -89,7 +89,7 @@ The web UI needs no access key: it listens on all network interfaces (`0.0.0.0`)
 
 - A question (new rules, a decision the planner asks for, what a continued run adds) waits 30 seconds for you, in pi and in the web UI. If nobody answers, a reviewer model answers in your place by what you wrote: your request, the confirmed scope, and your later directions. It approves rule changes unless they cross a limit you stated in so many words, and it keeps a goal unless the records show the goal is technically out of reach.
 - A login nobody answers within 30 seconds counts as not possible for now, and is not asked for again until you answer something or type a message.
-- A run paused by a model API failure is resumed by itself after 1, 2, 5, 10, and 15 minutes, up to six times; a refused key or an empty balance is not retried.
+- A run paused by a model API failure is resumed by itself after 1, 2, 5, 10, and 15 minutes, up to six times; a refused key or an empty balance is not retried. `/security-review pause` while it waits keeps the run paused until you resume it.
 - Every automatic decision is recorded with its reason and listed in the run's report. No fixed list of forbidden changes backs the reviewer: write the limits that matter to you into the request (for example "only staging.example.com; production must not be touched"). There is no cost limit either.
 
 `ctrl+\` opens the control panel (setting `panelShortcut`). It shows the plan, tasks, findings, and rules, and lets you switch individual rules on and off.
