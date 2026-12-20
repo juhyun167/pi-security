@@ -3,7 +3,8 @@
 // server, that IDA starts with the user's license, and that pi-security can talk to it. The server's
 // environment is prepared in pi-security's IDA directory, so workers later start quickly; the test's
 // own ida-nexus state lives in a temporary directory and is removed afterwards.
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { IdaAvailability } from "./install.ts";
@@ -44,8 +45,23 @@ export async function idaSelfTest(a: Extract<IdaAvailability, { ok: true }>, roo
 		const deadline = Date.now() + 10_000;
 		while (ownedIda(tmp).length && Date.now() < deadline) await new Promise((r) => setTimeout(r, 250));
 		await endIda(ownedIda(tmp), tmp, 3000);
-		// Windows: files of a process that just ended may stay locked for a moment.
-		rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+		// Windows: files of a process that just ended may stay locked for a few seconds. Cleanup must
+		// never throw here: an exception from `finally` would replace the test's result.
+		await removeTemp(tmp);
+	}
+}
+
+/** Retries on any error for up to `budgetMs`; a directory that still cannot be removed is left in the OS temp dir. */
+export async function removeTemp(dir: string, budgetMs = 15_000): Promise<boolean> {
+	const deadline = Date.now() + budgetMs;
+	for (let delay = 250; ; delay = Math.min(delay * 2, 2000)) {
+		try {
+			await rm(dir, { recursive: true, force: true });
+			return true;
+		} catch {
+			if (Date.now() + delay > deadline) return false;
+			await new Promise((r) => setTimeout(r, delay));
+		}
 	}
 }
 
