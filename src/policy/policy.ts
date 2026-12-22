@@ -186,13 +186,20 @@ export function storedPolicy(input: PolicyInput): Policy {
 	return policy;
 }
 
+/** Models send "", null, or [] for a field they mean to leave out; those count as not given. */
+function withoutEmptyFields(rule: PolicyRuleInput): PolicyRuleInput {
+	const given = <T>(v: T): T | undefined => (v === null || (typeof v === "string" && !v.trim()) || (Array.isArray(v) && !v.length) ? undefined : v);
+	return { ...rule, host: given(rule.host), cidr: given(rule.cidr), ports: given(rule.ports), methods: given(rule.methods), paths: given(rule.paths) };
+}
+
 /** Validate and normalize a policy, assigning rule ids R1, R2, ... in input order. */
 export function validatePolicy(input: PolicyInput): Policy {
 	if (!input || !Array.isArray(input.rules)) fail("rules must be an array");
 	if (input.rules.length > MAX_RULES) fail(`at most ${MAX_RULES} rules`);
-	const rules = input.rules.map((r, i): PolicyRule => {
+	const rules = input.rules.map((raw, i): PolicyRule => {
 		const where = `rules[${i}]`;
-		if (!r || typeof r !== "object") fail(`${where} must be an object`);
+		if (!raw || typeof raw !== "object") fail(`${where} must be an object`);
+		const r = withoutEmptyFields(raw);
 		if (r.effect !== "allow" && r.effect !== "deny") fail(`${where}.effect must be "allow" or "deny"`);
 		if (RETIRED_ACTIONS.includes(String(r.action)))
 			fail(`${where}.action "${r.action}": file rules are not supported; local file access is not restricted by the policy. Remove this rule (put a file-handling requirement in advisories if the user stated one).`);
@@ -216,7 +223,7 @@ export function validatePolicy(input: PolicyInput): Policy {
 			const rule: PolicyRule = { id, effect: r.effect, action: r.action };
 			if (r.host !== undefined) rule.host = validHost(String(r.host));
 			if (r.cidr !== undefined) rule.cidr = parseCidr(String(r.cidr)).text;
-			if (r.ports !== undefined && r.ports !== null && String(r.ports).trim() !== "") {
+			if (r.ports !== undefined) {
 				parsePorts(String(r.ports));
 				rule.ports = String(r.ports).replace(/\s+/g, "");
 			}

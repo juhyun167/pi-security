@@ -10,6 +10,7 @@ import { Callout, Inline, SeverityBadge, Spinner, Statement, type StatementPart,
 import { categoryName, clock, clockDay, COMPLETION, duration, localTime, METHOD_NAME, plural, RUN_STATUS, runTime, SEVERITY_NAME } from "./format.ts";
 import { FINDING_FAMILIES, type FindingFamily } from "../../src/report/types.ts";
 import { href, onLink } from "./router.ts";
+import { ringArcs } from "./ring.ts";
 import { Sankey, type SankeyNode, type SankeyPath } from "./sankey.tsx";
 import { ComponentTree, type Hover, NO_IDS } from "./tree.tsx";
 import { type IntentBrief, type Overview, SEVERITIES, type Severity } from "./types.ts";
@@ -203,17 +204,19 @@ function Card(props: { title: string; note?: string; span: 5 | 6 | 7 | 12; child
  */
 const FindingsCard = memo(function FindingsCard({ o }: { o: Overview }) {
 	const total = SEVERITIES.reduce((n, s) => n + o.findings.severity[s], 0);
-	const R = 46;
+	const R = 49;
 	const C = 2 * Math.PI * R;
-	const gap = total > 1 ? 3 : 0;
-	// Each severity's arc: where it starts on the ring and how long it is.
-	let turn = 0;
-	const arcs = SEVERITIES.filter((s) => o.findings.severity[s]).map((s) => {
-		const len = (o.findings.severity[s] / total) * C;
-		const arc = { s, at: turn, len: Math.max(0.5, len - gap) };
-		turn += len;
-		return arc;
-	});
+	// 11: the stroke width of .donut__seg.
+	const arcs = ringArcs(
+		SEVERITIES.map((s) => o.findings.severity[s]),
+		C,
+		11,
+		4,
+	).map((a) => ({ ...a, s: SEVERITIES[a.i]! }));
+	// The severity pointed at, on the ring or in the legend: its arc stands out and the middle counts it.
+	const [pointed, setPointed] = useState<Severity>();
+	const hot = pointed && o.findings.severity[pointed] ? pointed : undefined;
+	const point = (s: Severity) => ({ onPointerEnter: () => setPointed(s), onPointerLeave: () => setPointed(undefined) });
 	const confirmed = SEVERITIES.reduce((n, s) => n + o.confidence[s].confirmed, 0);
 	const open = SEVERITIES.filter((s) => o.confidence[s].likely + o.confidence[s].disputed);
 	const toCheck = total - confirmed;
@@ -230,10 +233,10 @@ const FindingsCard = memo(function FindingsCard({ o }: { o: Overview }) {
 	return (
 		<Card title="Findings" note="By severity" span={12} class="sumf">
 			<div class="sumf__body">
-				<svg viewBox="0 0 120 120" class="donut__chart" role="img" aria-label={`${total} findings by severity`}>
+				<svg viewBox="0 0 120 120" class={`donut__chart${hot ? " donut__chart--hot" : ""}`} role="img" aria-label={`${total} findings by severity`}>
 					<circle cx="60" cy="60" r={R} class="donut__track" />
 					{arcs.map((arc, i) => (
-						<circle key={arc.s} cx="60" cy="60" r={R} class={`donut__seg sevstroke--${arc.s}`} style={{ "--len": `${arc.len}`, "--rest": `${C}`, "--at": `${-arc.at}`, "--i": String(i) }} />
+						<circle key={arc.s} cx="60" cy="60" r={R} class={`donut__seg sevstroke--${arc.s}${hot === arc.s ? " donut__seg--on" : ""}`} {...point(arc.s)} style={{ "--len": `${arc.len}`, "--rest": `${C}`, "--at": `${-arc.at}`, "--i": String(i) }} />
 					))}
 					{/* A finding recorded while the page is open: a ring leaves the arc of its severity and fades. */}
 					{arcs
@@ -248,18 +251,23 @@ const FindingsCard = memo(function FindingsCard({ o }: { o: Overview }) {
 								style={{ "--len": `${arc.len}`, "--rest": `${C}`, "--at": `${-arc.at}` }}
 							/>
 						))}
-					<text x="60" y="64" class={`donut__n${total >= 100 ? " donut__n--long" : ""}${risen.has("total") ? " donut__n--up" : ""}`}>
+					<text x="60" y="64" class={`donut__n${hot ? " donut__n--off" : ""}${total >= 100 ? " donut__n--long" : ""}${risen.has("total") ? " donut__n--up" : ""}`}>
 						{/* Its own component: while it counts up, only the number renders again. */}
 						<Count n={total} />
 					</text>
+					{hot && (
+						<text x="60" y="64" class={`donut__n${o.findings.severity[hot] >= 100 ? " donut__n--long" : ""}`}>
+							{o.findings.severity[hot]}
+						</text>
+					)}
 					<text x="60" y="82" class="donut__of">
-						{total === 1 ? "finding" : "findings"}
+						{hot ? SEVERITY_NAME[hot].toLowerCase() : total === 1 ? "finding" : "findings"}
 					</text>
 				</svg>
 				<ul class="donut__legend">
 					{SEVERITIES.map((s) => (
 						<li key={s} class={o.findings.severity[s] ? undefined : "donut__zero"}>
-							<a href={findingsHref({ sev: s })} onClick={onLink}>
+							<a href={findingsHref({ sev: s })} onClick={onLink} {...point(s)} onFocus={() => setPointed(s)} onBlur={() => setPointed(undefined)}>
 								<span class={`sq sevfill--${s}`} aria-hidden="true" />
 								{SEVERITY_NAME[s]}
 								<strong class={`num${risen.has(s) ? " count--up" : ""}`}>{o.findings.severity[s]}</strong>

@@ -48,7 +48,7 @@ export function SeverityBadge({ severity, aside = false }: { severity: Severity;
 	return <span class={`sev sev--${aside ? "aside" : severity}`}>{SEVERITY_NAME[severity]}</span>;
 }
 
-export const SEVERITY_BAR: Record<Severity, string> = { critical: "var(--red)", high: "var(--red)", medium: "var(--yellow)", low: "var(--line-control)", info: "var(--line)" };
+export const SEVERITY_BAR: Record<Severity, string> = { critical: "var(--red)", high: "var(--red)", medium: "var(--yellow)", low: "var(--line-control)", info: "var(--line-strong)" };
 
 /** Text with its `code` spans as elements (highlight.ts codeSpans); `plain` renders the text between them. */
 export function Inline({ text, plain }: { text: string; plain?: (text: string, key: number) => ComponentChildren }) {

@@ -51,6 +51,22 @@ function failureText(r: DelegationResponse): string {
 	return parts.filter(Boolean).join("; ");
 }
 
+/** The model API returned an error during the round. */
+function sawApiError(r: DelegationResponse): boolean {
+	return (r.providerDiagnostics?.errorCount ?? 0) > 0 || !!r.providerDiagnostics?.lastError;
+}
+
+/**
+ * pi-subagents fails a run whose last reply has no text. A planner round works through its tools and its
+ * reply is not read, so such a round has ended normally. The same message with another stop reason
+ * ("after terminal assistant stopReason …") is a real failure.
+ */
+const EMPTY_OUTPUT = /^Subagent produced no output(?: \(possible model cold-start or empty response\))?\.?$/;
+
+function onlyEmptyOutput(r: DelegationResponse): boolean {
+	return r.status === "failed" && !sawApiError(r) && EMPTY_OUTPUT.test((r.error ?? "").trim());
+}
+
 export class DelegationRunner implements RoundRunner {
 	private readonly pi: ExtensionAPI;
 	private readonly opts: DelegationOptions;
@@ -101,9 +117,9 @@ export class DelegationRunner implements RoundRunner {
 				if (r?.requestId !== identity.requestId) return;
 				const usage = usageOf(r.usage);
 				const common = { ...(usage ? { usage } : {}), ...(r.model ? { model: r.model } : {}), ...(r.runId ? { id: r.runId } : {}) };
-				if (r.status === "completed") finish({ status: "completed", ...common });
+				if (r.status === "completed" || onlyEmptyOutput(r)) finish({ status: "completed", ...common });
 				else if (r.status === "cancelled" || r.status === "interrupted") finish({ status: "cancelled", ...common });
-				else finish({ status: "failed", error: failureText(r), ...common });
+				else finish({ status: "failed", error: failureText(r), ...(sawApiError(r) ? { apiError: true } : {}), ...common });
 			}),
 		);
 		this.pi.events.emit(REQUEST_EVENT, {

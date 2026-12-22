@@ -51,7 +51,9 @@ import {
 	isLive,
 	isPaused,
 	pauseDue,
+	pauseFailure,
 	pauseReason,
+	PLANNER_ROUND_FAILED,
 	SCHEDULED_PAUSE,
 	scheduledPauseTakesOver,
 	userPauseTakesOver,
@@ -2810,10 +2812,11 @@ export class SecurityReviewController {
 			this.adopted = true;
 		}
 		const wasPaused = isPaused(live);
+		const failure = pauseFailure(pauseReason(db, live.id)?.reason ?? "") === PLANNER_ROUND_FAILED ? "a failed planner round" : "a model API failure";
 		let held: NodeRow[];
 		this.engine.resuming = true;
 		try {
-			if (wasPaused) setRunResumed(db, live.id, by === "auto" ? "system" : "user", by === "auto" ? "by auto mode, after a model API failure" : message ? "by the user, with a message" : "by the user");
+			if (wasPaused) setRunResumed(db, live.id, by === "auto" ? "system" : "user", by === "auto" ? `by auto mode, after ${failure}` : message ? "by the user, with a message" : "by the user");
 			await this.enterMode(getRun(db, live.id)!);
 			await this.engine.reconcileWorkers();
 			// Workers stopped before pause existed: their intents failed only because of the stop.
@@ -2851,7 +2854,7 @@ export class SecurityReviewController {
 		});
 		this.rounds.trigger({
 			force: true,
-			notice: `The run was ${wasPaused ? (by === "auto" ? "paused after a model API failure and auto mode resumed it" : "paused and the user resumed it") : "taken up again in another pi session"}.${
+			notice: `The run was ${wasPaused ? (by === "auto" ? `paused after ${failure} and auto mode resumed it` : "paused and the user resumed it") : "taken up again in another pi session"}.${
 				lines.length ? ` These intents were held, not failed; they continue as they were, do not re-plan, split, or resume them: ${lines.join("; ")}.` : ""
 			}${changes.length ? ` pi-security.json was changed meanwhile: ${changes.join("; ")}.` : ""}${hint ? ` The user gave a direction with it (hint #${hint}): ${truncate(message, 600)}` : ""}`,
 		});

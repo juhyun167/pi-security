@@ -3,7 +3,7 @@ import type { Db } from "../core/db.ts";
 import { blockCursor, getEnforcement, getPolicy } from "../core/policy-store.ts";
 import { needsInspection } from "../policy/policy.ts";
 import { clockWords } from "../core/pause-schedule.ts";
-import { countOpenGoals, getRun, intentCounts, isPaused, listGoals, pauseReason, severityCounts, type RunRow } from "../core/store.ts";
+import { countOpenGoals, getRun, intentCounts, isPaused, listGoals, pauseFailure, pauseReason, severityCounts, type RunRow } from "../core/store.ts";
 
 export type Phase = "planner" | "awaiting_user" | "idle";
 
@@ -66,8 +66,8 @@ export function footerRender(db: Db, runId: number, opts: FooterOpts): { spin: b
 		// Nothing runs while paused (docs/DESIGN.md §31).
 		// A pause the user did not ask for says why (docs/DESIGN.md §35).
 		const pause = pauseReason(db, runId);
-		const failed = pause?.failure;
-		const rest = [failed ? color("warning", "paused: the model API failed") : pause?.scheduled ? "paused as scheduled" : "paused", color("dim", "/security-review resume [message] continues"), `goals ${resolved}/${goals.length}`, findings ? `F ${findings}` : "", hint]
+		const failed = pause && pauseFailure(pause.reason);
+		const rest = [failed ? color("warning", `paused: ${failed}`) : pause?.scheduled ? "paused as scheduled" : "paused", color("dim", "/security-review resume [message] continues"), `goals ${resolved}/${goals.length}`, findings ? `F ${findings}` : "", hint]
 			.filter(Boolean)
 			.join(" · ");
 		return { spin: false, render: () => `${tag(0)} · ${rest}` };

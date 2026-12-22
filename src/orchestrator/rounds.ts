@@ -11,7 +11,7 @@ import { nodeLabel } from "../core/refs.ts";
 import { beginRound, endRound, openLeads, openRound, pendingRequests, renderNotes, setRoundSession } from "../core/rounds.ts";
 import { addPlannerUsage, type Usage } from "../core/runs.ts";
 import { maintainFolds } from "../core/digest.ts";
-import { countOpenGoals, getRun, intentCounts, isLive, isPaused, listContinuations, listGoals, listIntents, MODEL_API_PAUSE, type RunRow, setRunStatus, truncate } from "../core/store.ts";
+import { countOpenGoals, getRun, intentCounts, isLive, isPaused, listContinuations, listGoals, listIntents, MODEL_API_PAUSE, PLANNER_ROUND_FAILED, type RunRow, setRunStatus, truncate } from "../core/store.ts";
 import { roundMessage, roundRequest, stallMessage } from "../prompts.ts";
 import type { Engine } from "./engine.ts";
 
@@ -27,6 +27,8 @@ export const ROUND_ENDING_MS = 60_000;
 export interface RoundResult {
 	status: "completed" | "failed" | "cancelled";
 	error?: string;
+	/** The round failed and the model API returned errors during it; other failures leave it out. */
+	apiError?: boolean;
 	usage?: Usage;
 	model?: string;
 	/** The runner's id of the agent run, for the record. */
@@ -315,7 +317,7 @@ export class PlannerRounds {
 				endRound(db, row.id, "failed");
 				this.triggers.restore(taken);
 				if (stall) this.stallNote = stall;
-				await this.roundFailed(run.id, `the planner's round could not start: ${(error as Error).message}`);
+				await this.roundFailed(run.id, `${PLANNER_ROUND_FAILED}: it could not start: ${(error as Error).message}`);
 				return;
 			}
 			const round: ActiveRound = { id: row.id, n: row.round, runId: run.id, startedAt: Date.now(), timeoutMs, taken, cancel: handle.cancel };
@@ -360,7 +362,7 @@ export class PlannerRounds {
 		}
 		if (outcome === "failed") {
 			this.triggers.restore(round.taken);
-			return void (await this.roundFailed(run.id, `${MODEL_API_PAUSE} for the planner: ${truncate(result.error ?? "unknown error", 300)}`));
+			return void (await this.roundFailed(run.id, `${result.apiError ? `${MODEL_API_PAUSE} for the planner` : PLANNER_ROUND_FAILED}: ${truncate(result.error ?? "unknown error", 300)}`));
 		}
 		this.failed = 0;
 		// Workers stopped from outside while the round ran: the run pauses now that it has ended.

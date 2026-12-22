@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Findings ring mockup</title>
+<link rel="stylesheet" href="../web/styles/tokens.css">
+<link rel="stylesheet" href="../web/styles/fonts.css">
+<style>
+*{box-sizing:border-box}
+body{margin:0;padding:32px;background:var(--bg-page);color:var(--text);font:14px/1.5 var(--font-sans)}
+main{max-width:1120px;margin:auto}
+h1{font:700 24px/1.3 var(--font-display);margin:0 0 4px}
+p{margin:0;color:var(--muted)}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin:20px 0}
+button{font:inherit;color:var(--muted);background:var(--bg-raised);border:0;border-radius:8px;padding:6px 14px;cursor:pointer}
+button:hover{background:var(--bg-hover);color:var(--text)}
+button[aria-pressed=true]{background:var(--tint-accent);color:var(--text)}
+button:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(440px,1fr));gap:16px}
+.card{background:var(--bg-surface);border-radius:12px;padding:20px 24px 24px}
+.card h2{font:650 16px/1.4 var(--font-display);margin:0}
+.card p{font-size:13px;min-height:40px}
+.body{display:grid;grid-template-columns:172px 1fr;gap:32px;align-items:center;margin-top:16px}
+svg{width:172px;height:172px;display:block;overflow:visible}
+.track{fill:none;stroke:var(--bg-raised)}
+.seg{transition:opacity .16s}
+circle.seg{fill:none}
+.n{fill:var(--text);font:800 36px var(--font-display);letter-spacing:-.02em;text-anchor:middle}
+.of{fill:var(--muted);font:11px var(--font-sans);text-anchor:middle}
+ul{list-style:none;margin:0;padding:0}
+li{display:flex;align-items:center;gap:10px;padding:4px 8px;border-radius:6px;color:var(--muted)}
+li b{margin-left:auto;color:var(--text);font-weight:600;font-variant-numeric:tabular-nums}
+li.zero,li.zero b{color:var(--dim)}
+li:not(.zero):hover{background:var(--bg-hover);color:var(--text)}
+.key{width:9px;height:9px;flex:none}
+.key{border-radius:2px}
+.focus .seg:not(.on){opacity:.22}
+@media (max-width:520px){body{padding:16px}.grid{grid-template-columns:1fr}.body{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<main>
+<h1>Findings ring</h1>
+<p>범례나 링의 조각에 포인터를 올리면 해당 심각도가 강조되고 중앙 숫자가 바뀝니다.</p>
+<div class="bar" id="bar"></div>
+<div class="grid" id="grid"></div>
+</main>
+<script>
+const NAMES=["Critical","High","Medium","Low","Info"];
+const COLORS=["var(--red)","color-mix(in srgb, var(--red) 60%, var(--bg-page))","var(--yellow)","var(--muted)","var(--line-strong)"];
+const DATA={"일반":[2,5,8,4,3],"편중":[1,1,42,2,1],"한 종류":[0,0,6,0,0],"1건":[0,1,0,0,0],"세 자릿수":[4,18,57,31,16],"없음":[0,0,0,0,0]};
+const VARIANTS=[
+ {k:"now",name:"현재",note:"두께 13, 각진 끝, 간격 3.",r:46,w:13,gap:3,sweep:360},
+ {k:"round",name:"A. 둥근 끝",note:"두께 11, 반원형 끝. 조각이 서로 떨어진 캡슐로 보입니다.",r:49,w:11,gap:4,sweep:360,cap:1},
+ {k:"soft",name:"B. 둥근 모서리",note:"두께 14, 모서리만 4만큼 둥글게. 현재의 무게감을 유지합니다.",r:48,w:14,gap:3,sweep:360,corner:4},
+ {k:"round",name:"C. 열린 게이지",note:"두께 8, 아래쪽이 열린 270° 호와 반원형 끝.",r:51,w:8,gap:4,sweep:270,cap:1},
+];
+const calm=matchMedia("(prefers-reduced-motion: reduce)").matches;
+let data=DATA["일반"];
+
+/* Slots in proportion to the counts, none shorter than min; the others share what is left. */
+function slots(counts,length,min){
+  const out=counts.map(()=>0); let open=counts.map((_,i)=>i).filter(i=>counts[i]), left=length;
+  for(;;){
+    const sum=open.reduce((n,i)=>n+counts[i],0);
+    const small=open.filter(i=>counts[i]/sum*left<min);
+    if(!small.length){open.forEach(i=>out[i]=counts[i]/sum*left);return out}
+    small.forEach(i=>out[i]=min); left-=min*small.length; open=open.filter(i=>!small.includes(i));
+  }
+}
+const pt=(r,a)=>`${60+r*Math.cos(a)} ${60+r*Math.sin(a)}`;
+/* A piece of the ring from angle a to b with rounded corners. */
+function piece(r,w,a,b,c){
+  const o=r+w/2,i=r-w/2; c=Math.min(c,(b-a)*i/2.05);
+  const p=c/o,q=c/i,big=x=>x>Math.PI?1:0;
+  return `M${pt(o,a+p)}A${o} ${o} 0 ${big(b-a-2*p)} 1 ${pt(o,b-p)}Q${pt(o,b)} ${pt(o-c,b)}L${pt(i+c,b)}Q${pt(i,b)} ${pt(i,b-q)}A${i} ${i} 0 ${big(b-a-2*q)} 0 ${pt(i,a+q)}Q${pt(i,a)} ${pt(i+c,a)}L${pt(o-c,a)}Q${pt(o,a)} ${pt(o,a+p)}Z`;
+}
+function ring(v){
+  const C=2*Math.PI*v.r, L=C*v.sweep/360, start=v.sweep===360?-90:135, closed=v.sweep===360;
+  const kinds=data.filter(Boolean).length, cap=v.cap?v.w:0;
+  const arc=(at,len,cls,color,i)=>`<circle class="${cls}" data-i="${i}" cx="60" cy="60" r="${v.r}" stroke-width="${v.w}" ${color?`style="stroke:${color}"`:""} stroke-dasharray="${len} ${C}" stroke-dashoffset="${-at}" transform="rotate(${start} 60 60)" ${v.cap&&len<C?'stroke-linecap="round"':""}/>`;
+  // An open arc gives its two round ends their room inside the sweep.
+  let s=closed?arc(0,C,"track","",-1):arc(cap/2,L-cap,"track","",-1);
+  if(!kinds) return s;
+  if(kinds===1){const i=data.findIndex(Boolean);return s+(closed?arc(0,C,"seg",COLORS[i],i):arc(cap/2,L-cap,"seg",COLORS[i],i))}
+  // Open: no gap after the last piece, so the pieces end where the track does.
+  const room=closed?L:L+v.gap, min=v.k==="now"?0:v.cap?cap+v.gap+.5:v.gap+5;
+  let at=0;
+  slots(data,room,min).forEach((slot,i)=>{
+    if(!slot) return;
+    if(v.corner){const g=v.gap/2; s+=`<path class="seg" data-i="${i}" fill="${COLORS[i]}" d="${piece(v.r,v.w,(at+g)/v.r-Math.PI/2,(at+slot-g)/v.r-Math.PI/2,v.corner)}"/>`}
+    else {const lead=closed&&v.cap?v.gap/2:0; s+=arc(at+lead+cap/2,Math.max(.5,slot-v.gap-cap),"seg",COLORS[i],i)}
+    at+=slot;
+  });
+  return s;
+}
+function draw(){
+  const total=data.reduce((a,b)=>a+b,0);
+  grid.innerHTML=VARIANTS.map((v,n)=>`<section class="card ${v.k}"><h2>${v.name}</h2><p>${v.note}</p><div class="body">
+   <svg viewBox="0 0 120 120" role="img" aria-label="${total} findings by severity"><defs><mask id="m${n}" maskUnits="userSpaceOnUse" x="-10" y="-10" width="140" height="140"><circle class="wipe" cx="60" cy="60" r="${v.r}" fill="none" stroke="#fff" stroke-width="${v.w+4}" pathLength="100" stroke-dasharray="100 100" transform="rotate(${v.sweep===360?-90:130} 60 60)"/></mask></defs>
+   <g mask="url(#m${n})">${ring(v)}</g><text class="n" x="60" y="66">${total}</text><text class="of" x="60" y="82">${total===1?"finding":"findings"}</text></svg>
+   <ul>${NAMES.map((s,i)=>`<li data-i="${i}" class="${data[i]?"":"zero"}"><span class="key" style="background:${COLORS[i]}"></span>${s}<b>${data[i]}</b></li>`).join("")}</ul></div></section>`).join("");
+  document.querySelectorAll(".card").forEach(card=>{
+    const n=card.querySelector(".n"),of=card.querySelector(".of"),label=of.textContent;
+    const show=i=>{const on=i>=0&&data[i]>0;card.classList.toggle("focus",on);card.querySelectorAll(".seg").forEach(s=>s.classList.toggle("on",+s.dataset.i===i));n.textContent=on?data[i]:total;of.textContent=on?NAMES[i].toLowerCase():label};
+    card.querySelectorAll("[data-i]").forEach(e=>{e.onpointerenter=()=>show(+e.dataset.i);e.onpointerleave=()=>show(-1)});
+    // Once drawn, the mask goes: it must not cut anything off.
+    const g=card.querySelector("g[mask]");
+    if(calm) g.removeAttribute("mask");
+    else card.querySelector(".wipe").animate([{strokeDasharray:"0 100"},{strokeDasharray:"100 100"}],{duration:900,easing:"cubic-bezier(.2,.7,.2,1)"}).onfinish=()=>g.removeAttribute("mask");
+  });
+}
+const grid=document.getElementById("grid"),bar=document.getElementById("bar");
+for(const k in DATA){const b=document.createElement("button");b.textContent=k;b.setAttribute("aria-pressed",k==="일반");b.onclick=()=>{data=DATA[k];bar.querySelectorAll("[aria-pressed]").forEach(x=>x.setAttribute("aria-pressed",x===b));draw()};bar.append(b)}
+const again=document.createElement("button");again.textContent="애니메이션 다시 보기";again.onclick=draw;bar.append(again);
+draw();
+</script>
+</body>
+</html>

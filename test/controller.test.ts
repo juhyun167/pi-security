@@ -2312,6 +2312,47 @@ test("a model API error in a planner round pauses the run; what the round was to
 	}
 });
 
+test("a planner round that fails without a model API error pauses the run and does not blame the model API", async () => {
+	const t = await setup();
+	try {
+		const { rids } = await t.activate();
+		t.pi.delegationFail = 'Subagent produced no output after terminal assistant stopReason "length".';
+		t.pi.delegationDiagnostics = undefined;
+		await t.complete(rids[0]!);
+		await sleep(80);
+		const pause = pauseReason(t.db(), t.runId())!;
+		assert.equal(pause.reason, 'the planner\'s round failed: Subagent produced no output after terminal assistant stopReason "length".');
+		assert.equal(pause.failure, true, "auto mode resumes it like a model API failure");
+		assert.doesNotMatch(t.notes.at(-1)!, /model API/);
+		// Auto mode, switched on now, tries again and names the cause.
+		t.pi.delegationFail = undefined;
+		t.controller.autoWaitMs = 20;
+		await t.command("auto on");
+		await until(() => !isPaused(getRun(t.db(), t.runId())!));
+		assert.match(events(t, "run_status").at(-1)!, /run resumed: by auto mode, after a failed planner round/);
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("a planner round that only ends without text has completed, unless the model API failed", async () => {
+	for (const failed of [false, true]) {
+		const t = await setup();
+		try {
+			const { rids } = await t.activate();
+			t.pi.delegationFail = "Subagent produced no output (possible model cold-start or empty response).";
+			t.pi.delegationDiagnostics = failed ? { errorCount: 1 } : undefined;
+			await t.complete(rids[0]!);
+			await sleep(80);
+			assert.equal(isPaused(getRun(t.db(), t.runId())), failed);
+			assert.equal((t.db().prepare("SELECT outcome FROM planner_rounds WHERE run_id = ? AND round = 2").get(t.runId()) as { outcome: string }).outcome, failed ? "failed" : "ended");
+			if (failed) assert.match(pauseReason(t.db(), t.runId())!.reason, /^the model API failed for the planner: /);
+		} finally {
+			await t.cleanup();
+		}
+	}
+});
+
 test("a failed reply of the front session does not pause the run", async () => {
 	const t = await setup();
 	try {

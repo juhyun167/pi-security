@@ -32,6 +32,8 @@ export class FakePi {
 	cancelledDelegations: string[] = [];
 	/** When set, every planner round fails at once with this error. */
 	delegationFail: string | undefined;
+	/** What pi-subagents saw of the model API in a round that fails (delegationFail). */
+	delegationDiagnostics: { errorCount: number } | undefined = { errorCount: 1 };
 	rpcFail = new Set<string>();
 	/** Runtime agent names whose registration fails. */
 	agentFail = new Set<string>();
@@ -47,7 +49,7 @@ export class FakePi {
 		this.events.on("prompt-template:subagent:request", (req: any) => {
 			this.delegations.push(req);
 			if (this.delegationFail) {
-				queueMicrotask(() => this.events.emit("prompt-template:subagent:response", { requestId: req.requestId, ownerRunId: req.ownerRunId, nodeId: req.nodeId, status: "failed", error: this.delegationFail }));
+				queueMicrotask(() => this.events.emit("prompt-template:subagent:response", { requestId: req.requestId, ownerRunId: req.ownerRunId, nodeId: req.nodeId, status: "failed", error: this.delegationFail, ...(this.delegationDiagnostics ? { providerDiagnostics: this.delegationDiagnostics } : {}) }));
 				return;
 			}
 			this.openDelegations.set(req.requestId, req);

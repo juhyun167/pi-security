@@ -291,14 +291,14 @@ export function workingMs(run: RunRow, now = Date.now()): number {
 
 /**
  * Mark the run paused (once). The intents of its workers are held by the caller. A scheduled pause ends
- * with the pause, except when the model API's failure paused the run: the run may go on before the
+ * with the pause, except when a failure (pauseFailure) paused the run: the run may go on before the
  * scheduled time, and then still pauses at it.
  */
 export function setRunPaused(db: Db, runId: number, actor: string, reason: string): boolean {
 	return transaction(db, () => {
 		const r = db.prepare("UPDATE runs SET paused_at = ? WHERE id = ? AND paused_at IS NULL").run(nowIso(), runId);
 		if (!Number(r.changes)) return false;
-		if (!reason.startsWith(MODEL_API_PAUSE)) db.prepare("UPDATE runs SET pause_due_at = NULL WHERE id = ?").run(runId);
+		if (!pauseFailure(reason)) db.prepare("UPDATE runs SET pause_due_at = NULL WHERE id = ?").run(runId);
 		addEvent(db, runId, "run_status", actor, `run paused: ${reason}`);
 		return true;
 	});
@@ -364,8 +364,9 @@ export function scheduledPauseTakesOver(db: Db, runId: number): boolean {
 	return transaction(db, () => {
 		const run = getRun(db, runId);
 		if (!run || !isPaused(run) || !run.pause_due_at) return false;
+		const cause = pauseFailure(pauseReason(db, runId)?.reason ?? "") ?? MODEL_API_PAUSE;
 		db.prepare("UPDATE runs SET pause_due_at = NULL WHERE id = ?").run(runId);
-		addEvent(db, runId, "run_status", "user", `run paused: ${SCHEDULED_PAUSE}, while it was paused because ${MODEL_API_PAUSE}`);
+		addEvent(db, runId, "run_status", "user", `run paused: ${SCHEDULED_PAUSE}, while it was paused because ${cause}`);
 		return true;
 	});
 }
@@ -377,9 +378,10 @@ export function scheduledPauseTakesOver(db: Db, runId: number): boolean {
  */
 export function userPauseTakesOver(db: Db, runId: number): boolean {
 	return transaction(db, () => {
-		if (!pauseReason(db, runId)?.failure) return false;
+		const cause = pauseFailure(pauseReason(db, runId)?.reason ?? "");
+		if (!cause) return false;
 		db.prepare("UPDATE runs SET pause_due_at = NULL WHERE id = ?").run(runId);
-		addEvent(db, runId, "run_status", "user", `run paused: by the user, while it was paused because ${MODEL_API_PAUSE}`);
+		addEvent(db, runId, "run_status", "user", `run paused: by the user, while it was paused because ${cause}`);
 		return true;
 	});
 }
@@ -515,8 +517,15 @@ export interface IntentHold {
  * text of the run's "run paused: …" event; what reads the record tells this pause from the user's by it.
  */
 export const MODEL_API_PAUSE = "the model API failed";
+/** How the reason begins when a planner round failed for another cause than the model API. */
+export const PLANNER_ROUND_FAILED = "the planner's round failed";
 
-/** Why the run is paused: the reason of its latest pause, and whether the model API's failure caused it. Undefined when it is not paused. */
+/** Which failure made pi-security pause the run, by the reason of the pause; undefined for every other pause. */
+export function pauseFailure(reason: string): string | undefined {
+	return [MODEL_API_PAUSE, PLANNER_ROUND_FAILED].find((f) => reason.startsWith(f));
+}
+
+/** Why the run is paused: the reason of its latest pause, and whether a failure (pauseFailure) caused it. Undefined when it is not paused. */
 export function pauseReason(db: Db, runId: number): { reason: string; failure: boolean; scheduled: boolean; at: string } | undefined {
 	const run = getRun(db, runId);
 	if (!isPaused(run)) return undefined;
@@ -524,7 +533,7 @@ export function pauseReason(db: Db, runId: number): { reason: string; failure: b
 		| { at: string; summary: string }
 		| undefined;
 	const reason = e ? e.summary.slice("run paused:".length).trim() : "";
-	return { reason, failure: reason.startsWith(MODEL_API_PAUSE), scheduled: reason.startsWith(SCHEDULED_PAUSE), at: e?.at ?? run!.paused_at! };
+	return { reason, failure: !!pauseFailure(reason), scheduled: reason.startsWith(SCHEDULED_PAUSE), at: e?.at ?? run!.paused_at! };
 }
 
 /**

@@ -42,6 +42,25 @@ test("validatePolicy assigns ids and rejects ambiguous or unenforceable rules", 
 	for (const [rule, re] of bad) assert.throws(() => validatePolicy({ rules: [rule as never] }), (e: Error) => e instanceof PolicyError && re.test(e.message), JSON.stringify(rule));
 });
 
+test("validatePolicy takes empty fields as not given", () => {
+	const p = validatePolicy({
+		rules: [
+			{ effect: "allow", action: "net.connect", host: "a.com", cidr: "", ports: "", methods: [], paths: [] },
+			{ effect: "allow", action: "net.connect", host: null, cidr: "10.0.0.0/8", ports: null, methods: null, paths: null },
+			{ effect: "allow", action: "http.request", host: "a.com", cidr: null, methods: ["GET"], paths: [] },
+			{ effect: "allow", action: "browser.use", host: "", cidr: null, ports: "", methods: [], paths: [] },
+		] as never,
+	});
+	assert.deepEqual(p.rules, [
+		{ id: "R1", effect: "allow", action: "net.connect", host: "a.com" },
+		{ id: "R2", effect: "allow", action: "net.connect", cidr: "10.0.0.0/8" },
+		{ id: "R3", effect: "allow", action: "http.request", host: "a.com", methods: ["GET"] },
+		{ id: "R4", effect: "allow", action: "browser.use" },
+	]);
+	assert.throws(() => validatePolicy({ rules: [{ effect: "allow", action: "net.connect", host: "", cidr: null }] as never }), /exactly one of host or cidr/);
+	assert.throws(() => validatePolicy({ rules: [{ effect: "allow", action: "http.request", host: "a.com", methods: [], paths: [] }] }), /give methods, paths, or both/);
+});
+
 test("decideNet: no policy denies, deny wins over allow, default deny, ports and wildcards", () => {
 	assert.equal(decideNet(undefined, { host: "localhost", port: 8080 }).allowed, false);
 	assert.deepEqual(decideNet(policy, { host: "localhost", port: 8080 }), { allowed: true, ruleId: "R1", reason: "localhost:8080 is allowed by R1" });

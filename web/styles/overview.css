@@ -815,11 +815,12 @@
 .donut__track {
 	fill: none;
 	stroke: var(--bg-raised);
-	stroke-width: 13;
+	stroke-width: 11;
 }
 .donut__seg {
 	fill: none;
-	stroke-width: 13;
+	stroke-width: 11;
+	stroke-linecap: round;
 	stroke-dasharray: var(--len) var(--rest);
 	stroke-dashoffset: var(--at);
 	transform: rotate(-90deg);
@@ -828,7 +829,7 @@
 	animation: donut 0.9s var(--ease) backwards;
 	animation-delay: calc(var(--i) * 0.08s);
 	/* A finding recorded while the page is open: the arcs move to their new lengths. */
-	transition: stroke-dasharray 0.7s cubic-bezier(0.65, 0, 0.35, 1), stroke-dashoffset 0.7s cubic-bezier(0.65, 0, 0.35, 1);
+	transition: stroke-dasharray 0.7s cubic-bezier(0.65, 0, 0.35, 1), stroke-dashoffset 0.7s cubic-bezier(0.65, 0, 0.35, 1), opacity var(--fast);
 }
 @keyframes donut {
 	from {
@@ -1581,11 +1582,12 @@ button.attn__row:hover .attn__text {
 .donut__track {
 	fill: none;
 	stroke: var(--bg-raised);
-	stroke-width: 13;
+	stroke-width: 11;
 }
 .donut__seg {
 	fill: none;
-	stroke-width: 13;
+	stroke-width: 11;
+	stroke-linecap: round;
 	stroke-dasharray: var(--len) var(--rest);
 	stroke-dashoffset: var(--at);
 	transform: rotate(-90deg);
@@ -1594,13 +1596,14 @@ button.attn__row:hover .attn__text {
 	animation: donut 0.9s var(--ease) backwards;
 	animation-delay: calc(var(--i) * 0.08s);
 	/* A finding recorded while the page is open: the arcs move to their new lengths. */
-	transition: stroke-dasharray 0.7s cubic-bezier(0.65, 0, 0.35, 1), stroke-dashoffset 0.7s cubic-bezier(0.65, 0, 0.35, 1);
+	transition: stroke-dasharray 0.7s cubic-bezier(0.65, 0, 0.35, 1), stroke-dashoffset 0.7s cubic-bezier(0.65, 0, 0.35, 1), opacity var(--fast);
 }
 /* The arc of a severity that just gained a finding: a ring of its color widens from the arc and fades,
    once, after the arcs have started to move. */
 .donut__pulse {
 	fill: none;
-	stroke-width: 13;
+	stroke-width: 11;
+	stroke-linecap: round;
 	stroke-dasharray: var(--len) var(--rest);
 	stroke-dashoffset: var(--at);
 	transform: rotate(-90deg);
@@ -1611,14 +1614,14 @@ button.attn__row:hover .attn__text {
 }
 @keyframes donut-pulse {
 	0% {
-		stroke-width: 13;
+		stroke-width: 11;
 		opacity: 0;
 	}
 	18% {
 		opacity: 0.6;
 	}
 	100% {
-		stroke-width: 28;
+		stroke-width: 22;
 		opacity: 0;
 	}
 }
@@ -2632,6 +2635,13 @@ button.ccaret:hover {
 }
 .sumf .donut__legend {
 	min-width: 8.5em;
+}
+/* A severity pointed at, on the ring or in the legend: the other arcs step back. */
+.donut__chart--hot .donut__seg:not(.donut__seg--on) {
+	opacity: 0.22;
+}
+.donut__n--off {
+	visibility: hidden;
 }
 .donut__n--long {
 	font-size: 34px;

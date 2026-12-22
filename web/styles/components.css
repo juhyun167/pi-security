@@ -212,7 +212,8 @@
 	color: var(--muted);
 }
 .sev--info {
-	color: var(--muted);
+	border-color: color-mix(in srgb, var(--line-control) 60%, var(--bg-page));
+	color: var(--dim);
 }
 .sev--aside {
 	background: transparent;

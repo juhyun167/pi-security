@@ -83,7 +83,8 @@ progress apart from the gray of what is done.
 | Critical | `--tint-red` fill, bold |
 | High | red outline and text |
 | Medium; likely; needs attention | yellow |
-| Low, info | neutral outline or plain muted text |
+| Low | neutral outline or plain muted text |
+| Info | neutral outline and text, both darker than Low |
 | Confirmed; completed; goal met; sandbox enforced | green |
 | Sandbox not enforced; error; refused | red |
 | Auto mode answering for the user | blue tint |
@@ -230,6 +231,11 @@ kinds of weakness, how much was covered, which goals are met, how the work went,
 target. The components tree comes last and opens folded to its roots, each with the findings under
 it: the reader unfolds the branch they want instead of reading every component. Component names are
 in the UI face, not the monospace one: they are read as a list of names, not as code.
+
+**Findings ring.** One arc per severity with round ends, on a track; the legend keeps the square marks
+used everywhere else. A severity with very few findings is drawn as a dot, a little larger than its
+share; the legend has the exact count. Pointing at an arc or a legend row dims the other arcs and
+puts that severity's count in the middle.
 
 **Work.** One row per intent over working time. While every row fits, the axis is the whole run. Once
 the list scrolls, the axis shows the time of the rows in view, in steps (5 m, 10 m, ... 1 h, ...), so

@@ -182,9 +182,10 @@ files in the working directory.
 const PLANNER_ACTIVE = `## A round
 Read the round message first: what changed since the last round, the user's
 directions (hints) and the notes of earlier rounds, and the run state. Then do
-what is due, and end the round. Do not poll and do not wait inside a round. Do
-not examine the target yourself beyond a few file reads that make an intent
-precise; dispatch an intent instead.
+what is due, and end the round. When you end it, always output one sentence that
+says what you did in it; never end a round with an empty reply. Do not poll and
+do not wait inside a round. Do not examine the target yourself beyond a few file
+reads that make an intent precise; dispatch an intent instead.
 
 Shaping intents:
 - An intent is one question or one hypothesis that a single worker can settle.
@@ -459,7 +460,8 @@ ${input.stall ? `\n${input.stall}\n` : ""}${input.autoWaitSeconds ? `\n${autoMod
 Next: resolve duplicate findings, settle disputed records, judge goals, mark
 finished plan steps with update_plan, turn worthwhile leads and plan steps whose
 inputs now exist into intents and dispatch them, record the planning judgments a
-later round must know with add_note, then end the round.`;
+later round must know with add_note, then end the round with one sentence that
+says what you did.`;
 }
 
 /**

@@ -249,7 +249,7 @@ export function withChromiumMachRule(wrapped: string): string {
  * NO_PROXY, which would make in-scope local targets unreachable (direct connections are blocked);
  * Node's fetch and Java skip proxies for local hosts unless told otherwise (spikes/REPORT.md S6).
  */
-/** Node for the relay command: this process's node, unless pi runs as a compiled binary. */
+/** Node for commands run in the sandbox (the relay, the self-test): this process's node, unless pi runs as a compiled binary. */
 function nodeForTools(): string {
 	return /^node(\.exe)?$/i.test(process.execPath.split("/").pop() ?? "") ? process.execPath : "node";
 }
@@ -621,7 +621,7 @@ class SrtSandbox implements CommandSandbox {
 			// The same file configuration commands get: everything writable except protected record files.
 			writeFileSync(writeTarget, "protected");
 			const protectedFile = realpathSync(writeTarget);
-			const command = `"${process.execPath}" "${script}" ${allowPort} ${denyPort} "${protectedFile}" ${inspect ? "inspect" : "normal"}`;
+			const command = `"${nodeForTools()}" "${script}" ${allowPort} ${denyPort} "${protectedFile}" ${inspect ? "inspect" : "normal"}`;
 			const lease = acquirePlaceholders();
 			let out: string;
 			try {

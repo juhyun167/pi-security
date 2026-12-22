@@ -167,8 +167,8 @@ function ConnectionNotice() {
 }
 
 /**
- * The run was paused because the model API failed (docs/DESIGN.md §35): who it failed for, what the
- * provider said, and how to go on. A pause by the user needs no notice; the run's state says it.
+ * The run was paused because the model API or a planner round failed (docs/DESIGN.md §35): what failed,
+ * the error, and how to go on. A pause by the user needs no notice; the run's state says it.
  */
 function FailureNotice({ status }: { status: RunStatus | undefined }) {
 	const pause = status?.pause;

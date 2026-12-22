@@ -46,7 +46,7 @@ export interface RunStatus {
 		/** The thinking level of the planner's replies and of each of `workers`, in its order; null when it is not known. */
 		thinking?: { planner: string | null; workers: Array<string | null> };
 	};
-	/** Why the run is paused (null when it is not): `failure` when the model API failed and pi-security paused it. */
+	/** Why the run is paused (null when it is not): `failure` when the model API or a planner round failed and pi-security paused it. */
 	pause: { reason: string; failure: boolean; scheduled?: boolean; at: string } | null;
 	/** What waits for the user's answer in pi (a question, rules to approve, a login): open calls, and requests of the planner (negative ids). */
 	waiting: Array<{ id: number; tool: string; actor: string; intent_id: number | null; summary: string; at: string }>;
