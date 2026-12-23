@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Cost mockups</title>
+<link rel="stylesheet" href="../web/styles/tokens.css">
+<link rel="stylesheet" href="../web/styles/fonts.css">
+<link rel="stylesheet" href="../web/styles/base.css">
+<style>
+main{padding:32px;max-width:1440px;margin:auto}
+h1{font:var(--fw-title) var(--fs-title)/var(--lh-title) var(--font-display)}
+.lead{color:var(--muted);max-width:68ch;margin-top:4px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin:20px 0 28px}
+.bar button{border:0;border-radius:99px;padding:5px 14px;background:var(--bg-raised);color:var(--muted);font-size:14px;cursor:pointer}
+.bar button:hover{color:var(--text)}
+.bar button[aria-pressed=true]{background:var(--tint-accent);color:var(--text)}
+.bar i{width:1px;background:var(--line);margin:0 8px}
+.opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,600px),1fr));gap:40px 32px;align-items:start}
+.opt h2{font:var(--fw-section) var(--fs-section)/var(--lh-section) var(--font-display)}
+.opt>p{color:var(--muted);font-size:14px;line-height:21px;margin:2px 0 14px}
+.narrow .card{max-width:388px}
+
+.card{container-type:inline-size;background:var(--bg-surface);border:1px solid var(--line);border-radius:var(--radius-4);max-width:680px}
+.pad{padding:16px 24px 20px}
+.head{display:flex;align-items:baseline;gap:12px}
+.head h3{font-size:17px;line-height:24px;font-weight:600}
+.head span{margin-left:auto;color:var(--muted)}
+.dotlive{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent);margin:0 10px 2px 0}
+.fig{font:var(--fw-figure) 44px/52px var(--font-display);letter-spacing:-.02em}
+.say{color:var(--muted)}
+.say b{color:var(--text);font-weight:600}
+.sub{color:var(--muted);font-size:14px;line-height:21px}
+.sub b{color:var(--text);font-weight:600}
+.num{font-variant-numeric:tabular-nums}
+.sq{display:inline-block;flex:none;width:9px;height:9px;border-radius:2px;background:var(--c)}
+.critical{--c:var(--sev-critical)}.high{--c:var(--sev-high)}.medium{--c:var(--yellow)}.low{--c:var(--sev-low)}.info{--c:var(--sev-info)}
+.foot{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center;border-top:1px solid var(--line);margin-top:16px;padding-top:12px}
+.foot .sub{margin-left:auto}
+.more{border:0;background:none;padding:2px 8px;margin-left:-8px;border-radius:6px;cursor:pointer;font-weight:500}
+.more:hover{background:var(--bg-hover)}
+.more::after{content:"";display:inline-block;width:6px;height:6px;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:0 2px 3px 9px;transition:transform var(--fast)}
+.more[aria-expanded=true]::after{transform:rotate(-135deg);margin-bottom:-1px}
+
+/* rows shared by A and C */
+.rows{margin-top:6px;max-height:205px;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--line-strong) transparent}
+.rows.scroll{mask-image:linear-gradient(#fff calc(100% - 16px),transparent);padding-bottom:12px}
+.rows li{display:grid;grid-template-columns:minmax(0,1fr) auto 4.4em;gap:14px;align-items:baseline;padding:8px 0;border-top:1px solid var(--line)}
+.rows li:first-child{border-top:0}
+.rows .t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
+.rows .r{color:var(--muted);font-size:14px;display:inline-flex;align-items:center;gap:7px;white-space:nowrap}
+.rows .v{text-align:right;font-weight:600}
+.rows .none .t{font-weight:400;color:var(--muted)}
+
+/* A */
+.a-top{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:4px 24px;margin-top:8px}
+.a-since{text-align:right}
+.plot{position:relative;height:178px;margin-top:14px;touch-action:none}
+.plot svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
+.plot .line{fill:none;stroke:var(--muted);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.plot .line.hot{stroke:var(--accent)}
+.plot .since{fill:var(--accent);opacity:.045}
+.plot .rule{stroke:var(--line);stroke-width:1}
+.mark{position:absolute;transform:translate(-50%,-50%);display:grid;place-items:center;width:14px;height:14px;border-radius:50%;background:var(--c);border:3px solid var(--bg-surface)}
+.mark.many{width:24px;height:24px;color:#121316;font-size:12px;font-weight:700;line-height:1}
+.end{position:absolute;width:8px;height:8px;margin:-4px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 18%,transparent)}
+.axis{position:relative;height:20px;margin-top:6px;color:var(--dim);font-size:13px}
+.axis span{position:absolute;transform:translateX(-50%);white-space:nowrap}
+.axis span:first-child{transform:none}
+.cross{position:absolute;top:0;bottom:0;width:1px;background:var(--line-strong);pointer-events:none}
+.tip{position:absolute;z-index:2;top:-6px;pointer-events:none;background:var(--bg-raised);border-radius:8px;box-shadow:var(--shadow-float);padding:7px 11px;font-size:14px;line-height:20px;white-space:nowrap;color:var(--muted)}
+.tip b{color:var(--text)}
+.tip p{display:flex;gap:7px;align-items:center}
+[hidden]{display:none!important}
+
+/* B */
+.b-top{display:flex;flex-wrap:wrap;gap:4px 28px;align-items:center;margin-top:8px}
+.b-top .say{flex:1 1 260px}
+.map{position:relative;height:268px;margin-top:16px}
+.cell{position:absolute;overflow:hidden;border:0;padding:10px 12px;text-align:left;border-radius:8px;background:var(--bg-raised);color:var(--muted);font-size:14px;line-height:19px;cursor:pointer;display:flex;flex-direction:column;transition:opacity var(--fast)}
+.cell.found{background:linear-gradient(150deg,color-mix(in srgb,var(--c) 30%,var(--bg-surface)),color-mix(in srgb,var(--c) 19%,var(--bg-surface)));color:var(--text)}
+.cell.run{background:var(--tint-accent);color:var(--text)}
+.cell.plan{background:none;box-shadow:inset 0 0 0 1px var(--line-strong)}
+.cell.fail{background:repeating-linear-gradient(135deg,var(--bg-raised) 0 5px,var(--bg-surface) 5px 10px)}
+.cell strong{font:650 17px/22px var(--font-display);color:var(--text)}
+.cell span{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:var(--n);overflow:hidden}
+.cell.tiny{padding:0;border-radius:5px}
+.map.hot .cell:not(.on){opacity:.42}
+.detail{min-height:45px;margin-top:12px;color:var(--muted);font-size:14px;line-height:21px}
+.detail b{color:var(--text);font-weight:600}
+.key{display:flex;flex-wrap:wrap;gap:4px 18px}
+.key span{display:inline-flex;gap:7px;align-items:center}
+.key i{width:9px;height:9px;border-radius:2px;background:var(--k)}
+
+/* C */
+.c-fig{display:flex;flex-wrap:wrap;gap:0 16px;align-items:baseline;margin-top:8px}
+.split{display:flex;gap:4px;height:12px;margin:16px 0 10px}
+.split i{border-radius:6px;min-width:12px;background:var(--k);transition:opacity var(--fast)}
+.hot .split i:not(.on){opacity:.25}
+.groups li{display:grid;grid-template-columns:9px minmax(0,1fr) auto 4.6em;gap:12px;align-items:center;padding:7px 8px;margin:0 -8px;border-radius:6px}
+.groups li:hover{background:var(--bg-hover)}
+.groups i{width:9px;height:9px;border-radius:2px;background:var(--k)}
+.groups em{font-style:normal;color:var(--muted);font-size:14px}
+.groups b{text-align:right;font-weight:600}
+.k-found{--k:var(--text)}.k-none{--k:var(--line-control)}.k-run{--k:color-mix(in srgb,var(--accent) 55%,var(--bg-surface))}.k-fail{--k:color-mix(in srgb,var(--red) 70%,var(--bg-surface))}.k-plan{--k:var(--line-strong)}
+.c-list{border-top:1px solid var(--line);margin-top:14px;padding-top:12px}
+@container (max-width:460px){
+ .pad{padding:16px 16px 18px}.a-since{text-align:left}.foot .sub{margin-left:0}
+ .rows li{grid-template-columns:minmax(0,1fr) 4.2em;gap:0 12px}.rows .r{grid-row:2}.rows .v{grid-row:1;grid-column:2}
+ .groups em{display:none}.groups li{grid-template-columns:9px minmax(0,1fr) 4.6em}
+ .map{height:330px}
+}
+</style>
+</head>
+<body>
+<main id="main">
+<h1>Cost</h1>
+<p class="lead">카드 안의 문구는 실제 UI처럼 영어입니다. 그래프, 블록, 막대에 포인터를 올리면 세부 내용이 표시됩니다.</p>
+<div class="bar" id="bar"></div>
+<div class="opts">
+ <section class="opt"><h2>A. 지출 곡선</h2><p>쓴 돈이 결과로 이어졌는지, 지금도 이어지고 있는지를 시간순으로 보여줍니다.</p><article class="card" id="A"></article></section>
+ <section class="opt"><h2>B. 비용 지도</h2><p>어떤 작업이 비용을 차지했고 거기서 무엇이 나왔는지를 면적으로 보여줍니다.</p><article class="card" id="B"></article></section>
+ <section class="opt"><h2>C. 결과별 내역</h2><p>비용을 작업의 결과로 나누고, 비싼 작업부터 나열합니다.</p><article class="card" id="C"></article></section>
+</div>
+</main>
+<script>
+const SEV=["critical","high","medium","low","info"];
+const $=n=>"$"+(n>=1000?Math.round(n).toLocaleString("en-US"):n.toFixed(2));
+const pl=(n,w)=>`${n} ${w}${n===1?"":"s"}`;
+const esc=s=>s.replace(/[&<>"]/g,c=>`&#${c.charCodeAt(0)};`);
+const dur=m=>{m=Math.round(m);return m>=60?`${Math.floor(m/60)}h${m%60?` ${m%60}m`:""}`:`${m}m`};
+
+// ── data: the e2e fixture's run, a long finished one, and one that just started ──
+const W=(id,title,from,to,cost,found=[],state="done")=>({id,title,from,to,cost,found,state});
+const F=(at,sev)=>({at,sev});
+function longRun(){
+  let s=11;const r=()=>(s=(s*16807)%2147483647)/2147483647;
+  const verbs=["Test ownership checks on","Search for injection in","Review access control of","Trace user input through","Check rate limits on","Verify the reported weakness in","Look for secrets handled by"];
+  const parts=["order endpoints","the invoice download","the admin API","webhook delivery","file uploads","the export job","password reset","session handling","the search filters","partner accounts","payment callbacks","the audit log"];
+  const workers=[];let t=3;const total=850;
+  for(let i=1;i<=64;i++){const len=14+r()*52;t=Math.min(total-20,(i-1)*13+r()*8+3);const to=Math.min(total,t+len);
+    const fail=[17,38,51].includes(i);const n=!fail&&t<600&&r()<.42?1+Math.floor(r()*r()*4):0;
+    const found=Array.from({length:n},()=>{const x=r();return F(t+(to-t)*(.35+r()*.6),SEV[x<.06?0:x<.3?1:x<.68?2:x<.88?3:4])});
+    workers.push(W(i,`${verbs[Math.floor(r()*7)]} ${parts[Math.floor(r()*12)]}`,t,to,+(len*(.035+r()*r()*.13)).toFixed(2),found,fail?"failed":"done"))}
+  return {now:total,live:false,planner:19.84,tokens:"148.2M",cache:93,workers};
+}
+const RUNS={
+ "진행 중 (42분)":{now:42.4,live:true,planner:1.38,tokens:"4.49M",cache:86,workers:[
+  W(1,"Map the API surface from the router and live responses",2.3,6,.52),
+  W(2,"Test the search parameters for SQL injection",6.5,15,.66,[F(10.6,"critical")]),
+  W(3,"Test ownership checks on order endpoints with two customer accounts",6.6,19,.84,[F(11.4,"high"),F(15.3,"high")]),
+  W(4,"Call admin routes with a customer token",6.7,24,.97,[F(17.8,"medium"),F(21.4,"high")]),
+  W(5,"Re-test admin read endpoints with a fresh customer account",25,31,.31),
+  W(6,"Review login, password reset, and token handling",14.2,33,.47,[F(23.8,"medium"),F(27,"low"),F(30.2,"info")]),
+  W(7,"Test avatar upload for file type and path handling",34.2,42.4,.18,[],"running"),
+  W(8,"Check rate limits on login and password reset",38.5,42.4,.06,[],"running")]},
+ "완료 (14시간)":longRun(),
+ "시작 직후":{now:4.2,live:true,planner:.21,tokens:"212k",cache:41,workers:[W(1,"Map the API surface from the router and live responses",2.3,4.2,.04,[],"running")]},
+};
+let run,open=false;
+function load(d){
+  const total=d.planner+d.workers.reduce((n,w)=>n+w.cost,0);
+  const at=t=>d.planner*Math.min(1,t/d.now)+d.workers.reduce((n,w)=>n+w.cost*Math.min(1,Math.max(0,(t-w.from)/(w.to-w.from))),0);
+  const finds=d.workers.flatMap(w=>w.found.map(f=>({...f,w}))).sort((a,b)=>a.at-b.at);
+  run={...d,total,at,finds,last:finds.at(-1),running:d.workers.filter(w=>w.state==="running")};
+}
+const worst=w=>SEV.find(s=>w.found.some(f=>f.sev===s));
+const kind=w=>w.state==="running"?"run":w.state==="failed"?"fail":w.found.length?"found":"none";
+const result=w=>w.state==="running"?"Running":w.state==="failed"?"Failed":w.found.length?`<span class="sq ${worst(w)}"></span>${pl(w.found.length,"finding")}`:"No finding";
+const byCost=()=>[...run.workers].sort((a,b)=>b.cost-a.cost);
+const head=()=>`<header class="head"><h3>Cost</h3><span>${run.live?`<i class="dotlive"></i>${$(run.at(run.now)-run.at(run.now-1))} a minute now`:"Run completed"}</span></header>`;
+const rows=list=>`<ul class="rows${list.length>5?" scroll":""}" tabindex="0" aria-label="Cost by worker">${list.map(w=>`<li class="${kind(w)}"><span class="t" title="${esc(w.title)}">${esc(w.title)}</span><span class="r">${result(w)}</span><span class="v num">${$(w.cost)}</span></li>`).join("")}</ul>`;
+const tokens=()=>`<span class="sub">${run.tokens} tokens, ${run.cache}% from cache</span>`;
+
+// ── A: what was spent, over working time, with the findings where they came ──
+function drawA(){
+  const el=A,since=run.last?run.total-run.at(run.last.at):0;
+  el.innerHTML=`<div class="pad">${head()}
+   <div class="a-top"><div class="fig">${$(run.total)}</div><p class="say a-since">${run.last?`<b>${$(since)}</b> since the last finding,<br>${dur(run.now-run.last.at)} ${run.live?"ago":"before the end"}`:"No finding yet"}</p></div>
+   <div class="plot"></div><div class="axis"></div>
+   <div class="foot"><button class="more" aria-expanded="${open}">By worker</button><span class="sub">Workers <b>${$(run.total-run.planner)}</b>, planner <b>${$(run.planner)}</b></span></div>
+   <div class="by" ${open?"":"hidden"}>${rows(byCost())}<p class="sub" style="margin-top:8px">${tokens()}</p></div></div>`;
+  const more=el.querySelector(".more");more.onclick=()=>{open=!open;more.setAttribute("aria-expanded",open);el.querySelector(".by").hidden=!open};
+  const plot=el.querySelector(".plot"),w=plot.clientWidth,h=178,top=16;
+  const X=t=>t/run.now*w,Y=v=>h-1-(v/run.total)*(h-top-1),N=160;
+  const path=(a,b)=>Array.from({length:N+1},(_,k)=>{const t=a+(b-a)*k/N;return `${k?"L":"M"}${X(t).toFixed(1)},${Y(run.at(t)).toFixed(1)}`}).join("");
+  const cut=run.last?.at??0;
+  let s=`<svg aria-hidden="true"><defs><linearGradient id="ga" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--muted)" stop-opacity=".34"/><stop offset="1" stop-color="var(--muted)" stop-opacity=".02"/></linearGradient></defs>
+   ${run.last?`<rect class="since" x="${X(cut)}" y="0" width="${w-X(cut)}" height="${h}" rx="4"/>`:""}
+   <path d="${path(0,run.now)}L${w},${h}L0,${h}Z" fill="url(#ga)"/><line class="rule" x1="0" x2="${w}" y1="${h-.5}" y2="${h-.5}"/>
+   ${cut?`<path class="line" d="${path(0,cut)}"/>`:""}<path class="line hot" d="${path(cut,run.now)}"/></svg>`;
+  // Findings closer together than a mark is wide share one mark, in the color of the worst.
+  const marks=[];for(const f of run.finds){const x=X(f.at),m=marks.at(-1);if(m&&x-m.x<24){m.f.push(f)}else marks.push({x,f:[f]})}
+  for(const m of marks){const t=m.f.reduce((n,f)=>n+f.at,0)/m.f.length,sev=SEV.find(s=>m.f.some(f=>f.sev===s));m.t=t;
+    s+=`<span class="mark ${sev}${m.f.length>1?" many":""}" style="left:${X(t)}px;top:${Y(run.at(t))}px">${m.f.length>1?m.f.length:""}</span>`}
+  if(run.live)s+=`<i class="end" style="left:${w}px;top:${Y(run.total)}px"></i>`;
+  plot.innerHTML=s+`<i class="cross" hidden></i><div class="tip" hidden></div>`;
+  const steps=[1,2,5,10,15,30,60,120,240,480],step=steps.find(m=>m/run.now*w>=80)??480;let ax="";
+  for(let t=0;t/run.now*w<=w-12;t+=step)ax+=`<span style="left:${X(t)}px">${t?dur(t):"Start"}</span>`;
+  el.querySelector(".axis").innerHTML=ax;
+  const tip=plot.querySelector(".tip"),cross=plot.querySelector(".cross");
+  plot.onpointermove=e=>{const x=Math.max(0,Math.min(w,e.clientX-plot.getBoundingClientRect().left));
+    const m=marks.map(m=>[Math.abs(X(m.t)-x),m]).sort((a,b)=>a[0]-b[0])[0],near=m&&m[0]<12?m[1]:undefined,t=near?near.t:x/w*run.now;
+    cross.hidden=tip.hidden=false;cross.style.left=X(t)+"px";
+    tip.innerHTML=`<b class="num">${$(run.at(t))}</b> after ${dur(t)}`+(near?SEV.filter(s=>near.f.some(f=>f.sev===s)).map(s=>`<p><span class="sq ${s}"></span>${near.f.filter(f=>f.sev===s).length} ${s}</p>`).join(""):"");
+    tip.style.left=Math.max(0,Math.min(w-tip.offsetWidth,X(t)+(X(t)>w*.6?-tip.offsetWidth-12:12)))+"px"};
+  plot.onpointerleave=()=>{cross.hidden=tip.hidden=true};
+}
+
+// ── B: every worker as a block as large as its cost ──
+function squarify(items,x,y,w,h,out=[]){
+  if(!items.length)return out;
+  const sum=items.reduce((n,i)=>n+i.v,0),k=w*h/sum,side=Math.min(w,h);let row=[],best=Infinity,n=0;
+  for(;n<items.length;n++){const r=[...row,items[n]],a=r.reduce((q,i)=>q+i.v*k,0),t=a/side,bad=Math.max(...r.map(i=>{const l=i.v*k/t;return Math.max(l/t,t/l)}));if(bad>best)break;best=bad;row=r}
+  const a=row.reduce((q,i)=>q+i.v*k,0),t=a/side;let p=0;
+  for(const i of row){const l=i.v*k/t;out.push(w>=h?{i,x,y:y+p,w:t,h:l}:{i,x:x+p,y,w:l,h:t});p+=l}
+  return w>=h?squarify(items.slice(n),x+t,y,w-t,h,out):squarify(items.slice(n),x,y+t,w,h-t,out);
+}
+function sums(){const g={found:[],none:[],fail:[],run:[]};run.workers.forEach(w=>g[kind(w)].push(w));return Object.fromEntries(Object.entries(g).map(([k,l])=>[k,{n:l.length,v:l.reduce((n,w)=>n+w.cost,0)}]))}
+function drawB(){
+  const el=B,g=sums(),shown=byCost();
+  const say=[g.found.n&&`<b>${$(g.found.v)}</b> went to work that led to findings`,g.none.n&&`<b>${$(g.none.v)}</b> to work that ended without one`,g.fail.n&&`<b>${$(g.fail.v)}</b> to work that failed`].filter(Boolean).join(", ")||"No work has ended yet";
+  el.innerHTML=`<div class="pad">${head()}<div class="b-top"><div class="fig">${$(run.total)}</div><p class="say">${say}.</p></div><div class="map"></div><div class="detail" aria-live="polite"></div></div>`;
+  const map=el.querySelector(".map"),items=[...shown.map(w=>({v:w.cost,w})),{v:run.planner,plan:1}];
+  items.sort((a,b)=>b.v-a.v);
+  const detail=el.querySelector(".detail");
+  const sevs=SEV.filter(s=>shown.some(w=>worst(w)===s));
+  const key=`<div class="key">${sevs.map(s=>`<span><i style="--k:var(${{critical:"--sev-critical",high:"--sev-high",medium:"--yellow",low:"--sev-low",info:"--sev-info"}[s]})"></i>${s[0].toUpperCase()+s.slice(1)}</span>`).join("")}${sevs.length?"<span>is the worst finding of the work</span>":""}</div>`;
+  detail.innerHTML=key;
+  for(const c of squarify(items,0,0,map.clientWidth+4,map.clientHeight+4)){
+    const {w,plan}=c.i,b=document.createElement("button"),bw=c.w-4,bh=c.h-4,name=w?w.title:"Planner";
+    b.className="cell "+(w?kind(w)+" "+(worst(w)??""):plan?"plan":"");
+    b.style.cssText=`left:${c.x}px;top:${c.y}px;width:${bw}px;height:${bh}px;--n:${Math.max(1,Math.floor((bh-46)/19))}`;
+    b.setAttribute("aria-label",`${name}, ${$(c.i.v)}`);
+    if(bw<$(c.i.v).length*10+24||bh<38)b.classList.add("tiny");
+    else b.innerHTML=`<strong>${$(c.i.v)}</strong>${bh>62&&bw>84?`<span>${esc(name)}</span>`:""}`;
+    const on=()=>{map.classList.add("hot");b.classList.add("on");detail.innerHTML=`<b>${esc(name)}</b><br>${$(c.i.v)}, ${(c.i.v/run.total*100).toFixed(0)}% of the run${w?`. ${w.state==="running"?"Running for":w.state==="failed"?"Failed after":"Ran"} ${dur(w.to-w.from)}${w.found.length?`: ${SEV.filter(s=>w.found.some(f=>f.sev===s)).map(s=>`${w.found.filter(f=>f.sev===s).length} ${s}`).join(", ")}`:w.state==="done"?", no finding":""}.`:"."}`};
+    const off=()=>{map.classList.remove("hot");b.classList.remove("on");detail.innerHTML=key};
+    b.onpointerenter=b.onfocus=on;b.onpointerleave=b.onblur=off;map.append(b);
+  }
+}
+
+// ── C: by what the work came to, then the most expensive ──
+function drawC(){
+  const g=sums(),el=C;
+  const groups=[["found","Led to findings",g.found],["none","Ended without a finding",g.none],["fail","Failed",g.fail],["run","Still running",g.run],["plan","Planning",{v:run.planner}]].filter(([,,x])=>x.v);
+  el.innerHTML=`<div class="pad">${head()}<div class="c-fig"><div class="fig">${$(run.total)}</div>${tokens()}</div>
+   <div class="split" aria-hidden="true">${groups.map(([k,,x])=>`<i class="k-${k}" data-k="${k}" style="flex:${x.v*1000} 1 0"></i>`).join("")}</div>
+   <ul class="groups">${groups.map(([k,name,x])=>`<li class="k-${k}" data-k="${k}"><i></i><span>${name}</span><em>${x.n?pl(x.n,"worker"):""}</em><b class="num">${$(x.v)}</b></li>`).join("")}</ul>
+   <div class="c-list"><p class="sub">Most expensive first</p>${rows(byCost())}</div></div>`;
+  const r=el.querySelector(".rows");if(run.workers.length>3){r.style.maxHeight="134px";r.classList.add("scroll")}
+  el.querySelectorAll("[data-k]").forEach(e=>{e.onpointerenter=()=>{el.classList.add("hot");el.querySelectorAll(".split i").forEach(i=>i.classList.toggle("on",i.dataset.k===e.dataset.k))};e.onpointerleave=()=>el.classList.remove("hot")});
+}
+const draw=()=>{drawA();drawB();drawC()};
+const bar=document.getElementById("bar"),main=document.getElementById("main"),A=document.getElementById("A"),B=document.getElementById("B"),C=document.getElementById("C");
+const add=(label,on,fn)=>{const b=document.createElement("button");b.textContent=label;b.setAttribute("aria-pressed",on);b.onclick=()=>fn(b);bar.append(b);return b};
+const tabs=Object.keys(RUNS).map((k,i)=>add(k,!i,b=>{tabs.forEach(t=>t.setAttribute("aria-pressed",t===b));load(RUNS[k]);draw()}));
+bar.append(document.createElement("i"));
+add("좁은 화면",false,b=>{const o=main.classList.toggle("narrow");b.setAttribute("aria-pressed",o);draw()});
+load(Object.values(RUNS)[0]);draw();document.fonts.ready.then(draw);
+let rw=innerWidth;addEventListener("resize",()=>{if(innerWidth!==rw){rw=innerWidth;draw()}});
+</script>
+</body>
+</html>

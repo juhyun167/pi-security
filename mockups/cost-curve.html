@@ -1,0 +1,255 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Cost curve: crowded findings</title>
+<link rel="stylesheet" href="../web/styles/tokens.css">
+<link rel="stylesheet" href="../web/styles/fonts.css">
+<link rel="stylesheet" href="../web/styles/base.css">
+<style>
+main{padding:32px;max-width:1440px;margin:auto}
+h1{font:var(--fw-title) var(--fs-title)/var(--lh-title) var(--font-display)}
+.lead{color:var(--muted);max-width:68ch;margin-top:4px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin:20px 0 28px}
+.bar button{border:0;border-radius:99px;padding:5px 14px;background:var(--bg-raised);color:var(--muted);font-size:14px;cursor:pointer}
+.bar button:hover{color:var(--text)}
+.bar button[aria-pressed=true]{background:var(--tint-accent);color:var(--text)}
+.bar i{width:1px;background:var(--line);margin:0 8px}
+.opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,600px),1fr));gap:44px 32px;align-items:start}
+.opt h2{font:var(--fw-section) var(--fs-section)/var(--lh-section) var(--font-display)}
+.opt>p{color:var(--muted);font-size:14px;line-height:21px;margin:2px 0 14px}
+.narrow .card{max-width:388px}
+
+.card{container-type:inline-size;background:var(--bg-surface);border:1px solid var(--line);border-radius:var(--radius-4);max-width:680px}
+.pad{padding:16px 24px 20px}
+.head{display:flex;align-items:baseline;gap:12px}
+.head h3{font-size:17px;line-height:24px;font-weight:600}
+.head span{margin-left:auto;color:var(--muted)}
+.dotlive{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent);margin:0 10px 2px 0}
+.fig{font:var(--fw-figure) 44px/52px var(--font-display);letter-spacing:-.02em}
+.say{color:var(--muted)}
+.say b{color:var(--text);font-weight:600}
+.sub{color:var(--muted);font-size:14px;line-height:21px}
+.sub b{color:var(--text);font-weight:600}
+.num{font-variant-numeric:tabular-nums}
+.sq{display:inline-block;flex:none;width:9px;height:9px;border-radius:2px;background:var(--c)}
+.critical{--c:var(--sev-critical)}.high{--c:var(--sev-high)}.medium{--c:var(--yellow)}.low{--c:var(--sev-low)}.info{--c:var(--sev-info)}
+.foot{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center;border-top:1px solid var(--line);margin-top:16px;padding-top:12px}
+.foot .sub{margin-left:auto}
+.more{border:0;background:none;padding:2px 8px;margin-left:-8px;border-radius:6px;cursor:pointer;font-weight:500}
+.more:hover{background:var(--bg-hover)}
+.more::after{content:"";display:inline-block;width:6px;height:6px;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:0 2px 3px 9px;transition:transform var(--fast)}
+.more[aria-expanded=true]::after{transform:rotate(-135deg);margin-bottom:-1px}
+
+/* rows shared by A and C */
+.rows{margin-top:6px;max-height:205px;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--line-strong) transparent}
+.rows.scroll{mask-image:linear-gradient(#fff calc(100% - 16px),transparent);padding-bottom:12px}
+.rows li{display:grid;grid-template-columns:minmax(0,1fr) auto 4.4em;gap:14px;align-items:baseline;padding:8px 0;border-top:1px solid var(--line)}
+.rows li:first-child{border-top:0}
+.rows .t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
+.rows .r{color:var(--muted);font-size:14px;display:inline-flex;align-items:center;gap:7px;white-space:nowrap}
+.rows .v{text-align:right;font-weight:600}
+.rows .none .t{font-weight:400;color:var(--muted)}
+
+
+.top{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:4px 24px;margin-top:8px}
+.top .say{text-align:right}
+.plot{position:relative;margin-top:18px;touch-action:pan-x pan-y;cursor:default}
+.plot svg{display:block;width:100%;overflow:visible}
+.sc{overflow-x:auto;overflow-y:hidden;scrollbar-width:none;outline-offset:4px}
+.sc::-webkit-scrollbar{display:none}
+.sc.l{mask-image:linear-gradient(90deg,transparent,#fff 28px)}
+.sc.r{mask-image:linear-gradient(-90deg,transparent,#fff 28px)}
+.sc.l.r{mask-image:linear-gradient(90deg,transparent,#fff 28px calc(100% - 28px),transparent)}
+.y.over{padding:0 5px;margin-left:-5px;border-radius:4px;background:color-mix(in srgb,var(--bg-surface) 78%,transparent)}
+.whole{display:grid;grid-template-columns:auto minmax(0,1fr);gap:14px;align-items:center;margin-top:12px;color:var(--muted);font-size:13px}
+.strip{position:relative;height:34px;cursor:pointer;touch-action:none}
+.strip svg{position:absolute;inset:0;width:100%;height:100%}
+.strip .win{position:absolute;top:0;bottom:0;border-radius:4px;background:var(--bg-hover);box-shadow:inset 0 0 0 1px var(--line-strong)}
+.grid{stroke:var(--line);stroke-width:1;stroke-dasharray:1 5;stroke-linecap:round}
+.base{stroke:var(--line-strong);stroke-width:1}
+.y{position:absolute;left:0;transform:translateY(-100%);color:var(--dim);font-size:13px;line-height:20px;pointer-events:none}
+.ln{fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.cut{stroke:var(--line-strong);stroke-width:1;stroke-dasharray:2 4}
+.f{fill:var(--c);transition:opacity var(--fast)}
+.halo{fill:var(--c);opacity:.2;transition:opacity var(--fast)}
+.gap{fill:none;stroke:var(--bg-surface);stroke-linecap:round}
+.chip rect{fill:color-mix(in srgb,var(--c) 48%,var(--bg-surface))}
+.chip text{fill:color-mix(in srgb,var(--c) 14%,#fff);font:600 12px var(--font-sans);text-anchor:middle;font-variant-numeric:tabular-nums}
+.dim .f:not(.on){opacity:.28}.dim .halo:not(.on){opacity:.06}
+.end{position:absolute;width:8px;height:8px;margin:-4px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 18%,transparent)}
+.cross{position:absolute;top:0;width:1px;background:linear-gradient(transparent,var(--muted) 30%);pointer-events:none}
+.pin{position:absolute;width:7px;height:7px;margin:-3.5px;border-radius:50%;background:var(--text);pointer-events:none}
+.tip{position:absolute;z-index:2;top:-10px;min-width:132px;pointer-events:none;background:var(--bg-raised);border:1px solid var(--line-strong);border-radius:8px;box-shadow:var(--shadow-float);padding:9px 12px;font-size:14px;line-height:21px;white-space:nowrap;color:var(--muted)}
+.tip p{display:flex;gap:8px;align-items:center}.tip p>:last-child{margin-left:auto;padding-left:18px;color:var(--text);font-weight:600}
+.tip hr{border:0;border-top:1px solid var(--line-strong);margin:7px 0}
+.axis{position:relative;height:20px;margin-top:8px;color:var(--dim);font-size:13px}
+.axis span{position:absolute;transform:translateX(-50%);white-space:nowrap}.axis span:first-child{transform:none}
+.key{display:flex;flex-wrap:wrap;gap:4px 18px;margin-top:14px;color:var(--muted);font-size:14px;line-height:21px;min-height:21px}
+.key span{display:inline-flex;gap:7px;align-items:center;cursor:default}.key b{color:var(--text);font-weight:600}
+[hidden]{display:none!important}
+@container (max-width:460px){.pad{padding:16px 16px 18px}.top .say{text-align:left}.foot .sub{margin-left:0}.rows li{grid-template-columns:minmax(0,1fr) 4.2em;gap:0 12px}.rows .r{grid-row:2}.rows .v{grid-row:1;grid-column:2}}
+</style>
+</head>
+<body>
+<main id="main">
+<h1>지출 곡선: 좁은 화면</h1>
+<p class="lead">전체를 한 번에 보여주는 방식과 Work 카드처럼 스크롤하는 방식을 비교합니다. "좁은 화면"을 켜고 긴 실행을 선택하면 차이가 보입니다.</p>
+<div class="bar" id="bar"></div>
+<div class="opts">
+ <section class="opt"><h2>스크롤과 전체 띠</h2><p>한 시간이 40px보다 좁아지면 스크롤합니다. 아래 띠는 실행 전체이고, 밝은 부분이 지금 보는 구간입니다.</p><article class="card" data-v="below" data-pack="1" data-scroll="1"></article></section>
+ <section class="opt"><h2>항상 전체</h2><p>이전 목업의 방식입니다. 화면이 좁아지면 한 열이 나타내는 시간이 길어집니다.</p><article class="card" data-v="below" data-pack="1"></article></section>
+</div>
+</main>
+<script>
+const SEV=["critical","high","medium","low","info"];
+const $=n=>"$"+(n>=1000?Math.round(n).toLocaleString("en-US"):n.toFixed(2));
+const pl=(n,w)=>`${n} ${w}${n===1?"":"s"}`;
+const esc=s=>s.replace(/[&<>"]/g,c=>`&#${c.charCodeAt(0)};`);
+const dur=m=>{m=Math.round(m);return m>=60?`${Math.floor(m/60)}h${m%60?` ${m%60}m`:""}`:`${m}m`};
+
+// ── data: the e2e fixture's run, a long finished one, and one that just started ──
+const W=(id,title,from,to,cost,found=[],state="done")=>({id,title,from,to,cost,found,state});
+const F=(at,sev)=>({at,sev});
+function longRun(){
+  let s=11;const r=()=>(s=(s*16807)%2147483647)/2147483647;
+  const verbs=["Test ownership checks on","Search for injection in","Review access control of","Trace user input through","Check rate limits on","Verify the reported weakness in","Look for secrets handled by"];
+  const parts=["order endpoints","the invoice download","the admin API","webhook delivery","file uploads","the export job","password reset","session handling","the search filters","partner accounts","payment callbacks","the audit log"];
+  const workers=[];let t=3;const total=850;
+  for(let i=1;i<=64;i++){const len=14+r()*52;t=Math.min(total-20,(i-1)*13+r()*8+3);const to=Math.min(total,t+len);
+    const fail=[17,38,51].includes(i);const n=!fail&&t<600&&r()<.42?1+Math.floor(r()*r()*4):0;
+    const found=Array.from({length:n},()=>{const x=r();return F(t+(to-t)*(.35+r()*.6),SEV[x<.06?0:x<.3?1:x<.68?2:x<.88?3:4])});
+    workers.push(W(i,`${verbs[Math.floor(r()*7)]} ${parts[Math.floor(r()*12)]}`,t,to,+(len*(.035+r()*r()*.13)).toFixed(2),found,fail?"failed":"done"))}
+  return {now:total,live:false,planner:19.84,tokens:"148.2M",cache:93,workers};
+}
+// Findings that come in bursts: a source review that lists many at once, and their variants later.
+function crowded(){
+  const d=longRun(),rep=(at,step,...l)=>l.flatMap(([sev,n])=>Array.from({length:n},(_,i)=>F(at+i*step,sev)));
+  d.workers.forEach(w=>w.found=w.found.slice(0,1));
+  d.workers[9].found=rep(d.workers[9].from+8,.9,["high",2],["medium",11],["low",4]);
+  d.workers[27].found=rep(d.workers[27].from+10,.5,["critical",1],["high",5],["medium",23],["low",9],["info",3]);
+  d.workers[40].found=rep(d.workers[40].from+9,1,["medium",4],["info",2]);
+  return d;
+}
+const RUNS={
+ "진행 중 (42분)":{now:42.4,live:true,planner:1.38,tokens:"4.49M",cache:86,workers:[
+  W(1,"Map the API surface from the router and live responses",2.3,6,.52),
+  W(2,"Test the search parameters for SQL injection",6.5,15,.66,[F(10.6,"critical")]),
+  W(3,"Test ownership checks on order endpoints with two customer accounts",6.6,19,.84,[F(11.4,"high"),F(15.3,"high")]),
+  W(4,"Call admin routes with a customer token",6.7,24,.97,[F(17.8,"medium"),F(21.4,"high")]),
+  W(5,"Re-test admin read endpoints with a fresh customer account",25,31,.31),
+  W(6,"Review login, password reset, and token handling",14.2,33,.47,[F(23.8,"medium"),F(27,"low"),F(30.2,"info")]),
+  W(7,"Test avatar upload for file type and path handling",34.2,42.4,.18,[],"running"),
+  W(8,"Check rate limits on login and password reset",38.5,42.4,.06,[],"running")]},
+ "완료 (14시간)":longRun(),
+ "많이 몰린 실행":crowded(),
+ "시작 직후":{now:4.2,live:true,planner:.21,tokens:"212k",cache:41,workers:[W(1,"Map the API surface from the router and live responses",2.3,4.2,.04,[],"running")]},
+};
+let run,open=false;
+function load(d){
+  const total=d.planner+d.workers.reduce((n,w)=>n+w.cost,0);
+  const at=t=>d.planner*Math.min(1,t/d.now)+d.workers.reduce((n,w)=>n+w.cost*Math.min(1,Math.max(0,(t-w.from)/(w.to-w.from))),0);
+  const finds=d.workers.flatMap(w=>w.found.map(f=>({...f,w}))).sort((a,b)=>a.at-b.at);
+  run={...d,total,at,finds,last:finds.at(-1),running:d.workers.filter(w=>w.state==="running")};
+}
+const worst=w=>SEV.find(s=>w.found.some(f=>f.sev===s));
+const kind=w=>w.state==="running"?"run":w.state==="failed"?"fail":w.found.length?"found":"none";
+const result=w=>w.state==="running"?"Running":w.state==="failed"?"Failed":w.found.length?`<span class="sq ${worst(w)}"></span>${pl(w.found.length,"finding")}`:"No finding";
+const byCost=()=>[...run.workers].sort((a,b)=>b.cost-a.cost);
+const head=()=>`<header class="head"><h3>Cost</h3><span>${run.live?`<i class="dotlive"></i>${$(run.at(run.now)-run.at(run.now-1))} a minute now`:"Run completed"}</span></header>`;
+const rows=list=>`<ul class="rows${list.length>5?" scroll":""}" tabindex="0" aria-label="Cost by worker">${list.map(w=>`<li class="${kind(w)}"><span class="t" title="${esc(w.title)}">${esc(w.title)}</span><span class="r">${result(w)}</span><span class="v num">${$(w.cost)}</span></li>`).join("")}</ul>`;
+const tokens=()=>`<span class="sub">${run.tokens} tokens, ${run.cache}% from cache</span>`;
+
+
+// The total as drawn: averaged over a short stretch, so the line has no corners; exact at both ends.
+const soft=t=>{const r=Math.min(run.now*.025,t,run.now-t);let n=0;for(let k=-4;k<=4;k++)n+=run.at(t+r*k/4);return n/9};
+const H=168,TOP=26;
+let uid=0;
+function draw(el){
+  const v=el.dataset.v,pack=!!el.dataset.pack,scroll=!!el.dataset.scroll,since=run.last?run.total-run.at(run.last.at):0,id="g"+uid++;
+  el.innerHTML=`<div class="pad">${head()}
+   <div class="top"><div class="fig">${$(run.total)}</div><p class="say">${run.last?`<b>${$(since)}</b> since the last finding,<br>${dur(run.now-run.last.at)} ${run.live?"ago":"before the end"}`:"No finding yet"}</p></div>
+   <div class="plot"></div><div class="whole" hidden></div>
+   <div class="key">${SEV.map(s=>[s,run.finds.filter(f=>f.sev===s).length]).filter(x=>x[1]).map(([s,n])=>`<span data-s="${s}"><i class="sq ${s}"></i><b class="num">${n}</b>${s[0].toUpperCase()+s.slice(1)}</span>`).join("")}</div>
+   <div class="foot"><button class="more" aria-expanded="${open}">By worker</button><span class="sub">Workers <b>${$(run.total-run.planner)}</b>, planner <b>${$(run.planner)}</b></span></div>
+   <div class="by" ${open?"":"hidden"}>${rows(byCost())}<p class="sub" style="margin-top:8px">${tokens()}</p></div></div>`;
+  el.querySelector(".more").onclick=()=>{open=!open;drawAll()};
+  const plot=el.querySelector(".plot"),cw=plot.clientWidth,w=scroll?Math.max(cw,run.now/60*40):cw,moves=w>cw+1,X=t=>t/run.now*w,Y=c=>H-(c/run.total)*(H-TOP);
+  const path=(a,b)=>Array.from({length:141},(_,k)=>{const t=a+(b-a)*k/140;return `${k?"L":"M"}${X(t).toFixed(1)},${Y(soft(t)).toFixed(1)}`}).join("");
+  const cut=run.last?.at??0;
+
+  // Findings of the same moment (as wide as a mark) belong together, worst first.
+  const PITCH=v==="below"?12:v==="stem"?5:9,groups=[];
+  for(const f of run.finds){const k=Math.round(X(f.at)/PITCH),g=groups.at(-1);if(g&&g.k===k)g.f.push(f);else groups.push({k,f:[f]})}
+  for(const g of groups){g.f.sort((a,b)=>SEV.indexOf(a.sev)-SEV.indexOf(b.sev));g.x=Math.max(5,Math.min(w-5,v==="below"?g.k*PITCH:X(g.f.reduce((n,f)=>n+f.at,0)/g.f.length)));g.t=g.x/w*run.now}
+  // A column deeper than MOST joins the one beside it: two cells wide, one row for each severity.
+  const MOST=4,CHIP=17;
+  if(pack)for(let i=0;i<groups.length;i++){
+    if(groups[i].f.length<=MOST)continue;
+    const slot=Math.floor(groups[i].k/2),same=groups.filter(g=>!g.rows&&Math.floor(g.k/2)===slot),f=same.flatMap(g=>g.f).sort((a,b)=>SEV.indexOf(a.sev)-SEV.indexOf(b.sev));
+    const x=Math.max(10.5,Math.min(w-10.5,(slot*2+.5)*PITCH)),at=groups.indexOf(same[0]);
+    groups.splice(at,same.length,{k:slot*2,x,t:x/w*run.now,f,rows:SEV.map(s=>[s,f.filter(q=>q.sev===s).length]).filter(q=>q[1])});i=at}
+  const tall=g=>g.rows?g.rows.reduce((n,[,c])=>n+(c>2?CHIP+3:12),0):g.f.length*12;
+  const deep=v==="below"?Math.max(0,...groups.map(tall))+(groups.length?8:0):0,h=H+deep;
+
+  // Round steps of money, two or three lines.
+  const raw=run.total/3,p=10**Math.floor(Math.log10(raw)),step=[1,2,5,10].map(m=>m*p).find(x=>x>=raw*.7);
+  const lines=[];for(let c=step;Y(c)>TOP-4;c+=step)lines.push(c);
+  let g=`<defs><linearGradient id="${id}a" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--accent)" stop-opacity=".17"/><stop offset="1" stop-color="var(--accent)" stop-opacity="0"/></linearGradient>
+   ${SEV.map(s=>`<linearGradient id="${id}${s}" class="${s}" gradientUnits="objectBoundingBox" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="var(--c)"/><stop offset="1" stop-color="var(--c)" stop-opacity=".08"/></linearGradient>`).join("")}</defs>`;
+  g+=lines.map(c=>`<line class="grid" x1="0" x2="${w}" y1="${Y(c)}" y2="${Y(c)}"/>`).join("");
+  g+=`<path d="${path(0,run.now)}L${w},${H}L0,${H}Z" fill="url(#${id}a)"/>`;
+  if(v==="stem")g+=groups.map(q=>{const y=Y(soft(q.t)),n=q.f.length;return q.f.map((f,i)=>{const len=(H-y)/n;return `<rect class="f" data-s="${f.sev}" x="${q.x-1}" y="${y+i*len}" width="2" height="${Math.max(2,len-(i<n-1?2:0))}" rx="1" style="fill:${n===1||i===n-1?`url(#${id}${f.sev})`:`var(--c)`}" />`.replace('class="f"',`class="f ${f.sev}"`)}).join("")}).join("");
+  if(cut)g+=`<line class="cut" x1="${X(cut)}" x2="${X(cut)}" y1="${TOP-14}" y2="${H}"/>`;
+  g+=`<line class="base" x1="0" x2="${w}" y1="${H+.5}" y2="${H+.5}"/>`;
+  g+=`${cut?`<path class="ln" stroke="var(--dim)" d="${path(0,cut)}"/>`:""}<path class="ln" stroke="var(--accent)" d="${path(cut,run.now)}"/>`;
+  if(v==="below")g+=groups.map(q=>{if(!q.rows)return "";let y=H+8;return q.rows.map(([s,n])=>{
+    const a=n>2?`<g class="chip f ${s}" data-s="${s}"><rect x="${q.x-10.5}" y="${y}" width="21" height="${CHIP}" rx="3"/><text x="${q.x}" y="${y+12.6}">${n}</text></g>`:Array.from({length:n},(_,i)=>`<rect class="f ${s}" data-s="${s}" x="${q.x-10.5+i*12}" y="${y}" width="9" height="9" rx="2"/>`).join("");
+    y+=n>2?CHIP+3:12;return a}).join("")}).join("");
+  if(v==="below")g+=groups.map(q=>q.rows?"":q.f.map((f,i)=>`<rect class="f ${f.sev}" data-s="${f.sev}" x="${q.x-4.5}" y="${H+8+i*12}" width="9" height="9" rx="2"/>`).join("")).join("");
+  if(v==="bead"){
+    // Marks that would touch become one band on the line, each finding a stretch of it in its own color.
+    const bands=[];for(const f of run.finds){const x=X(f.at),b=bands.at(-1);if(b&&x-b.to<13){b.f.push(f);b.to=Math.max(x,b.from+(b.f.length-1)*9)}else bands.push({from:x,to:x,f:[f]})}
+    for(const b of bands){const n=b.f.length,at=i=>{const x=Math.min(w-5,Math.max(5,n===1?b.from:b.from+(b.to-b.from)*i/(n-1)));return [x,Y(soft(x/w*run.now))]};
+      const pts=b.f.map((_,i)=>at(i)),d="M"+pts.map(p=>p.join(",")).join("L")+(n===1?"h.01":"");
+      g+=`<path class="gap" d="${d}" stroke-width="13"/>`;
+      b.f.forEach((f,i)=>{g+=`<circle class="f ${f.sev}" data-s="${f.sev}" cx="${pts[i][0]}" cy="${pts[i][1]}" r="3.75"/>`});}
+  }
+  if(run.live&&moves)g+=`<circle cx="${w}" cy="${Y(run.total)}" r="8" fill="var(--accent)" opacity=".18"/><circle cx="${w}" cy="${Y(run.total)}" r="4" fill="var(--accent)"/>`;
+  const pad=moves?10:0;
+  plot.innerHTML=`<div class="sc" ${moves?'tabindex="0" role="region" aria-label="Cost over the run"':'style="overflow:visible"'}><svg style="width:${w+pad}px" height="${h}" aria-hidden="true">${g}</svg><div class="axis" style="width:${w+pad}px"></div></div>${lines.map(c=>`<span class="y num${moves?" over":""}" style="top:${Y(c)}px">${c<1?$(c):"$"+c}</span>`).join("")}${run.live&&!moves?`<i class="end" style="left:${w}px;top:${Y(run.total)}px"></i>`:""}<i class="cross" style="height:${H}px" hidden></i><i class="pin" hidden></i><div class="tip" hidden></div>`;
+  const st=[1,2,5,10,15,30,60,120,240,480].find(m=>m/run.now*w>=80)??480;let ax="";
+  for(let t=0;X(t)<=w-14;t+=st)ax+=`<span style="left:${X(t)}px">${t?dur(t):"Start"}</span>`;
+  el.querySelector(".axis").innerHTML=ax;
+  const sc=plot.querySelector(".sc"),off=()=>sc.scrollLeft;
+  if(moves){
+    // The whole run under the axis, as in the Work card: what is in view is lit, and dragging in it moves the view.
+    const whole=el.querySelector(".whole");whole.hidden=false;whole.innerHTML=`<span>Whole run · ${dur(run.now)}</span><div class="strip"><i class="win"></i></div>`;
+    const strip=whole.querySelector(".strip"),sw=strip.clientWidth,win=strip.querySelector(".win"),P=Array.from({length:81},(_,k)=>`${(k/80*sw).toFixed(1)},${(25-soft(run.now*k/80)/run.total*20).toFixed(1)}`).join("L");
+    strip.insertAdjacentHTML("beforeend",`<svg aria-hidden="true"><path d="M${P}L${sw},25L0,25Z" fill="var(--accent)" opacity=".1"/><path d="M${P}" class="ln" stroke="var(--muted)" style="stroke-width:1.5"/>${run.finds.map(f=>`<rect class="${f.sev}" x="${f.at/run.now*sw-1}" y="28" width="2" height="4" rx="1" fill="var(--c)"/>`).join("")}</svg>`);
+    const follow=()=>{win.style.left=off()/(w+pad)*100+"%";win.style.width=cw/(w+pad)*100+"%";sc.classList.toggle("l",off()>2);sc.classList.toggle("r",off()<w+pad-cw-2);[...plot.children].forEach(c=>{if(c.matches(".cross,.pin,.tip"))c.hidden=true})};
+    sc.onscroll=follow;sc.scrollLeft=w+pad;follow();
+    const seek=e=>{sc.scrollLeft=(e.clientX-strip.getBoundingClientRect().left)/sw*(w+pad)-cw/2};
+    strip.onpointerdown=e=>{strip.setPointerCapture(e.pointerId);seek(e)};strip.onpointermove=e=>{if(e.buttons&1)seek(e)};
+  }
+  el.querySelectorAll(".key span").forEach(k=>{k.onpointerenter=()=>{plot.classList.add("dim");plot.querySelectorAll("[data-s]").forEach(f=>f.classList.toggle("on",f.dataset.s===k.dataset.s))};k.onpointerleave=()=>plot.classList.remove("dim")});
+  const [cross,pin,tip]=[".cross",".pin",".tip"].map(q=>plot.querySelector(q));
+  plot.onpointermove=e=>{const x=Math.max(0,Math.min(w,e.clientX-plot.getBoundingClientRect().left+off())),hit=groups.filter(g=>Math.abs(g.x-x)<=(g.rows?12:6)).sort((a,b)=>Math.abs(a.x-x)-Math.abs(b.x-x))[0],near=hit?hit.f:[];
+    const t=hit?hit.t:x/w*run.now,px=X(t)-off(),py=Y(soft(t));
+    cross.hidden=pin.hidden=tip.hidden=false;cross.style.left=pin.style.left=px+"px";pin.style.top=py+"px";pin.hidden=v==="bead"&&near.length>0;
+    tip.innerHTML=`<p><span>Spent</span><span class="num">${$(run.at(t))}</span></p><p><span>After</span><span class="num">${dur(t)}</span></p>`+(near.length?"<hr>"+SEV.filter(s=>near.some(f=>f.sev===s)).map(s=>`<p><i class="sq ${s}"></i>${s[0].toUpperCase()+s.slice(1)}<span class="num">${near.filter(f=>f.sev===s).length}</span></p>`).join(""):"");
+    tip.style.left=Math.max(0,Math.min(cw-tip.offsetWidth,px>cw*.55?px-tip.offsetWidth-14:px+14))+"px"};
+  plot.onpointerleave=()=>{cross.hidden=pin.hidden=tip.hidden=true};
+}
+const cards=[...document.querySelectorAll(".card")],drawAll=()=>cards.forEach(draw);
+const bar=document.getElementById("bar"),main=document.getElementById("main");
+const add=(label,on,fn)=>{const b=document.createElement("button");b.textContent=label;b.setAttribute("aria-pressed",on);b.onclick=()=>fn(b);bar.append(b);return b};
+const tabs=Object.keys(RUNS).map((k,i)=>add(k,!i,b=>{tabs.forEach(t=>t.setAttribute("aria-pressed",t===b));load(RUNS[k]);drawAll()}));
+bar.append(document.createElement("i"));
+add("좁은 화면",false,b=>{const o=main.classList.toggle("narrow");b.setAttribute("aria-pressed",o);drawAll()});
+load(Object.values(RUNS)[0]);drawAll();document.fonts.ready.then(drawAll);
+let rw=innerWidth;addEventListener("resize",()=>{if(innerWidth!==rw){rw=innerWidth;drawAll()}});
+</script>
+</body>
+</html>

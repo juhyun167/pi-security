@@ -41,19 +41,19 @@
 	cursor: default;
 }
 .dist__seg--critical {
-	background: var(--red);
+	background: var(--sev-critical);
 }
 .dist__seg--high {
-	background: color-mix(in srgb, var(--red) 60%, var(--bg-page));
+	background: var(--sev-high);
 }
 .dist__seg--medium {
 	background: var(--yellow);
 }
 .dist__seg--low {
-	background: var(--muted);
+	background: var(--sev-low);
 }
 .dist__seg--info {
-	background: var(--line-strong);
+	background: var(--sev-info);
 }
 .dist--filtered .dist__seg:not(.dist__seg--on) {
 	opacity: 0.3;

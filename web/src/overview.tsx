@@ -10,13 +10,14 @@ import { Callout, Inline, SeverityBadge, Spinner, Statement, type StatementPart,
 import { categoryName, clock, clockDay, COMPLETION, duration, localTime, METHOD_NAME, plural, RUN_STATUS, runTime, SEVERITY_NAME } from "./format.ts";
 import { FINDING_FAMILIES, type FindingFamily } from "../../src/report/types.ts";
 import { href, onLink } from "./router.ts";
-import { ringArcs } from "./ring.ts";
+import { arcAxis, ringArcs } from "./ring.ts";
 import { Sankey, type SankeyNode, type SankeyPath } from "./sankey.tsx";
 import { ComponentTree, type Hover, NO_IDS } from "./tree.tsx";
 import { type IntentBrief, type Overview, SEVERITIES, type Severity } from "./types.ts";
 import { TARGET_USE_LABEL, waitsForWords } from "../../src/core/target-use.ts";
-import { between, blur, rateNow, type Rates, rates, smoothSegments } from "./curve.ts";
+import { between, blur, rateNow, type Rates, rates, type Reading, smoothSegments, totalAt } from "./curve.ts";
 import { concurrency, ROW_PX, rowAt, tickLabel, ticks, windowOf } from "./timeline.ts";
+import { highest, LABEL_H, LABEL_W, moneyMarks, mostSoFar, type PeakLabel, placeLabels, type Stretch, stretchAt, stretches, wave, waveWidth } from "./wave.ts";
 
 const reduced = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -204,13 +205,13 @@ function Card(props: { title: string; note?: string; span: 5 | 6 | 7 | 12; child
  */
 const FindingsCard = memo(function FindingsCard({ o }: { o: Overview }) {
 	const total = SEVERITIES.reduce((n, s) => n + o.findings.severity[s], 0);
-	const R = 49;
+	const R = 50;
 	const C = 2 * Math.PI * R;
-	// 11: the stroke width of .donut__seg.
+	// 8: the stroke width of .donut__seg.
 	const arcs = ringArcs(
 		SEVERITIES.map((s) => o.findings.severity[s]),
 		C,
-		11,
+		8,
 		4,
 	).map((a) => ({ ...a, s: SEVERITIES[a.i]! }));
 	// The severity pointed at, on the ring or in the legend: its arc stands out and the middle counts it.
@@ -234,9 +235,17 @@ const FindingsCard = memo(function FindingsCard({ o }: { o: Overview }) {
 		<Card title="Findings" note="By severity" span={12} class="sumf">
 			<div class="sumf__body">
 				<svg viewBox="0 0 120 120" class={`donut__chart${hot ? " donut__chart--hot" : ""}`} role="img" aria-label={`${total} findings by severity`}>
+					<defs>
+						{arcs.map((arc) => (
+							<linearGradient key={arc.s} id={`donut-${arc.s}`} gradientUnits="userSpaceOnUse" class={`donut__shade donut__shade--${arc.s}`} {...arcAxis(arc, R, 60)}>
+								<stop offset="0" />
+								<stop offset="1" />
+							</linearGradient>
+						))}
+					</defs>
 					<circle cx="60" cy="60" r={R} class="donut__track" />
 					{arcs.map((arc, i) => (
-						<circle key={arc.s} cx="60" cy="60" r={R} class={`donut__seg sevstroke--${arc.s}${hot === arc.s ? " donut__seg--on" : ""}`} {...point(arc.s)} style={{ "--len": `${arc.len}`, "--rest": `${C}`, "--at": `${-arc.at}`, "--i": String(i) }} />
+						<circle key={arc.s} cx="60" cy="60" r={R} class={`donut__seg sevstroke--${arc.s}${hot === arc.s ? " donut__seg--on" : ""}`} {...point(arc.s)} style={{ stroke: `url(#donut-${arc.s})`, "--len": `${arc.len}`, "--rest": `${C}`, "--at": `${-arc.at}`, "--i": String(i) }} />
 					))}
 					{/* A finding recorded while the page is open: a ring leaves the arc of its severity and fades. */}
 					{arcs
@@ -341,7 +350,7 @@ const FindingsCard = memo(function FindingsCard({ o }: { o: Overview }) {
 	);
 });
 
-// ── usage: cost, time, tokens ────────────────────────────────────────────
+// ── cost: the total, the wave, who spent it ────────────────────────────────────────────
 
 export function tokens(n: number): string {
 	if (n >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
@@ -352,27 +361,6 @@ export function tokens(n: number): string {
 
 export function dollars(n: number): string {
 	return n > 0 && n < 0.01 ? "<$0.01" : `$${n.toFixed(2)}`;
-}
-
-function ago(iso: string | null, now: number): string {
-	if (!iso) return "";
-	const s = Math.max(0, Math.round((now - Date.parse(iso)) / 1000));
-	return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.floor(s / 60)}m ago` : `${Math.floor(s / 3600)}h ago`;
-}
-
-/** Workers' time: the sum of their running times, and how many ran at once at most. */
-export function workerTime(intents: IntentBrief[], now: number): { workers: number; ms: number; peak: number } {
-	const spans = intents.filter((i) => i.started_at).map((i) => [Date.parse(i.started_at!), i.ended_at ? Date.parse(i.ended_at) : now] as const);
-	const edges = spans.flatMap(([a, b]) => [[a, 1] as const, [b, -1] as const]).sort((x, y) => x[0] - y[0] || x[1] - y[1]);
-	let at = 0;
-	let peak = 0;
-	for (const [, d] of edges) peak = Math.max(peak, (at += d));
-	return { workers: spans.length, ms: spans.reduce((n, [a, b]) => n + Math.max(0, b - a), 0), peak };
-}
-
-function minutes(ms: number): string {
-	const m = Math.round(ms / 60000);
-	return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
 }
 
 /**
@@ -399,138 +387,482 @@ function order(shares: Overview["usage"]["shares"]) {
 	return [...shares].sort((a, b) => rank(a) - rank(b) || b.cost - a.cost);
 }
 
-/** The size of a curve's drawing, in the units of its paths; the page stretches it to the figure's width. */
-const CURVE_W = 200;
-const CURVE_H = 44;
+/** How fast the drawn wave follows what is recorded: the time in which it covers about two thirds of the way. */
+const FOLLOW_MS = 450;
+/** The wave is drawn again when time has moved it by this much, in px. */
+const MOVE_PX = 0.2;
 
-type Line = Array<readonly [number, number]>;
-
-/** How long a changed curve takes to settle into its new line. */
-const EASE_MS = 700;
-
-/**
- * The lines as drawn: when they change (a new reading, the run's time growing), each is eased from
- * where it was to where it goes, read at the new points (curve.ts between), so the curve moves rather
- * than jumps. Under reduced motion, it goes there at once.
- */
-function useEased(lines: Line[]): Line[] {
-	const [shown, setShown] = useState(lines);
-	const drawn = useRef(lines);
-	const sig = lines.map((l) => l.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ")).join("|");
-	useEffect(() => {
-		const from = drawn.current;
-		if (reduced() || from.length !== lines.length) {
-			drawn.current = lines;
-			setShown(lines);
-			return;
-		}
-		const t0 = performance.now();
-		let raf = 0;
-		const frame = (now: number) => {
-			const t = Math.min(1, (now - t0) / EASE_MS);
-			const e = 1 - (1 - t) ** 3;
-			const next = lines.map((l, k) => between(from[k]!, l, e));
-			drawn.current = next;
-			setShown(next);
-			if (t < 1) raf = requestAnimationFrame(frame);
-		};
-		raf = requestAnimationFrame(frame);
-		return () => cancelAnimationFrame(raf);
-	}, [sig]);
-	return shown;
+interface Flow {
+	/** Working time at the wave's right end. */
+	to: number;
+	/** The total as drawn; it runs after the recorded one. */
+	cost: number;
+	/** The amount at the top of the drawing. */
+	max: number;
+	readings: Reading[];
+	all: Stretch[];
+	/** The stretch a finding has just ended: its light goes out. */
+	ended?: { from: number; to: number; light: number };
 }
 
 /**
- * A rate over the run as one smooth line (DESIGN.md §5.5): how fast, not how much of a whole, so it
- * says as much after a day as after an hour. One total is a line over a fading ground, with a dot at
- * its end while the run is live; two are stacked, the first below in the dimmer fill. A change is
- * eased in (useEased), so a live curve moves smoothly.
+ * The wave in motion. Its shape is not blended from one drawing to the next, which would bend the upright
+ * drops; what it is drawn from moves instead: time runs on, and the total runs after the recorded one. So
+ * the wave slides and grows without steps. A frame is drawn only when it would differ to the eye.
  */
-function Curve({ r, label, live }: { r: Rates; label: string; live?: boolean }) {
-	const sums = r.x.map((_x, k) => r.layers.reduce((n, l) => n + l[k]!, 0));
-	const max = Math.max(...sums, 1e-9) * 1.05;
-	const y = (v: number) => CURVE_H - 2 - (v / max) * (CURVE_H - 8);
-	// The first and the last value reach the ends of the time they stand for.
-	const line = (values: number[]) => {
-		const points = values.map((v, k) => [r.x[k]! * CURVE_W, y(v)] as const);
-		return [[points[0]![0] - (points[1]![0] - points[0]![0]) / 2, points[0]![1]] as const, ...points, [CURVE_W, points.at(-1)![1]] as const];
+function useFlow(spent: Reading[], finds: number[], from: number, live: boolean, clockRef: { current: () => number }, widthRef: { current: number }): Flow {
+	const flow = useRef<Flow>();
+	const advance = (dt: number): boolean => {
+		const last = spent.at(-1)!;
+		const was = flow.current;
+		const near = was && !reduced() ? 1 - Math.exp(-dt / FOLLOW_MS) : 1;
+		const to = Math.max(clockRef.current(), last.t, ...finds);
+		let cost = was ? was.cost + (last.v - was.cost) * near : last.v;
+		if (Math.abs(last.v - cost) < last.v * 0.0005) cost = last.v;
+		const readings = cost === last.v ? spent : spent.map((x) => (x.v > cost ? { t: x.t, v: cost } : x));
+		const all = stretches(readings, finds, from, to);
+		const top = Math.max(...all.map((x) => x.cost), 1e-9);
+		let max = was && was.max > top ? was.max + (top - was.max) * near : top;
+		if (max - top < top * 0.001) max = top;
+		const open = all.at(-1)!.from;
+		const before = was?.all.at(-1)!.from ?? open;
+		let ended = before < open && !reduced() ? { from: before, to: open, light: 1 } : was?.ended && { ...was.ended, light: was.ended.light * (1 - near) };
+		if (ended && ended.light < 0.01) ended = undefined;
+		flow.current = { to, cost, max, readings, all, ...(ended ? { ended } : {}) };
+		return cost !== last.v || max !== top || !!ended;
 	};
-	const d = (points: ReadonlyArray<readonly [number, number]>) => `M${points[0]![0].toFixed(2)},${points[0]![1].toFixed(2)}${smoothSegments(points)}`;
-	const target = r.layers.length > 1 ? [line(r.layers[0]!), line(sums)] : [line(r.layers[0]!)];
-	const [lower, upper] = useEased(target) as [Line, Line | undefined];
-	const floor = `L${CURVE_W},${CURVE_H}L${lower[0]![0].toFixed(2)},${CURVE_H}Z`;
-	const back = [...lower].reverse();
+	if (!flow.current) advance(0);
+	const [, draw] = useState(0);
+	useEffect(() => {
+		let raf = 0;
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		let at = performance.now();
+		const frame = (now: number) => {
+			const moving = advance(Math.max(0, now - at));
+			at = now;
+			draw((n) => n + 1);
+			if (moving) raf = requestAnimationFrame(frame);
+			else if (live) {
+				const wait = Math.min(1000, (MOVE_PX * (flow.current!.to - from)) / (widthRef.current || 1));
+				timer = setTimeout(
+					() => {
+						// Nothing was in motion while it waited: what comes now starts from here.
+						at = performance.now();
+						raf = requestAnimationFrame(frame);
+					},
+					reduced() ? 1000 : wait < 20 ? 0 : wait,
+				);
+			}
+		};
+		raf = requestAnimationFrame(frame);
+		return () => {
+			cancelAnimationFrame(raf);
+			clearTimeout(timer);
+		};
+	}, [spent, finds, from, live]);
+	return flow.current!;
+}
+
+/** The wave's height, and the room above its highest point (a label stands there). */
+const WAVE_H = 162;
+const WAVE_TOP = 32;
+/** The room of a mark on the axis with a long label ("5h 30m"), in px. */
+const TICK_PX = 58;
+/** Findings a label's hover card lists before it counts the rest. */
+const CARD_ROWS = 4;
+
+/** A finding on the wave. */
+interface Found {
+	id: number;
+	t: number;
+	severity: Severity;
+	title: string;
+}
+/** How far before now the wave of a live run begins to brighten, in px. */
+const GLOW_PX = 300;
+const STRIP_H = 24;
+
+/**
+ * The hover card of a label on the wave: over the label, or under it where there is no room above, and
+ * inside the window. It is put in the body, so the Cost card does not clip it. `x` is the label's middle
+ * and `y` its top, within `box`.
+ */
+function FoundCard({ box, x, y, onScroll, children }: { box: { current: HTMLElement | null }; x: number; y: number; onScroll: () => void; children: preact.ComponentChildren }) {
+	const el = useRef<HTMLDivElement>(null);
+	useLayoutEffect(() => {
+		const card = el.current;
+		const at = box.current?.getBoundingClientRect();
+		if (!card || !at) return;
+		const { offsetWidth: w, offsetHeight: h } = card;
+		const over = at.top + y - 8 - h;
+		const left = Math.max(TIP_GAP, Math.min(innerWidth - TIP_GAP - w, at.left + x - w / 2));
+		const top = over >= TIP_GAP ? over : Math.min(innerHeight - TIP_GAP - h, at.top + y + LABEL_H + 8);
+		card.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
+	});
+	// The page moves under a card that is fixed to the window.
+	useEffect(() => {
+		addEventListener("scroll", onScroll, { passive: true });
+		return () => removeEventListener("scroll", onScroll);
+	}, []);
+	return createPortal(
+		<div class="tip wave__card" ref={el} aria-hidden="true">
+			{children}
+		</div>,
+		document.body,
+	);
+}
+
+interface RunScroll {
+	/** Around the pane; its width is the room there is. */
+	box: { current: HTMLDivElement | null };
+	pane: { current: HTMLDivElement | null };
+	room: number;
+	/** How wide the run is drawn. */
+	width: number;
+	scrolls: boolean;
+	left: number;
+	pan: (left: number) => void;
+	moved: (el: HTMLElement) => void;
+}
+
+/**
+ * A drawing of the run that scrolls sideways when the run is long (wave.ts waveWidth). It opens at its
+ * end and stays there while the run grows; scrolled back, it stays where it is.
+ */
+function useRunScroll(ms: number): RunScroll {
+	const box = useRef<HTMLDivElement>(null);
+	const pane = useRef<HTMLDivElement>(null);
+	const [room, setRoom] = useState(0);
+	const [left, setLeft] = useState(0);
+	useLayoutEffect(() => {
+		const el = box.current;
+		if (!el) return;
+		const measure = () => setRoom(el.clientWidth);
+		measure();
+		if (typeof ResizeObserver !== "function") return;
+		const ro = new ResizeObserver(measure);
+		ro.observe(el);
+		return () => ro.disconnect();
+	}, []);
+	const width = room ? waveWidth(ms, room) : 0;
+	const scrolls = width > room;
+	const atEnd = useRef(true);
+	useLayoutEffect(() => {
+		const el = pane.current;
+		if (el && scrolls && atEnd.current) el.scrollLeft = el.scrollWidth;
+	}, [scrolls, width, room]);
+	const pan = (x: number) => {
+		if (pane.current) pane.current.scrollLeft = x;
+	};
+	const moved = (el: HTMLElement) => {
+		atEnd.current = el.scrollLeft >= el.scrollWidth - el.clientWidth - 4;
+		setLeft(el.scrollLeft);
+	};
+	return { box, pane, room, width, scrolls, left: scrolls ? left : 0, pan, moved };
+}
+
+/** What scrolls: the drawing at its full width, fading at the sides that go on. */
+function RunPane({ by, label, onScroll, children }: { by: RunScroll; label: string; onScroll?: () => void; children: preact.ComponentChildren }) {
+	const { pane, room, width, scrolls, left, moved } = by;
 	return (
-		<div class="curve" role="img" aria-label={label}>
-			<svg viewBox={`0 0 ${CURVE_W} ${CURVE_H}`} preserveAspectRatio="none" aria-hidden="true">
-				{upper ? (
-					<>
-						<path class="curve__b" d={`${d(lower)}${floor}`} />
-						<path class="curve__a" d={`${d(upper)}L${back[0]![0].toFixed(2)},${back[0]![1].toFixed(2)}${smoothSegments(back)}Z`} />
-					</>
-				) : (
-					<>
-						<defs>
-							<linearGradient id="curve-fade" x1="0" y1="0" x2="0" y2="1">
-								<stop offset="0" class="curve__fade-top" />
-								<stop offset="1" class="curve__fade-end" />
-							</linearGradient>
-						</defs>
-						<path d={`${d(lower)}${floor}`} fill="url(#curve-fade)" />
-						<path class="curve__line" d={d(lower)} vector-effect="non-scaling-stroke" />
-					</>
-				)}
-			</svg>
-			{live && !upper && <span class="curve__dot" style={{ top: `${((lower.at(-1)![1] / CURVE_H) * 100).toFixed(1)}%` }} />}
+		<div
+			class={`wave__pane${scrolls && left > 2 ? " wave__pane--l" : ""}${scrolls && left < width - room - 2 ? " wave__pane--r" : ""}`}
+			ref={pane}
+			tabIndex={scrolls ? 0 : undefined}
+			role={scrolls ? "group" : undefined}
+			aria-label={scrolls ? label : undefined}
+			onScroll={(e) => {
+				moved(e.currentTarget);
+				onScroll?.();
+			}}
+		>
+			<div class="wave__run" style={{ width: scrolls ? `${width}px` : "100%" }}>
+				{children}
+			</div>
+		</div>
+	);
+}
+
+/** The marks of time under a drawing of the run, as on the Work card; a run that scrolls has as many as fit. */
+function RunAxis({ by, from, to }: { by: RunScroll; from: number; to: number }) {
+	const { width, scrolls } = by;
+	const px = (t: number) => ((t - from) / (to - from)) * width;
+	return (
+		<div class="wave__axis" aria-hidden="true">
+			{width > 0 &&
+				ticks(from, to, width, scrolls ? Math.ceil(width / TICK_PX) : undefined)
+					.filter((t) => px(t.at) <= width - TICK_PX / 2.5)
+					.map((t) => (
+						<span key={t.at} style={{ left: `${px(t.at).toFixed(1)}px`, transform: t.at === from ? "none" : "translateX(-50%)" }}>
+							{t.label}
+						</span>
+					))}
+		</div>
+	);
+}
+
+/** The whole run under a drawing that scrolls: the part in view is lit, and pointing or dragging in it moves the view. `line`: a path on 100 by STRIP_H. */
+function WholeRun({ by, from, to, line }: { by: RunScroll; from: number; to: number; line: string }) {
+	const { room, width, left, pan } = by;
+	if (!by.scrolls) return null;
+	const seek = (e: PointerEvent) => {
+		const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+		pan(((e.clientX - r.left) / r.width) * width - room / 2);
+	};
+	const step = (e: KeyboardEvent) => {
+		const move = { ArrowLeft: -60, ArrowDown: -60, ArrowRight: 60, ArrowUp: 60, PageUp: room, PageDown: -room, Home: -width, End: width }[e.key];
+		if (move === undefined) return;
+		e.preventDefault();
+		pan(left + move);
+	};
+	const time = (x: number) => from + ((to - from) * x) / width;
+	return (
+		<div class="wave__whole">
+			<span class="tl__whole-label">Whole run · {tickLabel(to - from)}</span>
+			<span
+				class="tl__whole"
+				role="slider"
+				tabIndex={0}
+				aria-label="The part of the run shown above"
+				aria-valuemin={0}
+				aria-valuemax={100}
+				aria-valuenow={Math.round((left / Math.max(1, width - room)) * 100)}
+				aria-valuetext={`${tickLabel(time(left))} to ${tickLabel(Math.min(to, time(left + room)))} of ${tickLabel(to)}`}
+				onPointerDown={(e) => {
+					e.currentTarget.setPointerCapture(e.pointerId);
+					seek(e);
+				}}
+				onPointerMove={(e) => {
+					if (e.buttons & 1) seek(e);
+				}}
+				onKeyDown={step}
+			>
+				<span class="wave__brush" style={{ left: `${((left / width) * 100).toFixed(2)}%`, width: `${((room / width) * 100).toFixed(2)}%` }} />
+				<svg viewBox={`0 0 100 ${STRIP_H}`} preserveAspectRatio="none" aria-hidden="true">
+					<path class="tl__whole-all" d={`${line}L100,${STRIP_H}L0,${STRIP_H}Z`} />
+					<path class="tl__whole-line" d={line} vector-effect="non-scaling-stroke" />
+				</svg>
+			</span>
 		</div>
 	);
 }
 
 /**
- * Cost, time, and tokens of the run (DESIGN.md §5.5). The planner is counted per reply and running
- * workers after each of theirs, so while the run is live the numbers move; the card says so and shows
- * each increase for a moment. Where it went, per worker, opens below. The card keeps its own clock,
- * so the times it shows move without the rest of the Overview rendering again.
+ * What was spent since the last finding, over the run (DESIGN.md §5.5): it rises while nothing is found
+ * and drops to nothing at every finding, so a wave that keeps rising is money that has found nothing new. A
+ * few round amounts stand beside it, and at each peak the severity of what was found there; which finding
+ * it was, and what was spent before it, is on the label's hover card. A long
+ * run scrolls sideways and opens at its end, with the whole run in a strip below, as in the Work card.
+ */
+const Wave = memo(function Wave({ spent: recorded, finds, found, from, live, clock: workingNow, label }: { spent: Reading[]; finds: number[]; found: Found[]; from: number; live: boolean; clock: () => number; label: string }) {
+	const clockRef = useRef(workingNow);
+	clockRef.current = workingNow;
+	const widthRef = useRef(0);
+	const { to, max, readings, all, ended } = useFlow(recorded, finds, from, live, clockRef, widthRef);
+	const scroll = useRunScroll(to - from);
+	const { box, pane, room, width, scrolls, left } = scroll;
+	widthRef.current = width;
+	const [tip, setTip] = useState<number>();
+	// The label pointed at or focused, by its key.
+	const [over, setOver] = useState<string>();
+	const shown = width ? wave(readings, all, width) : [];
+	const y = (v: number) => WAVE_H - (v / max) * (WAVE_H - WAVE_TOP);
+	const marks = moneyMarks(max);
+	const path = shown.map(([x, v], k) => `${k ? "L" : "M"}${x.toFixed(1)},${y(v).toFixed(1)}`).join("");
+	const area = `${path}L${width},${WAVE_H}L0,${WAVE_H}Z`;
+	// From the last finding on the wave is lit.
+	const px = (t: number) => ((t - from) / (to - from)) * width;
+	const open = all.length > 1 ? px(all.at(-1)!.from) : 0;
+	const share = (x: number) => Math.min(1, Math.max(0, x / (width || 1)));
+
+	const point = (e: PointerEvent) => {
+		const at = e.clientX - box.current!.getBoundingClientRect().left + (scrolls ? pane.current!.scrollLeft : 0);
+		setTip(Math.min(width, Math.max(0, at)));
+	};
+	const time = (x: number) => from + ((to - from) * x) / (width || 1);
+	const strip = path && scrolls ? shown.map(([x, v], k) => `${k ? "L" : "M"}${((x / width) * 100).toFixed(2)},${(STRIP_H - 1 - (v / max) * (STRIP_H - 4)).toFixed(1)}`).join("") : "";
+	const tipX = tip === undefined ? 0 : tip - left;
+	const byId = new Map(found.map((f) => [f.id, f]));
+	const costBefore = (t: number) => (all.find((x) => x.to === t) ?? stretchAt(all, t)).cost;
+	const labels = width
+		? placeLabels(
+				found.filter((f) => f.t <= to).map((f) => ({ id: f.id, x: px(f.t), y: y(costBefore(f.t)), rank: SEVERITIES.indexOf(f.severity) })),
+				width,
+				WAVE_H,
+				(a, b) => y(highest(shown, a, b)),
+			)
+		: [];
+	const keyOf = (l: PeakLabel) => String(l.peaks[0]!.id);
+	const card = over === undefined ? undefined : labels.find((l) => keyOf(l) === over);
+	const under = tip === undefined || card ? undefined : stretchAt(all, time(tip));
+	const spent = under ? Math.max(0, totalAt(readings, time(tip!)) - totalAt(readings, under.from)) : 0;
+	return (
+		<div class="wave">
+			<div class="wave__scale" aria-hidden="true">
+				{path && [{ at: 0, label: "$0" }, ...marks].map((m) => (
+					<span key={m.label} class="num" style={{ top: `${y(m.at).toFixed(1)}px` }}>
+						{m.label}
+					</span>
+				))}
+			</div>
+			<div class="wave__box" ref={box} onPointerMove={point} onPointerLeave={() => setTip(undefined)}>
+				<RunPane by={scroll} label="Spent since the last finding, over the run" onScroll={() => setTip(undefined)}>
+						<svg width={width} height={WAVE_H} role="img" aria-label={label}>
+							<defs>
+								<linearGradient id="wave-past" x1="0" y1="0" x2="0" y2="1">
+									<stop offset="0" class="wave__c-past" stop-opacity="0.65" />
+									<stop offset="1" class="wave__c-past" stop-opacity="0.38" />
+								</linearGradient>
+								<linearGradient id="wave-open" x1="0" y1="0" x2="0" y2="1">
+									<stop offset="0" class="wave__c-open" stop-opacity={live ? "0.5" : "0.8"} />
+									<stop offset="1" class="wave__c-open" stop-opacity={live ? "0.16" : "0.24"} />
+								</linearGradient>
+								{/* Now is where the light is: the open stretch brightens toward it. */}
+								<linearGradient id="wave-glow" gradientUnits="userSpaceOnUse" x1={Math.max(open, width - GLOW_PX)} x2={width} y1="0" y2="0">
+									<stop offset="0" class="wave__c-now" stop-opacity="0" />
+									<stop offset="0.5" class="wave__c-now" stop-opacity="0.05" />
+									<stop offset="1" class="wave__c-now" stop-opacity="0.2" />
+								</linearGradient>
+								{ended && (
+									<>
+										<linearGradient id="wave-glow-ended" href="#wave-glow" gradientUnits="userSpaceOnUse" x1={Math.max(px(ended.from), px(ended.to) - GLOW_PX)} x2={px(ended.to)} y1="0" y2="0" />
+										<clipPath id="wave-ended">
+											<rect x={px(ended.from)} width={px(ended.to) - px(ended.from)} height={WAVE_H} />
+										</clipPath>
+									</>
+								)}
+								<clipPath id="wave-before">
+									<rect width={open} height={WAVE_H} />
+								</clipPath>
+								<clipPath id="wave-since">
+									<rect x={open} width={width - open} height={WAVE_H} />
+								</clipPath>
+							</defs>
+							{path && (
+								<>
+									{marks.map((m) => (
+										<line key={m.label} class="wave__mark" x1="0" x2={width} y1={y(m.at)} y2={y(m.at)} />
+									))}
+									<path d={area} fill="url(#wave-past)" clip-path="url(#wave-before)" />
+									<path d={area} fill="url(#wave-open)" clip-path="url(#wave-since)" />
+									{live && <path d={area} fill="url(#wave-glow)" clip-path="url(#wave-since)" />}
+									{ended && (
+										<g clip-path="url(#wave-ended)" opacity={ended.light.toFixed(3)}>
+											<path d={area} fill="url(#wave-open)" />
+											<path d={area} fill="url(#wave-glow-ended)" />
+										</g>
+									)}
+								</>
+							)}
+						</svg>
+						{labels.map((l) => {
+							const f = byId.get(l.peaks[0]!.id)!;
+							const key = keyOf(l);
+							return (
+								<a
+									key={key}
+									class={`sev sev--${f.severity} wave__sev`}
+									href={href({ view: "findings", id: f.id })}
+									style={{ left: `${l.left.toFixed(1)}px`, top: `${l.top.toFixed(1)}px`, width: `${LABEL_W}px` }}
+									aria-label={`${SEVERITY_NAME[f.severity]} finding: ${f.title}, ${dollars(costBefore(f.t))} after the one before${l.peaks.length > 1 ? `, and ${l.peaks.length - 1} more` : ""}`}
+									onClick={onLink}
+									onPointerEnter={() => setOver(key)}
+									onPointerLeave={() => setOver(undefined)}
+									onFocus={() => setOver(key)}
+									onBlur={() => setOver(undefined)}
+								>
+									{SEVERITY_NAME[f.severity]}
+									{l.peaks.length > 1 && `+${l.peaks.length - 1}`}
+								</a>
+							);
+						})}
+						{/* A label may stand a little beside its peak: pointed at, it shows which it is. */}
+						{card?.peaks.map((k) => <span key={k.id} class="wave__pin" style={{ left: `${k.x.toFixed(1)}px`, top: `${k.y.toFixed(1)}px` }} aria-hidden="true" />)}
+						<RunAxis by={scroll} from={from} to={to} />
+				</RunPane>
+				{card && (
+					<FoundCard box={box} x={card.left + LABEL_W / 2 - left} y={card.top} onScroll={() => setOver(undefined)}>
+						{card.peaks.slice(0, CARD_ROWS).map((k) => {
+							const f = byId.get(k.id)!;
+							return (
+								<div key={k.id} class="wave__found">
+									<span class={`sq sevfill--${f.severity}`} />
+									<span>
+										<b>{f.title}</b>
+										<small>
+											<span class="num">{dollars(costBefore(f.t))}</span> {f.t === finds[0] ? "from the start" : "after the previous finding"}
+										</small>
+									</span>
+								</div>
+							);
+						})}
+						{card.peaks.length > CARD_ROWS && <p>and {card.peaks.length - CARD_ROWS} more</p>}
+					</FoundCard>
+				)}
+				{under && tip !== undefined && (
+					<>
+						<span class="wave__pin" style={{ left: `${tipX}px`, top: `${y(spent).toFixed(1)}px` }} aria-hidden="true" />
+						<span class="wave__tip" style={{ left: `${tipX}px`, top: `${Math.max(0, y(spent) - 14).toFixed(1)}px`, "--shift": `${-Math.round(share(tipX / (room || 1) * width) * 100)}%` }}>
+							<b class="num">{dollars(spent)}</b> {under === all[0] ? "with nothing found yet" : "since a finding"}, {tickLabel(time(tip))} in
+						</span>
+					</>
+				)}
+			</div>
+			<WholeRun by={scroll} from={from} to={to} line={strip} />
+		</div>
+	);
+});
+
+/** The first reading may come this long after the start and still stand for the whole run. */
+const FIRST_READING_MS = 3 * 60_000;
+
+/**
+ * What the run costs (DESIGN.md §5.5): the total, and whether the money still finds something, said in a
+ * sentence and drawn as a wave. The planner is counted per reply and running workers after each of
+ * theirs, so while the run is live the total moves and each increase shows for a moment. Where it went,
+ * per worker, opens below. The card keeps its own clock.
  */
 const UsageCard = memo(function UsageCard({ o }: { o: Overview }) {
 	const u = o.usage;
 	const [open, setOpen] = useState(false);
 	const live = LIVE.has(o.run.status);
 	const now = useTick(live);
-	const counting = live && u.live > 0;
 	const cost = useGrowth(u.total.cost);
-	const tok = u.total.input + u.total.output + u.total.cacheRead + u.total.cacheWrite;
-	const tokGrowth = useGrowth(tok);
-	const work = workerTime(o.intents, now);
 	const workers = u.shares.filter((s) => s.actor === "worker").length;
 	const max = Math.max(...u.shares.map((s) => s.cost), 0.000001);
 	const byId = new Map(o.intents.map((i) => [i.id, i]));
-	// The totals over working time, as the Work card counts it (pauses are left out).
-	const { to: total, at } = span(o, now);
-	const readings = (pick: (s: NonNullable<Overview["usage"]["samples"]>[number]) => number) => (u.samples ?? []).map((s) => ({ t: at(Date.parse(s.at)), v: pick(s) }));
-	const spent = readings((s) => s.cost);
-	const costRates = rates([spent], 0, total);
-	const tokenRates = rates([readings((s) => s.read), readings((s) => s.written)], 0, total);
-	const perMinuteNow = live && costRates ? rateNow(spent, total) : undefined;
-	const readNew = u.total.input + u.total.cacheWrite;
-	const readAll = readNew + u.total.cacheRead;
+	// The total over working time, as the Work card counts it (pauses are left out).
+	const { to: total } = span(o, now);
+	const begun = total >= 60_000;
+	const drawn = useMemo(() => {
+		const { at } = span(o, now);
+		// A total can be corrected downward (a worker's final record); money spent is not taken back.
+		let most = 0;
+		const spent: Reading[] = (u.samples ?? []).map((s) => ({ t: at(Date.parse(s.at)), v: (most = Math.max(most, s.cost)) }));
+		const first = spent[0];
+		if (!first || !begun) return undefined;
+		// A run from before its totals were kept is drawn from the first one on; the time before is not known.
+		const from = first.t <= FIRST_READING_MS ? 0 : first.t;
+		if (!from && first.t > 0) spent.unshift({ t: 0, v: 0 });
+		if (spent.length < 2 || total - from < 60_000) return undefined;
+		const titles = new Map(o.top.map((f) => [f.id, f.title]));
+		const found: Found[] = o.findings.times.map((f) => ({ id: f.id, t: at(Date.parse(f.at)), severity: f.severity, title: titles.get(f.id) ?? "" })).filter((f) => f.t > from);
+		const finds = found.map((f) => f.t).sort((a, b) => a - b);
+		// A finding from before the first total: what was spent since it is not known.
+		if (from && !finds.length) return undefined;
+		return { spent, finds, found, from, all: stretches(spent, finds, from, Math.max(total, ...finds)) };
+	}, [o, begun]);
+	const working = useCallback(() => span(o, Date.now()).to, [o]);
+	const rate = live && drawn ? rateNow(drawn.spent, total) : undefined;
+	const perMinute = rate && rate >= 0.005 ? rate : undefined;
+	const since = drawn && drawn.all.length > 1 ? drawn.all.at(-1)!.cost : undefined;
+	const most = !!drawn && drawn.from === 0 && mostSoFar(drawn.all);
 	const note = o.run.paused_at ? (
 		<span class="use__paused paused-mark">Paused {clock(new Date(o.run.paused_at))}, time not counted</span>
-	) : counting ? (
+	) : live && (perMinute !== undefined || u.live > 0) ? (
 		<span class="use__live">
 			<Spinner />
-			Counting live
-			{u.updated_at && (
-				<>
-					{" · last reply "}
-					<span class="use__ago">
-						<span class="use__ago-w" aria-hidden="true">
-							00m ago
-						</span>
-						<span>{ago(u.updated_at, now)}</span>
-					</span>
-				</>
-			)}
+			{perMinute !== undefined ? <span class="num">{dollars(perMinute)} a minute now</span> : "Counting live"}
 		</span>
 	) : (
 		`Planner and ${plural(workers, "worker")}`
@@ -538,96 +870,47 @@ const UsageCard = memo(function UsageCard({ o }: { o: Overview }) {
 	return (
 		<article class="card card--12 use">
 			<header class="card__head">
-				<h3 class="card__title">Usage</h3>
+				<h3 class="card__title">Cost</h3>
 				<span class="card__note">{note}</span>
 			</header>
 			{!u.recorded && !u.shares.length ? (
 				<p class="card__body use__empty">{o.run.ended_at ? "Not recorded: this run predates usage tracking." : "Nothing recorded yet. The planner's first reply starts the count."}</p>
 			) : (
 				<>
-					<div class="use__figs">
-						<div class="use__fig">
-							<div class="use__k">Cost</div>
-							<div class="use__v">
-								{dollars(u.total.cost)}
-								{cost.delta > 0 && (
-									<span key={cost.key} class="use__grow num" aria-hidden="true">
-										+{dollars(cost.delta)}
-									</span>
-								)}
-							</div>
-							{costRates && <Curve r={costRates} label="Cost per minute over the run" live={live} />}
-							{/* A split of the cost by who spent it is all workers on any long run, so it is said, not drawn. */}
-							<p class="use__d">
-								{costRates ? (
-									<>
-										{perMinuteNow !== undefined && (
-											<>
-												<b class="num">{dollars(perMinuteNow)}</b> a minute now,{" "}
-											</>
-										)}
-										<b class="num">{dollars(u.total.cost / (total / 60_000))}</b> {perMinuteNow !== undefined ? "on average" : "a minute on average"}, planner{"\u00a0"}<b class="num">{dollars(u.planner.cost)}</b>
-									</>
-								) : (
-									<>
-										Workers <b class="num">{dollars(u.workers.cost)}</b>, planner <b class="num">{dollars(u.planner.cost)}</b>
-										{u.front?.turns ? (
-											<>
-												, front session <b class="num">{dollars(u.front.cost)}</b>
-											</>
-										) : null}
-									</>
-								)}
-							</p>
-						</div>
-						<div class="use__fig">
-							<div class="use__k">Time</div>
-							<div class="use__v">{runTime(o.run, now)}</div>
-							<p class="use__d">
-								{work.workers ? (
-									<>
-										<b class="num">{work.workers}</b> {work.workers === 1 ? "worker" : "workers"} ran <b class="num">{minutes(work.ms)}</b> in total
-										{work.peak > 1 && (
-											<>
-												, up to <b class="num">{work.peak}</b> at once
-											</>
-										)}
-									</>
-								) : (
-									"No worker has started yet"
-								)}
-							</p>
-						</div>
-						<div class="use__fig">
-							<div class="use__k">Tokens</div>
-							<div class="use__v">
-								{tokens(tok)}
-								{tokGrowth.delta > 0 && (
-									<span key={tokGrowth.key} class="use__grow num" aria-hidden="true">
-										+{tokens(tokGrowth.delta)}
-									</span>
-								)}
-							</div>
-							{tokenRates && <Curve r={tokenRates} label="Tokens written and read per minute over the run" />}
-							{/* What came from the cache is nearly all of it on any run, so it is a rate in words; the rest is drawn. */}
-							<div class="use__key">
-								<span>
-									<i class="use__part--a" aria-hidden="true" />
-									Written <span class="num">{tokens(u.total.output)}</span>
+					<div class="use__main">
+						<div class="use__v">
+							{dollars(u.total.cost)}
+							{cost.delta > 0 && (
+								<span key={cost.key} class="use__grow num" aria-hidden="true">
+									+{dollars(cost.delta)}
 								</span>
-								<span>
-									<i class="use__part--b" aria-hidden="true" />
-									Read new <span class="num">{tokens(readNew)}</span>
-								</span>
-							</div>
-							{readAll > 0 && (
-								<p class="use__d use__d--tight">
-									<span data-tip="The share of input tokens read from the prompt cache instead of read new" tabIndex={0}>
-										Cache hit rate <b class="num">{Math.round((u.total.cacheRead / readAll) * 100)}%</b>
-									</span>
-								</p>
 							)}
 						</div>
+						<p class="use__say">
+							{since !== undefined ? (
+								<>
+									<b class="num">{dollars(since)}</b> since the last finding.{most && " No earlier one took this much."}
+								</>
+							) : drawn ? (
+								live || o.run.paused_at ? (
+									"Nothing found yet."
+								) : (
+									"Nothing was found."
+								)
+							) : (
+								<>
+									Workers <b class="num">{dollars(u.workers.cost)}</b>, planner <b class="num">{dollars(u.planner.cost)}</b>
+									{u.front?.turns ? (
+										<>
+											, front session <b class="num">{dollars(u.front.cost)}</b>
+										</>
+									) : null}
+								</>
+							)}
+						</p>
+						{drawn && u.total.cost > 0 && (
+							<Wave spent={drawn.spent} finds={drawn.finds} found={drawn.found} from={drawn.from} live={live} clock={working} label={since !== undefined ? `${dollars(since)} spent since the last finding` : "Spent with nothing found yet"} />
+						)}
 					</div>
 					<div class="use__more">
 						<button type="button" class="req__btn" aria-expanded={open} aria-controls="usage-by" onClick={() => setOpen(!open)}>
@@ -636,7 +919,6 @@ const UsageCard = memo(function UsageCard({ o }: { o: Overview }) {
 								<path d="M4.5 6.5 8 10l3.5-3.5" />
 							</svg>
 						</button>
-						{u.live > 0 && live && <span class="use__note">{plural(u.live, "running worker")} counted after each reply</span>}
 					</div>
 					{open && (
 						<div class="use__by" id="usage-by">
@@ -678,6 +960,146 @@ const UsageCard = memo(function UsageCard({ o }: { o: Overview }) {
 				</>
 			)}
 		</article>
+	);
+});
+
+/** The size of the tokens' drawing, in the units of its paths; the page stretches it to the card's width. */
+const CURVE_W = 200;
+const CURVE_H = 96;
+
+type Line = Array<readonly [number, number]>;
+
+/** How long a changed curve takes to settle into its new line. */
+const EASE_MS = 700;
+
+/**
+ * The lines as drawn: when they change (a new reading, the run's time growing), each is eased from
+ * where it was to where it goes, read at the new points (curve.ts between), so the curve moves rather
+ * than jumps. Under reduced motion, it goes there at once.
+ */
+function useEased(lines: Line[]): Line[] {
+	const [shown, setShown] = useState(lines);
+	const drawn = useRef(lines);
+	const sig = lines.map((l) => l.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(" ")).join("|");
+	useEffect(() => {
+		const from = drawn.current;
+		if (reduced() || from.length !== lines.length) {
+			drawn.current = lines;
+			setShown(lines);
+			return;
+		}
+		const t0 = performance.now();
+		let raf = 0;
+		const frame = (now: number) => {
+			const t = Math.min(1, (now - t0) / EASE_MS);
+			const e = 1 - (1 - t) ** 3;
+			const next = lines.map((l, k) => between(from[k]!, l, e));
+			drawn.current = next;
+			setShown(next);
+			if (t < 1) raf = requestAnimationFrame(frame);
+		};
+		raf = requestAnimationFrame(frame);
+		return () => cancelAnimationFrame(raf);
+	}, [sig]);
+	return shown;
+}
+
+/**
+ * Two rates over the run (DESIGN.md §5.5): how fast, not how much of a whole, so it says as much after a
+ * day as after an hour. The first lies below in the dimmer fill, the second on it. A change is eased in
+ * (useEased), so a live curve moves smoothly.
+ */
+function Curve({ r, label }: { r: Rates; label: string }) {
+	const sums = r.x.map((_x, k) => r.layers.reduce((n, l) => n + l[k]!, 0));
+	const max = Math.max(...sums, 1e-9) * 1.05;
+	const y = (v: number) => CURVE_H - (v / max) * (CURVE_H - 4);
+	// The first and the last value reach the ends of the time they stand for.
+	const line = (values: number[]): Line => {
+		const points = values.map((v, k) => [r.x[k]! * CURVE_W, y(v)] as const);
+		return [[Math.max(0, points[0]![0] - (points[1]![0] - points[0]![0]) / 2), points[0]![1]] as const, ...points, [CURVE_W, points.at(-1)![1]] as const];
+	};
+	const d = (points: ReadonlyArray<readonly [number, number]>) => `M${points[0]![0].toFixed(2)},${points[0]![1].toFixed(2)}${smoothSegments(points)}`;
+	const [lower, upper] = useEased([line(r.layers[0]!), line(sums)]) as [Line, Line];
+	const back = [...lower].reverse();
+	return (
+		<div class="curve" role="img" aria-label={label}>
+			<svg viewBox={`0 0 ${CURVE_W} ${CURVE_H}`} preserveAspectRatio="none" aria-hidden="true">
+				<path class="curve__b" d={`${d(lower)}L${CURVE_W},${CURVE_H}L${lower[0]![0].toFixed(2)},${CURVE_H}Z`} />
+				<path class="curve__a" d={`${d(upper)}L${back[0]![0].toFixed(2)},${back[0]![1].toFixed(2)}${smoothSegments(back)}Z`} />
+			</svg>
+		</div>
+	);
+}
+
+/** Tokens read new and written a minute, over the run; undefined while there is too little to draw. */
+function tokenRates(o: Overview, total: number, bins?: number): Rates | undefined {
+	const { at } = span(o, Date.now());
+	const readings = (pick: (s: NonNullable<Overview["usage"]["samples"]>[number]) => number): Reading[] => (o.usage.samples ?? []).map((s) => ({ t: at(Date.parse(s.at)), v: pick(s) }));
+	return rates([readings((s) => s.read), readings((s) => s.written)], 0, total, bins);
+}
+
+/** The two rates over the run, which scrolls like the cost above it when it is long. */
+function TokensChart({ o, total }: { o: Overview; total: number }) {
+	const scroll = useRunScroll(total);
+	// A wider drawing shows more of the detail there is.
+	const r = tokenRates(o, total, Math.max(48, Math.round(scroll.width / 12)))!;
+	const sums = r.x.map((_x, k) => r.layers[0]![k]! + r.layers[1]![k]!);
+	const max = Math.max(...sums, 1e-9);
+	const points = sums.map((v, k) => [r.x[k]! * 100, STRIP_H - 1 - (v / max) * (STRIP_H - 4)] as const);
+	const line = `M0,${points[0]![1].toFixed(1)}L${points[0]![0].toFixed(2)},${points[0]![1].toFixed(1)}${smoothSegments(points)}L100,${points.at(-1)![1].toFixed(1)}`;
+	return (
+		<div class="use__chart">
+			<div class="wave__box" ref={scroll.box}>
+				<RunPane by={scroll} label="Tokens written and read new per minute, over the run">
+					<Curve r={r} label="Tokens written and read new per minute, over the run" />
+					<RunAxis by={scroll} from={0} to={total} />
+				</RunPane>
+			</div>
+			<WholeRun by={scroll} from={0} to={total} line={line} />
+		</div>
+	);
+}
+
+/**
+ * The tokens of the run (DESIGN.md §5.5): the total, and how fast the models wrote and read. What came
+ * from the cache is nearly all of it on any run, so it is a rate in words; the rest is drawn.
+ */
+const TokensCard = memo(function TokensCard({ o }: { o: Overview }) {
+	const u = o.usage;
+	const live = LIVE.has(o.run.status);
+	const now = useTick(live);
+	const { to: total } = span(o, now);
+	const sum = u.total.input + u.total.output + u.total.cacheRead + u.total.cacheWrite;
+	const grown = useGrowth(sum);
+	if (!sum) return null;
+	const readNew = u.total.input + u.total.cacheWrite;
+	const readAll = readNew + u.total.cacheRead;
+	const hasCurve = !!tokenRates(o, total);
+	return (
+		<Card title="Tokens" note={readAll > 0 ? `${Math.round((u.total.cacheRead / readAll) * 100)}% read from cache` : undefined} span={12}>
+			<div class="use__main">
+				<div class="use__v">
+					{tokens(sum)}
+					{grown.delta > 0 && (
+						<span key={grown.key} class="use__grow num" aria-hidden="true">
+							+{tokens(grown.delta)}
+						</span>
+					)}
+				</div>
+				<div class="use__key">
+					<span>
+						<i class="use__part--a" aria-hidden="true" />
+						Written <b class="num">{tokens(u.total.output)}</b>
+					</span>
+					<span>
+						<i class="use__part--b" aria-hidden="true" />
+						Read new <b class="num">{tokens(readNew)}</b>
+					</span>
+					{hasCurve && <span class="use__per">per minute</span>}
+				</div>
+				{hasCurve && <TokensChart o={o} total={total} />}
+			</div>
+		</Card>
 	);
 });
 
@@ -1073,6 +1495,19 @@ const WorkCard = memo(function WorkCard(props: { o: Overview; channel: Channel; 
 	const first = Math.max(0, Math.min(top ?? rows.length, rows.length - TIMELINE_ROWS));
 	const win = windowOf(spans, first, TIMELINE_ROWS, total);
 	const pct = (t: number) => `${Math.min(100, Math.max(0, ((t - win.from) / (win.to - win.from)) * 100)).toFixed(2)}%`;
+	// The marks on the axis keep clear of each other however narrow the card is.
+	const axis = useRef<HTMLSpanElement>(null);
+	const [axisWidth, setAxisWidth] = useState(240);
+	useLayoutEffect(() => {
+		const el = axis.current;
+		if (!el) return;
+		const measure = () => el.clientWidth && setAxisWidth(el.clientWidth);
+		measure();
+		if (typeof ResizeObserver !== "function") return;
+		const ro = new ResizeObserver(measure);
+		ro.observe(el);
+		return () => ro.disconnect();
+	}, [!rows.length]);
 	const useCol = useMemo(() => o.intents.some((i) => i.target_use === "exclusive" || i.target_use === "shared"), [o.intents]);
 	// The row under the pointer (or the one the keyboard is on); where its card goes is kept apart.
 	const [tip, setTip] = useState<number>();
@@ -1184,8 +1619,8 @@ const WorkCard = memo(function WorkCard(props: { o: Overview; channel: Channel; 
 						<div class="tl tl--axis" aria-hidden="true">
 							<span />
 							{useCol && <span />}
-							<span class="tl__track">
-								{ticks(win.from, win.to).map((t) => (
+							<span class="tl__track" ref={axis}>
+								{ticks(win.from, win.to, axisWidth).map((t) => (
 									<span key={t.at} class="tl__tick" style={{ left: pct(t.at), transform: t.at === win.from ? "none" : "translateX(-50%)" }}>
 										{t.label}
 									</span>
@@ -1302,6 +1737,7 @@ export function OverviewView({ runId }: { runId: number }) {
 							<AttentionBanner o={o} onWorker={pick} />
 							<FindingsCard o={o} />
 							<UsageCard o={o} />
+							<TokensCard o={o} />
 							<WeaknessCard o={o} />
 							<GoalsCard o={o} />
 							<WorkCard o={o} channel={channel} onPick={pick} hover={hover} />

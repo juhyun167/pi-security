@@ -68,7 +68,7 @@ examined with nothing found in `--muted`, one not examined in `--dim`.
 
 ### 2.2 Palette
 
-The page is darker than pi's export colors, with their hues kept, so the web UI and pi read as one
+The page is darker than pi's export colors and a little more saturated, with their hues kept, so the web UI and pi read as one
 product. Hues: `--red`, `--yellow`, `--green`, `--blue`, `--teal`, `--orange`. Each meaningful hue has
 a dark tint for grounds: `--tint-red`, `--tint-amber`, `--tint-green`, `--tint-blue`, `--tint-teal`,
 and the neutral `--tint-accent`. Text on a tint stays `--text`; the tint carries the meaning.
@@ -80,11 +80,11 @@ progress apart from the gray of what is done.
 
 | Meaning | Form |
 |---|---|
-| Critical | `--tint-red` fill, bold |
-| High | red outline and text |
+| Critical | deep red (`--sev-critical`): dark fill, bold; the color itself in charts |
+| High | light red (`--sev-high`), softer than Critical: outline and text |
 | Medium; likely; needs attention | yellow |
-| Low | neutral outline or plain muted text |
-| Info | neutral outline and text, both darker than Low |
+| Low | quiet blue (`--sev-low`) outline and text |
+| Info | gray outline and text (`--sev-info`), as bright as Low |
 | Confirmed; completed; goal met; sandbox enforced | green |
 | Sandbox not enforced; error; refused | red |
 | Auto mode answering for the user | blue tint |
@@ -170,7 +170,9 @@ question window, hints, dropdown lists, the hover card.
 
 Durations: 0.12 s for hover and state (`--fast`), 0.2 s for panes and windows (`--pane`), one easing
 (`--ease`). Windows fade in and rise 8 px. Under `prefers-reduced-motion` animations stop and only
-color transitions remain.
+color transitions remain. What says that
+work is going on is the exception: the spinner and the three dots go on, slower and in place, since
+standing still they would say that the work has stopped.
 
 ### 4.5 What changed while the page was open
 
@@ -232,7 +234,8 @@ target. The components tree comes last and opens folded to its roots, each with 
 it: the reader unfolds the branch they want instead of reading every component. Component names are
 in the UI face, not the monospace one: they are read as a list of names, not as code.
 
-**Findings ring.** One arc per severity with round ends, on a track; the legend keeps the square marks
+**Findings ring.** One arc per severity with round ends, on a track, shaded
+along its length from a slightly lighter to a slightly deeper tone of its color; the legend keeps the square marks
 used everywhere else. A severity with very few findings is drawn as a dot, a little larger than its
 share; the legend has the exact count. Pointing at an arc or a legend row dims the other arcs and
 puts that severity's count in the middle.
@@ -240,17 +243,39 @@ puts that severity's count in the middle.
 **Work.** One row per intent over working time. While every row fits, the axis is the whole run. Once
 the list scrolls, the axis shows the time of the rows in view, in steps (5 m, 10 m, ... 1 h, ...), so
 a bar keeps a readable length however long the run is; a bar that began before the axis fades in at
-its edge. Below the axis a strip shows the whole run as one smooth line of how many intents ran at
+its edge. The marks on the axis are as many as fit without their labels touching, at most six steps.
+Below the axis a strip shows the whole run as one smooth line of how many intents ran at
 once, with the part in view lit; pointing or dragging in it, or the arrow keys on it, scrolls the
 rows. A column between the title and the bar marks the intents that use the shared target (§6.10),
 and is absent in a run where none does.
 
-**Usage.** A part of a whole is drawn only where the parts can differ from run to run. On any long
-run nearly all cost is the workers' and nearly all tokens are cache reads, so those are said in a
-sentence. What is drawn is the rate over working time, as a smooth line: cost per minute (a dot at
-its end while the run is live), and tokens per minute, new reading below and writing above. The lines
-come from the run's totals kept every half minute; a run from before they were kept has the sentences
-only. Many thin bars side by side are not used anywhere: a quantity over time is one line. "Needs your attention" is one line above the cards with the rest on demand. Lists show a fixed
+**Cost.** The card says one thing: whether the money still finds something. Under the total, one
+sentence ("$0.75 since the last finding.", and "No earlier one took this much." only when that is
+so) and one wave: what was spent since the last finding, over working time. It rises while nothing
+is found and drops upright to nothing at every finding, since a finding is one moment: a saw of
+straight lines with sharp points. The open stretch is lit, the earlier ones are gray: plain fills
+without an outline, a little deeper toward the ground. Two to four round amounts and $0 stand at its
+left, and the times under it are marked as on the Work card. While the run is live the wave slides
+and grows without steps, and when a finding ends a stretch its light goes out. At each peak stands
+the severity of what was found there, as a badge that opens the finding; its hover card names the
+finding and what was spent since the one before. A badge always stands right over a real peak: every
+tall one has its own unless it would lie on another, low ones only where no badge is near. The
+findings around it are counted in it, so it has the word of the most severe and "+2" for the others,
+which the hover card lists. Badges are all of one width. The wave itself has no color, since money
+without a finding is not a fault: it may have shown that nothing is there. The exact amounts are
+under the pointer. While the run is live the open stretch brightens softly toward now; there is no
+mark for it. A run too long for the card scrolls sideways, opens at its end, and has the whole run
+in a strip below, as in the Work card. Who spent it opens under "By worker". A run from before its
+totals were kept has the total and a sentence only.
+
+**Tokens.** A card of its own under the cost: the total, and the rate over working time as two
+smooth fills, what was read new below and what was written on it. On any long run nearly all tokens
+are cache reads, so their share is said in words at the top right. A long run scrolls as on the Cost
+card.
+
+Many thin bars side by side are not used anywhere: a quantity over time is one line.
+
+"Needs your attention" is one line above the cards with the rest on demand. Lists show a fixed
 number of rows, then scroll with faded edges. The user's request shows two lines and opens in place.
 
 Activity is a conversation: the planner and each worker as speakers with block-icon avatars drawn on

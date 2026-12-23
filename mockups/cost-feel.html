@@ -1,0 +1,206 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Cost, felt</title>
+<link rel="stylesheet" href="../web/styles/tokens.css">
+<link rel="stylesheet" href="../web/styles/fonts.css">
+<link rel="stylesheet" href="../web/styles/base.css">
+<style>
+main{padding:32px;max-width:1440px;margin:auto}
+h1{font:var(--fw-title) var(--fs-title)/var(--lh-title) var(--font-display)}
+.lead{color:var(--muted);max-width:68ch;margin-top:4px}
+.bar{display:flex;flex-wrap:wrap;gap:8px;margin:20px 0 28px}
+.bar button{border:0;border-radius:99px;padding:5px 14px;background:var(--bg-raised);color:var(--muted);font-size:14px;cursor:pointer}
+.bar button:hover{color:var(--text)}
+.bar button[aria-pressed=true]{background:var(--tint-accent);color:var(--text)}
+.bar i{width:1px;background:var(--line);margin:0 8px}
+.opts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,600px),1fr));gap:44px 32px;align-items:start}
+.opt h2{font:var(--fw-section) var(--fs-section)/var(--lh-section) var(--font-display)}
+.opt>p{color:var(--muted);font-size:14px;line-height:21px;margin:2px 0 14px}
+.narrow .card{max-width:388px}
+
+.card{container-type:inline-size;background:var(--bg-surface);border:1px solid var(--line);border-radius:var(--radius-4);max-width:680px}
+.pad{padding:16px 24px 20px}
+.head{display:flex;align-items:baseline;gap:12px}
+.head h3{font-size:17px;line-height:24px;font-weight:600}
+.head span{margin-left:auto;color:var(--muted)}
+.dotlive{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 18%,transparent);margin:0 10px 2px 0}
+.fig{font:var(--fw-figure) 44px/52px var(--font-display);letter-spacing:-.02em}
+.say{color:var(--muted)}
+.say b{color:var(--text);font-weight:600}
+.sub{color:var(--muted);font-size:14px;line-height:21px}
+.sub b{color:var(--text);font-weight:600}
+.num{font-variant-numeric:tabular-nums}
+.sq{display:inline-block;flex:none;width:9px;height:9px;border-radius:2px;background:var(--c)}
+.critical{--c:var(--sev-critical)}.high{--c:var(--sev-high)}.medium{--c:var(--yellow)}.low{--c:var(--sev-low)}.info{--c:var(--sev-info)}
+.foot{display:flex;flex-wrap:wrap;gap:4px 16px;align-items:center;border-top:1px solid var(--line);margin-top:16px;padding-top:12px}
+.foot .sub{margin-left:auto}
+.more{border:0;background:none;padding:2px 8px;margin-left:-8px;border-radius:6px;cursor:pointer;font-weight:500}
+.more:hover{background:var(--bg-hover)}
+.more::after{content:"";display:inline-block;width:6px;height:6px;border:solid var(--muted);border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:0 2px 3px 9px;transition:transform var(--fast)}
+.more[aria-expanded=true]::after{transform:rotate(-135deg);margin-bottom:-1px}
+
+/* rows shared by A and C */
+.rows{margin-top:6px;max-height:205px;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--line-strong) transparent}
+.rows.scroll{mask-image:linear-gradient(#fff calc(100% - 16px),transparent);padding-bottom:12px}
+.rows li{display:grid;grid-template-columns:minmax(0,1fr) auto 4.4em;gap:14px;align-items:baseline;padding:8px 0;border-top:1px solid var(--line)}
+.rows li:first-child{border-top:0}
+.rows .t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
+.rows .r{color:var(--muted);font-size:14px;display:inline-flex;align-items:center;gap:7px;white-space:nowrap}
+.rows .v{text-align:right;font-weight:600}
+.rows .none .t{font-weight:400;color:var(--muted)}
+
+
+
+
+.fig{margin-top:8px}
+.say{margin-top:2px;font-size:17px;line-height:26px}
+.plot{position:relative;margin-top:22px;cursor:default}
+.plot svg{display:block;width:100%;overflow:visible}
+.ln{fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.end{position:absolute;width:8px;height:8px;margin:-4px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 18%,transparent)}
+.ends{display:flex;justify-content:space-between;margin-top:8px;color:var(--dim);font-size:13px;line-height:20px}
+.pin{position:absolute;width:7px;height:7px;margin:-3.5px;border-radius:50%;background:var(--text);pointer-events:none}
+.tip{position:absolute;pointer-events:none;color:var(--muted);font-size:14px;line-height:20px;white-space:nowrap;padding:3px 9px;border-radius:6px;background:var(--bg-raised);box-shadow:var(--shadow-float)}
+.tip b{color:var(--text)}
+[hidden]{display:none!important}
+@container (max-width:460px){.pad{padding:16px 16px 18px}.rows li{grid-template-columns:minmax(0,1fr) 4.2em;gap:0 12px}.rows .r{grid-row:2}.rows .v{grid-row:1;grid-column:2}}
+</style>
+</head>
+<body>
+<main id="main">
+<h1>비용을 느끼게 하기</h1>
+<p class="lead">심각도별 개수, 범례, 눈금은 모두 뺐습니다. 그림 하나와 문장 하나만 남깁니다.</p>
+<div class="bar" id="bar"></div>
+<div class="opts">
+ <section class="opt"><h2>F1. 온기</h2><p>무언가를 찾은 순간 곡선이 달아오르고, 찾지 못하면 식습니다. 붉은빛은 Critical과 High, 흰빛은 나머지입니다.</p><article class="card" data-v="ember"></article></section>
+ <section class="opt"><h2>F2. 다음 발견까지</h2><p>찾을 때마다 바닥으로 돌아가고, 찾지 못하면 계속 차오릅니다. 봉우리가 높을수록 그 발견에 돈이 많이 들었습니다.</p><article class="card" data-v="tide"></article></section>
+ <section class="opt"><h2>F3. 빈 자리</h2><p>마지막 발견까지는 채워져 있고, 그 뒤에 쓴 돈은 비어 있습니다.</p><article class="card" data-v="hollow"></article></section>
+</div>
+</main>
+<script>
+const SEV=["critical","high","medium","low","info"];
+const $=n=>"$"+(n>=1000?Math.round(n).toLocaleString("en-US"):n.toFixed(2));
+const pl=(n,w)=>`${n} ${w}${n===1?"":"s"}`;
+const esc=s=>s.replace(/[&<>"]/g,c=>`&#${c.charCodeAt(0)};`);
+const dur=m=>{m=Math.round(m);return m>=60?`${Math.floor(m/60)}h${m%60?` ${m%60}m`:""}`:`${m}m`};
+
+// ── data: the e2e fixture's run, a long finished one, and one that just started ──
+const W=(id,title,from,to,cost,found=[],state="done")=>({id,title,from,to,cost,found,state});
+const F=(at,sev)=>({at,sev});
+function longRun(){
+  let s=11;const r=()=>(s=(s*16807)%2147483647)/2147483647;
+  const verbs=["Test ownership checks on","Search for injection in","Review access control of","Trace user input through","Check rate limits on","Verify the reported weakness in","Look for secrets handled by"];
+  const parts=["order endpoints","the invoice download","the admin API","webhook delivery","file uploads","the export job","password reset","session handling","the search filters","partner accounts","payment callbacks","the audit log"];
+  const workers=[];let t=3;const total=850;
+  for(let i=1;i<=64;i++){const len=14+r()*52;t=Math.min(total-20,(i-1)*13+r()*8+3);const to=Math.min(total,t+len);
+    const fail=[17,38,51].includes(i);const n=!fail&&t<600&&r()<.42?1+Math.floor(r()*r()*4):0;
+    const found=Array.from({length:n},()=>{const x=r();return F(t+(to-t)*(.35+r()*.6),SEV[x<.06?0:x<.3?1:x<.68?2:x<.88?3:4])});
+    workers.push(W(i,`${verbs[Math.floor(r()*7)]} ${parts[Math.floor(r()*12)]}`,t,to,+(len*(.035+r()*r()*.13)).toFixed(2),found,fail?"failed":"done"))}
+  return {now:total,live:false,planner:19.84,tokens:"148.2M",cache:93,workers};
+}
+// Findings that come in bursts: a source review that lists many at once, and their variants later.
+function crowded(){
+  const d=longRun(),rep=(at,step,...l)=>l.flatMap(([sev,n])=>Array.from({length:n},(_,i)=>F(at+i*step,sev)));
+  d.workers.forEach(w=>w.found=w.found.slice(0,1));
+  d.workers[9].found=rep(d.workers[9].from+8,.9,["high",2],["medium",11],["low",4]);
+  d.workers[27].found=rep(d.workers[27].from+10,.5,["critical",1],["high",5],["medium",23],["low",9],["info",3]);
+  d.workers[40].found=rep(d.workers[40].from+9,1,["medium",4],["info",2]);
+  return d;
+}
+const RUNS={
+ "진행 중 (42분)":{now:42.4,live:true,planner:1.38,tokens:"4.49M",cache:86,workers:[
+  W(1,"Map the API surface from the router and live responses",2.3,6,.52),
+  W(2,"Test the search parameters for SQL injection",6.5,15,.66,[F(10.6,"critical")]),
+  W(3,"Test ownership checks on order endpoints with two customer accounts",6.6,19,.84,[F(11.4,"high"),F(15.3,"high")]),
+  W(4,"Call admin routes with a customer token",6.7,24,.97,[F(17.8,"medium"),F(21.4,"high")]),
+  W(5,"Re-test admin read endpoints with a fresh customer account",25,31,.31),
+  W(6,"Review login, password reset, and token handling",14.2,33,.47,[F(23.8,"medium"),F(27,"low"),F(30.2,"info")]),
+  W(7,"Test avatar upload for file type and path handling",34.2,42.4,.18,[],"running"),
+  W(8,"Check rate limits on login and password reset",38.5,42.4,.06,[],"running")]},
+ "완료 (14시간)":longRun(),
+ "많이 몰린 실행":crowded(),
+ "시작 직후":{now:4.2,live:true,planner:.21,tokens:"212k",cache:41,workers:[W(1,"Map the API surface from the router and live responses",2.3,4.2,.04,[],"running")]},
+};
+let run,open=false;
+function load(d){
+  const total=d.planner+d.workers.reduce((n,w)=>n+w.cost,0);
+  const at=t=>d.planner*Math.min(1,t/d.now)+d.workers.reduce((n,w)=>n+w.cost*Math.min(1,Math.max(0,(t-w.from)/(w.to-w.from))),0);
+  const finds=d.workers.flatMap(w=>w.found.map(f=>({...f,w}))).sort((a,b)=>a.at-b.at);
+  run={...d,total,at,finds,last:finds.at(-1),running:d.workers.filter(w=>w.state==="running")};
+}
+const worst=w=>SEV.find(s=>w.found.some(f=>f.sev===s));
+const kind=w=>w.state==="running"?"run":w.state==="failed"?"fail":w.found.length?"found":"none";
+const result=w=>w.state==="running"?"Running":w.state==="failed"?"Failed":w.found.length?`<span class="sq ${worst(w)}"></span>${pl(w.found.length,"finding")}`:"No finding";
+const byCost=()=>[...run.workers].sort((a,b)=>b.cost-a.cost);
+const head=()=>`<header class="head"><h3>Cost</h3><span>${run.live?`<i class="dotlive"></i>${$(run.at(run.now)-run.at(run.now-1))} a minute now`:"Run completed"}</span></header>`;
+const rows=list=>`<ul class="rows${list.length>5?" scroll":""}" tabindex="0" aria-label="Cost by worker">${list.map(w=>`<li class="${kind(w)}"><span class="t" title="${esc(w.title)}">${esc(w.title)}</span><span class="r">${result(w)}</span><span class="v num">${$(w.cost)}</span></li>`).join("")}</ul>`;
+const tokens=()=>`<span class="sub">${run.tokens} tokens, ${run.cache}% from cache</span>`;
+
+
+
+
+const soft=t=>{const r=Math.min(run.now*.025,t,run.now-t);let n=0;for(let k=-4;k<=4;k++)n+=run.at(t+r*k/4);return n/9};
+const H=136,TOP=10;let uid=0;
+/** The money spent from each finding to the next; the last stretch is still open. */
+function stretches(){const at=[...new Set(run.finds.map(f=>f.at))],edge=[0,...at,run.now];return edge.slice(1).map((b,i)=>({a:edge[i],b,v:run.at(b)-run.at(edge[i])}))}
+function sentence(){
+  if(!run.last)return "Nothing found yet.";
+  const all=stretches(),now=all.at(-1).v,longest=all.length>2&&now>Math.max(...all.slice(0,-1).map(x=>x.v));
+  return `<b>${$(now)}</b> since the last finding${longest?". No earlier one took this much":""}.`;
+}
+function draw(el){
+  const v=el.dataset.v,id="f"+uid++;
+  el.innerHTML=`<div class="pad">${head()}<div class="fig">${$(run.total)}</div><p class="say">${sentence()}</p>
+   <div class="plot"></div><div class="ends"><span>Start</span><span>${run.live?"Now":dur(run.now)}</span></div>
+   <div class="foot"><button class="more" aria-expanded="${open}">By worker</button></div>
+   <div class="by" ${open?"":"hidden"}>${rows(byCost())}</div></div>`;
+  el.querySelector(".more").onclick=()=>{open=!open;drawAll()};
+  const plot=el.querySelector(".plot"),w=plot.clientWidth,X=t=>t/run.now*w,all=stretches(),cut=run.last?.at??0;
+  const max=v==="tide"?Math.max(...all.map(x=>x.v)):run.total,Y=c=>H-c/max*(H-TOP);
+  const val=t=>v==="tide"?run.at(t)-run.at(all.findLast(x=>x.a<=t).a):soft(t);
+  const line=(a,b,n=160)=>Array.from({length:n+1},(_,k)=>{const t=a+(b-a)*k/n;return `${k?"L":"M"}${X(t).toFixed(1)},${Y(soft(t)).toFixed(1)}`}).join("");
+  const fade=(k,c,a,b=0)=>`<linearGradient id="${id}${k}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${c}" stop-opacity="${a}"/><stop offset="1" stop-color="${c}" stop-opacity="${b}"/></linearGradient>`;
+  let g="";
+  if(v==="ember"){
+    // Light where something was found: it rises at once and dies away over the next tenth of the run.
+    const P=line(0,run.now),area=`${P}L${w},${H}L0,${H}Z`,hot=f=>f.sev==="critical"||f.sev==="high";
+    const glow=[...run.finds].sort((a,b)=>hot(a)-hot(b)).map(f=>{const x=X(f.at),r=w*.13,c=hot(f)?"r":"w";return `<rect x="${x-w*.03}" y="-30" width="${w*.03}" height="${H+30}" fill="url(#${id}${c}i)"/><rect x="${x-.5}" y="-30" width="${r}" height="${H+30}" fill="url(#${id}${c}o)"/>`}).join("");
+    const lit=`<g filter="url(#${id}h)">${glow}</g>`;
+    const side=(k,c,a,b)=>`<linearGradient id="${id}${k}"><stop offset="0" stop-color="${c}" stop-opacity="${a}"/><stop offset=".45" stop-color="${c}" stop-opacity="${a>b?a*.34:b*.34}"/><stop offset="1" stop-color="${c}" stop-opacity="${b}"/></linearGradient>`;
+    const red="var(--sev-critical)",white="#f1e6dc";
+    g=`<defs>${side("ri",red,0,.8)}${side("ro",red,.8,0)}${side("wi",white,0,.42)}${side("wo",white,.42,0)}<filter id="${id}h" x="-5%" y="0" width="110%" height="100%"><feGaussianBlur stdDeviation="9 0"/></filter>${fade("v","#fff",1,.04)}${fade("base","var(--muted)",.16)}
+     <filter id="${id}b" x="-20%" y="-60%" width="140%" height="220%"><feGaussianBlur stdDeviation="9"/></filter>
+     <mask id="${id}ma" maskUnits="userSpaceOnUse" x="0" y="-30" width="${w}" height="${H+30}"><path d="${area}" fill="url(#${id}v)"/></mask>
+     <mask id="${id}ml" maskUnits="userSpaceOnUse" x="-4" y="-30" width="${w+8}" height="${H+40}"><path d="${P}" class="ln" stroke="#fff" style="stroke-width:2.5"/></mask>
+     <mask id="${id}mb" maskUnits="userSpaceOnUse" x="-20" y="-40" width="${w+40}" height="${H+60}"><path d="${P}" class="ln" stroke="#fff" style="stroke-width:14" filter="url(#${id}b)"/></mask></defs>
+     <path d="${area}" fill="url(#${id}base)"/><g mask="url(#${id}ma)" opacity=".6">${lit}</g><g mask="url(#${id}mb)" opacity=".7">${lit}</g>
+     <path d="${P}" class="ln" stroke="var(--line-control)"/><g mask="url(#${id}ml)">${lit}${lit}</g>`;
+  }else if(v==="tide"){
+    g=`<defs>${fade("p","var(--muted)",.34,.05)}${fade("n","var(--accent)",.42,.04)}</defs><line x1="0" x2="${w}" y1="${H}" y2="${H}" stroke="var(--line-strong)"/>`;
+    all.forEach((x,i)=>{const last=i===all.length-1,n=Math.max(2,Math.round((x.b-x.a)/run.now*160)),p=Array.from({length:n+1},(_,k)=>{const t=x.a+(x.b-x.a)*k/n;return `${X(t).toFixed(1)},${Y(run.at(t)-run.at(x.a)).toFixed(1)}`}).join("L");
+      g+=`<path d="M${p}L${X(x.b)},${H}Z" fill="url(#${id}${last?"n":"p"})" style="fill:url(#${id}${last?"n":"p"})"/><path d="M${p}${last?"":`L${X(x.b)},${H}`}" class="ln" stroke="${last?"var(--accent)":"var(--dim)"}" style="stroke-width:${last?2:1.5}"/>`});
+  }else{
+    const a=cut?line(0,cut):"",b=line(cut,run.now);
+    g=`<defs>${fade("s","var(--accent)",.62,.16)}</defs>${a?`<path d="${a}L${X(cut)},${H}L0,${H}Z" fill="url(#${id}s)"/><path d="${a}" class="ln" stroke="var(--accent)"/>`:""}
+     <path d="${b}L${w},${H}L${X(cut)},${H}" class="ln" stroke="var(--line-control)" style="stroke-width:1.5" stroke-dasharray="2 5"/>`;
+  }
+  plot.innerHTML=`<svg height="${H+1}" aria-hidden="true">${g}</svg>${run.live?`<i class="end" style="left:${w}px;top:${Y(val(run.now))}px"></i>`:""}<i class="pin" hidden></i><div class="tip" hidden></div>`;
+  const pin=plot.querySelector(".pin"),tip=plot.querySelector(".tip");
+  plot.onpointermove=e=>{const x=Math.max(0,Math.min(w,e.clientX-plot.getBoundingClientRect().left)),t=x/w*run.now,y=Y(val(t));pin.hidden=tip.hidden=false;pin.style.left=x+"px";pin.style.top=y+"px";
+    tip.innerHTML=v==="tide"?`<b class="num">${$(val(t))}</b> without a finding`:`<b class="num">${$(run.at(t))}</b> after ${dur(t)}`;tip.style.top=Math.max(-26,y-38)+"px";tip.style.left=Math.max(0,Math.min(w-tip.offsetWidth,x-tip.offsetWidth/2))+"px"};
+  plot.onpointerleave=()=>{pin.hidden=tip.hidden=true};
+}
+const cards=[...document.querySelectorAll(".card")],drawAll=()=>cards.forEach(draw);
+const bar=document.getElementById("bar"),main=document.getElementById("main");
+const add=(label,on,fn)=>{const b=document.createElement("button");b.textContent=label;b.setAttribute("aria-pressed",on);b.onclick=()=>fn(b);bar.append(b);return b};
+const tabs=Object.keys(RUNS).map((k,i)=>add(k,!i,b=>{tabs.forEach(t=>t.setAttribute("aria-pressed",t===b));load(RUNS[k]);drawAll()}));
+bar.append(document.createElement("i"));
+add("좁은 화면",false,b=>{const o=main.classList.toggle("narrow");b.setAttribute("aria-pressed",o);drawAll()});
+load(Object.values(RUNS)[0]);drawAll();document.fonts.ready.then(drawAll);
+let rw=innerWidth;addEventListener("resize",()=>{if(innerWidth!==rw){rw=innerWidth;drawAll()}});
+</script>
+</body>
+</html>

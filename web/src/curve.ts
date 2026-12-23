@@ -1,5 +1,5 @@
-// Smooth curves over the run (DESIGN.md §5.5): the run's totals over time become a rate per minute,
-// evened out, and a line through the points that never overshoots them. No DOM here, so it is tested.
+// Smooth curves over the run (DESIGN.md §5.5): the run's totals read at a time, values evened out, and
+// a line through points that never overshoots them. No DOM here, so it is tested.
 
 /** A Gaussian average over neighbours, `r` points wide; the ends repeat the outermost value. */
 export function blur(values: number[], r: number): number[] {
@@ -63,7 +63,7 @@ export interface Reading {
 }
 
 /** The total at `t`: between two readings it is taken to grow evenly; after the last one it stays. */
-function totalAt(readings: readonly Reading[], t: number): number {
+export function totalAt(readings: readonly Reading[], t: number): number {
 	const last = readings[readings.length - 1]!;
 	if (t >= last.t) return last.v;
 	let hi = readings.findIndex((r) => r.t > t);

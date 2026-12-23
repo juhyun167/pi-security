@@ -332,7 +332,7 @@
 	-webkit-box-decoration-break: clone;
 }
 .statement__hl--bad {
-	background: color-mix(in srgb, var(--red) 30%, transparent);
+	background: color-mix(in srgb, var(--sev-critical) 42%, transparent);
 	color: #fbeeee;
 }
 .statement__hl--warn {

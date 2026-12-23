@@ -195,25 +195,25 @@
 	white-space: nowrap;
 }
 .sev--critical {
-	background: var(--tint-red);
+	background: color-mix(in srgb, var(--sev-critical) 62%, var(--bg-page));
 	color: var(--text);
 	font-weight: 600;
 }
 .sev--high {
-	border-color: var(--red);
-	color: var(--red);
+	border-color: var(--sev-high);
+	color: var(--sev-high);
 }
 .sev--medium {
 	border-color: var(--yellow);
 	color: var(--yellow);
 }
 .sev--low {
-	border-color: var(--line-control);
-	color: var(--muted);
+	border-color: var(--sev-low);
+	color: var(--sev-low);
 }
 .sev--info {
-	border-color: color-mix(in srgb, var(--line-control) 60%, var(--bg-page));
-	color: var(--dim);
+	border-color: var(--line-control);
+	color: var(--sev-info);
 }
 .sev--aside {
 	background: transparent;

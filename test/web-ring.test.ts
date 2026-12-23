@@ -1,6 +1,14 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ringArcs } from "../web/src/ring.ts";
+import { arcAxis, ringArcs } from "../web/src/ring.ts";
+
+test("the shade of an arc runs from its start to its end, and across the ring for a long one", () => {
+	const near = (a: number, b: number) => assert.ok(Math.abs(a - b) < 1e-9, `${a} is ${b}`);
+	const quarter = arcAxis({ i: 0, at: 0, len: 25 * Math.PI }, 50, 60);
+	near(quarter.x1, 110), near(quarter.y1, 60), near(quarter.x2, 60), near(quarter.y2, 110);
+	const whole = arcAxis({ i: 0, at: 0, len: 100 * Math.PI }, 50, 60);
+	near(Math.hypot(whole.x2 - whole.x1, whole.y2 - whole.y1), 100);
+});
 
 test("the findings ring: arcs in proportion, a dot for the smallest, round ends that never touch", () => {
 	const [L, W, G] = [300, 11, 4];

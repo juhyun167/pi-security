@@ -107,4 +107,25 @@ a {
 		animation-iteration-count: 1 !important;
 		transition-property: color, background-color, border-color !important;
 	}
+	/* What says that work is going on keeps going: standing still, it says that the work has stopped.
+	   Slower, and without moving over the page: the braille cell changes in place, the dots only dim. */
+	.spin__strip {
+		animation-duration: 1.6s !important;
+		animation-iteration-count: infinite !important;
+	}
+	.working__dots span {
+		animation-name: typing-still !important;
+		animation-duration: 2s !important;
+		animation-iteration-count: infinite !important;
+	}
+}
+@keyframes typing-still {
+	0%,
+	60%,
+	100% {
+		opacity: 0.35;
+	}
+	30% {
+		opacity: 1;
+	}
 }

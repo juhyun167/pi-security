@@ -564,6 +564,21 @@ function build(dir: string, now: number): string {
 	at(42.2);
 	setLiveWorkerUsage(db, r2.id, upload, join(dir, "sessions", `intent-${upload}.jsonl`), tok(9000, 4200, 96000, 0.18, 7), WORKER_MODEL);
 	setLiveWorkerUsage(db, r2.id, rate, join(dir, "sessions", `intent-${rate}.jsonl`), tok(3100, 1500, 30000, 0.06, 3), WORKER_MODEL);
+	// The totals over time, as they were kept while the run went on: every half minute, each worker's cost over its own time.
+	const spans = db.prepare("SELECT n.id, json_extract(n.body, '$.started_at') a, json_extract(n.body, '$.ended_at') b FROM nodes n WHERE n.run_id = ? AND n.kind = 'intent'").all(r2.id) as Array<{ id: number; a: string | null; b: string | null }>;
+	const costs = new Map(ended.map(([id, u]) => [id, u.cost]));
+	const keep = db.prepare("INSERT OR IGNORE INTO run_usage_samples(run_id, bucket, at, cost, input, output, cache_read, cache_write) VALUES (?,?,?,?,?,?,?,?)");
+	for (let min = 0.5; min < 42; min += 0.5) {
+		const t = start + min * 60_000;
+		let cost = (1.38 * min) / 42;
+		for (const w of spans) {
+			if (!w.a) continue;
+			const from = Date.parse(w.a);
+			const to = w.b ? Date.parse(w.b) : start + 42.4 * 60_000;
+			cost += (costs.get(w.id) ?? (w.id === upload ? 0.18 : w.id === rate ? 0.06 : 0)) * Math.min(1, Math.max(0, (t - from) / (to - from)));
+		}
+		keep.run(r2.id, Math.floor(t / 30_000), new RealDate(t).toISOString(), cost, ...[311_000, 153_400, 3_719_000, 309_917].map((n, k) => Math.round(n * (cost / 5.39) ** (k === 1 ? 1.15 : 0.9))));
+	}
 	// The thinking level of each role, as the driving session records it (the navigation shows it beside the model).
 	setSelectedModels(db, r2.id, { plannerThinking: "high", workerThinking: "medium" });
 	void role;

@@ -30,10 +30,23 @@ test("the axis shows the whole run while every row fits, then the time of the ro
 });
 
 test("the axis is marked at round times, with fewer marks when their labels are long", () => {
-	assert.deepEqual(ticks(0, 25 * MIN).map((t) => t.label), ["0m", "5m", "10m", "15m", "20m", "25m"]);
-	assert.deepEqual(ticks(338 * MIN, 372 * MIN).map((t) => t.label), ["5h 40m", "5h 50m", "6h", "6h 10m"]);
-	assert.deepEqual(ticks(0, 372 * MIN).map((t) => t.label), ["0m", "2h", "4h", "6h"]);
+	assert.deepEqual(ticks(0, 25 * MIN, 600).map((t) => t.label), ["0m", "5m", "10m", "15m", "20m", "25m"]);
+	assert.deepEqual(ticks(338 * MIN, 372 * MIN, 600).map((t) => t.label), ["5h 40m", "5h 50m", "6h", "6h 10m"]);
+	assert.deepEqual(ticks(0, 372 * MIN, 200).map((t) => t.label), ["0m", "2h", "4h", "6h"]);
 	assert.equal(tickLabel(372 * MIN), "6h 12m");
+	// Narrow or wide, early or days into the run: there is a mark, and no label reaches the next.
+	for (const width of [60, 120, 180, 240, 320, 480, 800])
+		for (const span of [5, 10, 20, 45, 60, 90, 120, 240, 720, 1440, 5760, 20_000])
+			for (const from of [0, 7, 60, 338, 1433, 6000]) {
+				const marks = ticks(from * MIN, (from + span) * MIN, width);
+				assert.ok(marks.length >= 1 && marks.length <= 7, `${width} px, ${span} min from ${from}`);
+				const px = (t: { at: number }) => ((t.at / MIN - from) / span) * width;
+				marks.slice(1).forEach((t, k) => {
+					const prev = marks[k]!;
+					const right = px(prev) + prev.label.length * 7 * (prev.at === from * MIN ? 1 : 0.5);
+					assert.ok(px(t) - t.label.length * 3.5 - right >= 8, `${prev.label} | ${t.label}: ${width} px, ${span} min from ${from}`);
+				});
+			}
 });
 
 test("the whole run: how many intents ran at once, and the row a time of the run leads to", () => {

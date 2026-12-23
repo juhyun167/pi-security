@@ -673,34 +673,34 @@
 
 /* ── severity colors shared by the charts ──────────────────────────────── */
 .sevfill--critical {
-	background: var(--red);
+	background: var(--sev-critical);
 }
 .sevfill--high {
-	background: color-mix(in srgb, var(--red) 60%, var(--bg-page));
+	background: var(--sev-high);
 }
 .sevfill--medium {
 	background: var(--yellow);
 }
 .sevfill--low {
-	background: var(--muted);
+	background: var(--sev-low);
 }
 .sevfill--info {
-	background: var(--line-strong);
+	background: var(--sev-info);
 }
 .sevstroke--critical {
-	stroke: var(--red);
+	stroke: var(--sev-critical);
 }
 .sevstroke--high {
-	stroke: color-mix(in srgb, var(--red) 60%, var(--bg-page));
+	stroke: var(--sev-high);
 }
 .sevstroke--medium {
 	stroke: var(--yellow);
 }
 .sevstroke--low {
-	stroke: var(--muted);
+	stroke: var(--sev-low);
 }
 .sevstroke--info {
-	stroke: var(--line-strong);
+	stroke: var(--sev-info);
 }
 .sq {
 	flex: none;
@@ -815,11 +815,11 @@
 .donut__track {
 	fill: none;
 	stroke: var(--bg-raised);
-	stroke-width: 11;
+	stroke-width: 8;
 }
 .donut__seg {
 	fill: none;
-	stroke-width: 11;
+	stroke-width: 8;
 	stroke-linecap: round;
 	stroke-dasharray: var(--len) var(--rest);
 	stroke-dashoffset: var(--at);
@@ -1440,34 +1440,34 @@ button.attn__row:hover .attn__text {
 
 /* ── severity colors shared by the charts ──────────────────────────────── */
 .sevfill--critical {
-	background: var(--red);
+	background: var(--sev-critical);
 }
 .sevfill--high {
-	background: color-mix(in srgb, var(--red) 60%, var(--bg-page));
+	background: var(--sev-high);
 }
 .sevfill--medium {
 	background: var(--yellow);
 }
 .sevfill--low {
-	background: var(--muted);
+	background: var(--sev-low);
 }
 .sevfill--info {
-	background: var(--line-strong);
+	background: var(--sev-info);
 }
 .sevstroke--critical {
-	stroke: var(--red);
+	stroke: var(--sev-critical);
 }
 .sevstroke--high {
-	stroke: color-mix(in srgb, var(--red) 60%, var(--bg-page));
+	stroke: var(--sev-high);
 }
 .sevstroke--medium {
 	stroke: var(--yellow);
 }
 .sevstroke--low {
-	stroke: var(--muted);
+	stroke: var(--sev-low);
 }
 .sevstroke--info {
-	stroke: var(--line-strong);
+	stroke: var(--sev-info);
 }
 .sq {
 	flex: none;
@@ -1582,11 +1582,11 @@ button.attn__row:hover .attn__text {
 .donut__track {
 	fill: none;
 	stroke: var(--bg-raised);
-	stroke-width: 11;
+	stroke-width: 8;
 }
 .donut__seg {
 	fill: none;
-	stroke-width: 11;
+	stroke-width: 8;
 	stroke-linecap: round;
 	stroke-dasharray: var(--len) var(--rest);
 	stroke-dashoffset: var(--at);
@@ -1602,7 +1602,7 @@ button.attn__row:hover .attn__text {
    once, after the arcs have started to move. */
 .donut__pulse {
 	fill: none;
-	stroke-width: 11;
+	stroke-width: 8;
 	stroke-linecap: round;
 	stroke-dasharray: var(--len) var(--rest);
 	stroke-dashoffset: var(--at);
@@ -1614,14 +1614,14 @@ button.attn__row:hover .attn__text {
 }
 @keyframes donut-pulse {
 	0% {
-		stroke-width: 11;
+		stroke-width: 8;
 		opacity: 0;
 	}
 	18% {
 		opacity: 0.6;
 	}
 	100% {
-		stroke-width: 22;
+		stroke-width: 19;
 		opacity: 0;
 	}
 }
@@ -1996,7 +1996,9 @@ button.attn__row:hover .attn__text {
 .ccols,
 .crow {
 	display: grid;
-	grid-template-columns: 10px minmax(0, 1fr) 76px 56px 76px;
+	grid-template-columns: 10px minmax(0, 1fr) 72px 70px 94px;
+	/* The row is as high as it says, whatever a cell holds: no cell may push the others down. */
+	grid-template-rows: minmax(0, 1fr);
 	align-items: center;
 	gap: var(--space-3);
 	padding: 0 var(--space-5);
@@ -2023,6 +2025,7 @@ button.attn__row:hover .attn__text {
 	flex-direction: column;
 }
 .crow {
+	flex: none;
 	height: 28px;
 	cursor: pointer;
 	transition: background-color var(--fast) var(--ease);
@@ -2059,19 +2062,19 @@ button.attn__row:hover .attn__text {
 	border: 1.5px solid currentColor;
 }
 .cbelow--critical {
-	color: var(--red);
+	color: var(--sev-critical);
 }
 .cbelow--high {
-	color: color-mix(in srgb, var(--red) 60%, var(--bg-page));
+	color: var(--sev-high);
 }
 .cbelow--medium {
 	color: var(--yellow);
 }
 .cbelow--low {
-	color: var(--muted);
+	color: var(--sev-low);
 }
 .cbelow--info {
-	color: var(--line-strong);
+	color: var(--sev-info);
 }
 .cmark--live {
 	color: var(--accent);
@@ -2187,6 +2190,7 @@ button.attn__row:hover .attn__text {
 	font-size: var(--fs-label);
 }
 .cwho {
+	white-space: nowrap;
 	color: var(--muted);
 	font-size: var(--fs-small);
 }
@@ -2201,6 +2205,7 @@ button.attn__row:hover .attn__text {
 	color: var(--accent);
 }
 .ccount {
+	white-space: nowrap;
 	display: flex;
 	justify-content: flex-end;
 	gap: var(--space-2);
@@ -2232,6 +2237,7 @@ button.attn__row:hover .attn__text {
 	grid-row: 1;
 	display: grid;
 	grid-template-columns: max-content minmax(0, 1fr);
+	align-items: baseline;
 	gap: 6px var(--space-4);
 	padding: var(--space-2) 0 var(--space-1) calc(var(--d, 1) * 20px + 18px);
 	font-size: var(--fs-small);
@@ -2259,10 +2265,10 @@ button.attn__row:hover .attn__text {
 	text-decoration-color: var(--line-strong);
 	text-underline-offset: 3px;
 }
-.cdlink .sev {
-	min-width: 0;
-	height: 20px;
-	font-size: var(--fs-label);
+/* The badge keeps its size, so a column of them lines up; a long title gives way instead. */
+.cdlink .sev,
+.cdlink .cdim {
+	flex: none;
 }
 .cdim {
 	color: var(--dim);
@@ -2347,17 +2353,13 @@ button.ccaret:hover {
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
-/* A tab that holds what the hovered Work row worked on. */
-.chip--linked {
-	box-shadow: inset 0 -2px 0 var(--line-control);
-}
 .cscroll .card__empty--plain {
 	min-height: 96px;
 }
 @media (max-width: 759px) {
 	.ccols,
 	.crow {
-		grid-template-columns: 10px minmax(0, 1fr) 64px;
+		grid-template-columns: 10px minmax(0, 1fr) 94px;
 		gap: var(--space-2);
 		padding: 0 var(--space-4);
 	}
@@ -2636,6 +2638,28 @@ button.ccaret:hover {
 .sumf .donut__legend {
 	min-width: 8.5em;
 }
+/* Each arc runs from a slightly lighter to a slightly deeper shade of its severity's color; the legend shows the color itself. */
+.donut__shade stop:first-child {
+	stop-color: color-mix(in srgb, var(--c) 91%, #fff);
+}
+.donut__shade stop:last-child {
+	stop-color: color-mix(in srgb, var(--c) 86%, var(--bg-page));
+}
+.donut__shade--critical {
+	--c: var(--sev-critical);
+}
+.donut__shade--high {
+	--c: var(--sev-high);
+}
+.donut__shade--medium {
+	--c: var(--yellow);
+}
+.donut__shade--low {
+	--c: var(--sev-low);
+}
+.donut__shade--info {
+	--c: var(--sev-info);
+}
 /* A severity pointed at, on the ring or in the legend: the other arcs step back. */
 .donut__chart--hot .donut__seg:not(.donut__seg--on) {
 	opacity: 0.22;
@@ -2759,37 +2783,19 @@ button.ccaret:hover {
 }
 
 /* Usage: cost, time, tokens; by worker on demand. Live counts show each increase for a moment. */
-.use__figs {
-	display: grid;
-	grid-template-columns: repeat(3, minmax(0, 1fr));
-	padding: var(--space-4) var(--space-5);
+.use__main {
+	padding: var(--space-2) var(--space-5) var(--space-4);
 }
-.use__fig {
-	min-width: 0;
-	padding: 0 var(--space-5);
-	border-left: 1px solid var(--line);
-}
-.use__fig:first-child {
-	padding-left: 0;
-	border-left: 0;
-}
-.use__k {
-	color: var(--muted);
-	font-size: var(--fs-small);
-}
-/* The figure's line keeps its height when the "+$0.05" note comes and goes, and its digits keep their
-   width when they change: the card below does not move. */
+/* The line keeps its height when the "+$0.05" note comes and goes: the card below does not move. */
 .use__v {
 	display: flex;
 	align-items: baseline;
 	gap: var(--space-2);
-	height: 38px;
-	margin-top: 2px;
-	font-variant-numeric: tabular-nums;
+	height: 50px;
 	color: var(--text);
 	font-family: var(--font-display);
-	font-size: 32px;
-	line-height: 38px;
+	font-size: 42px;
+	line-height: 50px;
 	font-weight: var(--fw-figure);
 	letter-spacing: -0.02em;
 	white-space: nowrap;
@@ -2815,41 +2821,59 @@ button.ccaret:hover {
 		opacity: 0;
 	}
 }
-.use__d {
-	margin-top: var(--space-2);
+.use__say {
 	color: var(--muted);
-	font-size: var(--fs-small);
-	line-height: var(--lh-small);
 }
-.use__d b {
+.use__say b,
+.use__key b {
 	color: var(--text);
-	font-weight: 500;
+	font-weight: 600;
+}
+.use__key {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 2px var(--space-4);
+	color: var(--muted);
+}
+.use__key > span {
+	display: inline-flex;
+	align-items: center;
+	gap: 7px;
+	white-space: nowrap;
+}
+.use__key i {
+	width: 9px;
+	height: 9px;
+	border-radius: 2px;
 }
 .use__part--a {
 	background: var(--text);
 }
 .use__part--b {
-	background: var(--dim);
+	background: var(--line-control);
 }
-.use__key {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 2px var(--space-3);
-	margin-top: 6px;
-	color: var(--muted);
-	font-size: var(--fs-label);
-	line-height: 18px;
+.use__per {
+	margin-left: auto;
+	color: var(--dim);
+	font-size: var(--fs-small);
 }
-.use__key > span {
-	display: inline-flex;
-	align-items: center;
-	gap: 5px;
-	white-space: nowrap;
+/* The tokens' two rates: plain fills in the colors of the key, like the wave. */
+.curve {
+	height: 96px;
+	margin-top: var(--space-4);
 }
-.use__key i {
-	width: 8px;
-	height: 8px;
-	border-radius: 2px;
+.curve svg {
+	display: block;
+	width: 100%;
+	height: 100%;
+}
+.curve__a {
+	fill: var(--text);
+	opacity: 0.85;
+}
+.curve__b {
+	fill: var(--line-control);
+	opacity: 0.6;
 }
 .use__paused {
 	color: var(--muted);
@@ -2859,19 +2883,6 @@ button.ccaret:hover {
 	align-items: center;
 	gap: var(--space-2);
 	color: var(--text);
-}
-/* "12s ago" in a cell as wide as the widest it can be ("00m ago"), aligned right: the words and the
-   spinner before it stay still as the seconds change. */
-.use__ago {
-	display: inline-grid;
-	justify-items: end;
-	font-variant-numeric: tabular-nums;
-}
-.use__ago > * {
-	grid-area: 1 / 1;
-}
-.use__ago-w {
-	visibility: hidden;
 }
 .use__empty {
 	color: var(--muted);
@@ -2886,11 +2897,6 @@ button.ccaret:hover {
 }
 .use__more .req__btn {
 	margin-left: -10px;
-}
-.use__note {
-	margin-left: auto;
-	color: var(--dim);
-	font-size: var(--fs-small);
 }
 .use__by {
 	margin: 0 var(--space-5) var(--space-4);
@@ -2968,22 +2974,11 @@ button.ccaret:hover {
 	font-weight: 600;
 }
 @container (max-width: 540px) {
-	.use__figs {
-		grid-template-columns: minmax(0, 1fr);
-		gap: var(--space-4);
-	}
-	.use__fig {
-		padding: 0;
-		border-left: 0;
-	}
 	.use__cols {
 		grid-template-columns: minmax(0, 1fr) 4.6em 4.4em;
 	}
 	.use__cols > :nth-child(2),
 	.use__cols > :nth-child(3) {
-		display: none;
-	}
-	.use__note {
 		display: none;
 	}
 }
@@ -3004,19 +2999,19 @@ button.ccaret:hover {
 
 /* ── Weakness types: severity, then family of weakness, then type (web/src/sankey.tsx) ── */
 .sevink--critical {
-	fill: var(--red);
+	fill: var(--sev-critical);
 }
 .sevink--high {
-	fill: color-mix(in srgb, var(--red) 60%, var(--bg-page));
+	fill: var(--sev-high);
 }
 .sevink--medium {
 	fill: var(--yellow);
 }
 .sevink--low {
-	fill: var(--muted);
+	fill: var(--sev-low);
 }
 .sevink--info {
-	fill: var(--line-strong);
+	fill: var(--sev-info);
 }
 .sk {
 	position: relative;
@@ -3349,54 +3344,176 @@ a.sk__label:hover .sk__name {
 	}
 }
 
-/* ── usage: a rate over the run as one smooth line (DESIGN.md §5.5) ── */
-.curve {
+/* ── cost: what was spent since the last finding, as a wave (web/src/wave.ts, DESIGN.md §5.5) ── */
+.wave {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	column-gap: var(--space-3);
+	margin-top: var(--space-4);
+}
+/* The amounts keep their place while the wave scrolls. */
+.wave__scale {
+	display: grid;
+	align-content: start;
 	position: relative;
-	height: 44px;
-	margin-top: var(--space-3);
-	border-bottom: 1px solid var(--line);
+	color: var(--dim);
+	font-size: var(--fs-label);
+	line-height: 16px;
+	text-align: right;
 }
-.curve svg {
-	position: absolute;
-	inset: 0;
-	width: 100%;
-	height: 100%;
-	overflow: visible;
+.wave__scale span {
+	grid-area: 1 / 1;
+	position: relative;
+	transform: translateY(-50%);
+	animation: fade 0.5s var(--ease);
 }
-.curve__line {
-	fill: none;
-	stroke: var(--muted);
-	stroke-width: 1.5;
+.wave__mark {
+	animation: fade 0.5s var(--ease);
+	stroke: var(--line-strong);
+	stroke-dasharray: 1 5;
 	stroke-linecap: round;
-	stroke-linejoin: round;
 }
-.curve__fade-top {
-	stop-color: var(--muted);
-	stop-opacity: 0.42;
+.wave__box {
+	position: relative;
+	min-width: 0;
 }
-.curve__fade-end {
-	stop-color: var(--muted);
-	stop-opacity: 0;
+.wave__pane {
+	overflow-x: auto;
+	overflow-y: hidden;
+	overscroll-behavior-x: contain;
+	scrollbar-width: none;
+	--fade-l: 0px;
+	--fade-r: 0px;
+	mask-image: linear-gradient(90deg, transparent, #fff var(--fade-l), #fff calc(100% - var(--fade-r)), transparent);
 }
-/* The fills of the key under the curve (.use__part--a, --b). */
-.curve__a {
-	fill: var(--text);
-	opacity: 0.9;
+.wave__pane::-webkit-scrollbar {
+	display: none;
 }
-.curve__b {
-	fill: var(--dim);
-	opacity: 0.55;
+.wave__pane--l {
+	--fade-l: 32px;
 }
-.curve__dot {
+.wave__pane--r {
+	--fade-r: 32px;
+}
+.wave__c-now {
+	stop-color: var(--accent);
+}
+.wave__run {
+	position: relative;
+}
+.wave__run > svg {
+	display: block;
+}
+.wave__c-past {
+	stop-color: var(--dim);
+}
+.wave__c-open {
+	stop-color: var(--text);
+}
+/* The severity of what was found at a peak: the badge itself (DESIGN.md §6.3), all of one width (LABEL_W). */
+.wave__sev {
 	position: absolute;
-	right: -3px;
-	width: 6px;
-	height: 6px;
-	margin-top: -3px;
-	border-radius: 50%;
-	background: var(--accent);
-	box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
+	z-index: 1;
+	min-width: 0;
+	padding: 0;
+	animation: fade 0.5s var(--ease);
+	transition:
+		left 0.3s var(--ease),
+		top 0.3s var(--ease);
 }
-.use__d--tight {
+.wave__sev:not(.sev--critical) {
+	background: var(--bg-surface);
+}
+.wave__sev:hover,
+.wave__sev:focus-visible {
+	z-index: 2;
+	filter: brightness(1.2);
+}
+.wave__card {
+	width: max-content;
+	max-width: min(360px, calc(100vw - 2 * var(--space-3)));
+	color: var(--muted);
+	font-size: var(--fs-small);
+	line-height: var(--lh-small);
+}
+.wave__found {
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	gap: var(--space-2);
+}
+.wave__found .sq {
 	margin-top: 6px;
+}
+.wave__found b {
+	display: block;
+	color: var(--text);
+	font-weight: 500;
+	overflow-wrap: anywhere;
+}
+.wave__found small {
+	font-size: inherit;
+}
+.wave__axis {
+	position: relative;
+	height: 20px;
+	margin-top: var(--space-2);
+	color: var(--dim);
+	font-size: var(--fs-label);
+	line-height: 20px;
+}
+.wave__axis span {
+	position: absolute;
+	white-space: nowrap;
+}
+.wave__pin {
+	position: absolute;
+	width: 7px;
+	height: 7px;
+	margin: -3.5px;
+	border-radius: 50%;
+	background: var(--text);
+	pointer-events: none;
+}
+.wave__tip {
+	position: absolute;
+	z-index: 1;
+	padding: 3px 10px;
+	border-radius: var(--radius-2);
+	background: var(--bg-raised);
+	box-shadow: var(--shadow-float);
+	color: var(--muted);
+	font-size: var(--fs-small);
+	line-height: var(--lh-small);
+	white-space: nowrap;
+	transform: translate(var(--shift), -100%);
+	pointer-events: none;
+}
+.wave__tip b {
+	color: var(--text);
+	font-weight: 600;
+}
+.wave__whole {
+	grid-column: 1 / -1;
+	display: grid;
+	grid-template-columns: auto minmax(0, 1fr);
+	align-items: center;
+	gap: var(--space-4);
+	margin-top: var(--space-3);
+	font-size: var(--fs-label);
+}
+.wave__whole .tl__whole {
+	position: relative;
+	height: 24px;
+	border-radius: var(--radius-1);
+	cursor: pointer;
+	touch-action: none;
+}
+/* Follows the scroll as it happens, so it has no transition of its own. */
+.wave__brush {
+	position: absolute;
+	top: -3px;
+	bottom: -3px;
+	border-radius: var(--radius-1);
+	background: var(--bg-selected);
+	box-shadow: inset 0 0 0 1px var(--line-control);
 }

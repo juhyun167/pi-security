@@ -200,9 +200,12 @@ function Count({ i }: { i: Info }) {
 	}
 	const per = new Map<Severity, number>();
 	for (const f of i.below) per.set(f.severity, (per.get(f.severity) ?? 0) + 1);
+	// The two worst with their numbers; the column has no room for all five. The rest is one number.
+	const kinds = SEVERITIES.filter((s) => per.has(s));
+	const rest = kinds.slice(2).reduce((n, s) => n + per.get(s)!, 0);
 	return (
-		<span class="ccount" data-tip={`${plural(i.below.length, "finding")} here and below`}>
-			{SEVERITIES.filter((s) => per.has(s)).map((s) => (
+		<span class="ccount" data-tip={`${plural(i.below.length, "finding")} here and below: ${kinds.map((s) => `${per.get(s)} ${s}`).join(", ")}`}>
+			{kinds.slice(0, 2).map((s) => (
 				<span key={s} class="ccount__sev">
 					<span class={`sq sevfill--${s}`} aria-hidden="true" />
 					<span class="num" aria-label={`${per.get(s)} ${s}`}>
@@ -210,6 +213,7 @@ function Count({ i }: { i: Info }) {
 					</span>
 				</span>
 			))}
+			{rest > 0 && <small class="num">+{rest}</small>}
 		</span>
 	);
 }
@@ -398,8 +402,6 @@ export const ComponentTree = memo(function ComponentTree(props: { o: Overview; h
 		return rows(roots, info, { onlyFindings, expanded, unfolded });
 	}, [nodes, byId, info, cat, onlyFindings, expanded, unfolded]);
 	const { examined, withFindings } = useMemo(() => ({ examined: nodes.filter((n) => n.examined).length, withFindings: nodes.filter((n) => n.findings.length).length }), [nodes]);
-	// Which categories hold a component the worker under the pointer worked on.
-	const pinged = useMemo(() => new Set(ping === undefined ? [] : nodes.filter((n) => n.intents.includes(ping)).map((n) => n.category)), [nodes, ping]);
 
 	const act = useMemo<RowActions>(
 		() => ({
@@ -477,12 +479,11 @@ export const ComponentTree = memo(function ComponentTree(props: { o: Overview; h
 						<div class="ctabs__list" role="tablist" aria-label="Categories">
 							{cats.map((c) => {
 								const worst = worstOf(c);
-								const linked = pinged.has(c);
 								return (
 									<button
 										key={c}
 										type="button"
-										class={`chip${linked && c !== cat ? " chip--linked" : ""}`}
+										class="chip"
 										role="tab"
 										aria-selected={c === cat}
 										aria-pressed={c === cat}

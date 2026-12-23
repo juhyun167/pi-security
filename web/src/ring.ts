@@ -9,6 +9,21 @@ export interface RingArc {
 }
 
 /**
+ * The line a gradient follows so that it runs along an arc, from its start to its end, on a circle
+ * around (c, c) that starts at three o'clock. Past a half turn the ends come closer again, so the line
+ * keeps the whole width of the ring.
+ */
+export function arcAxis(arc: RingArc, r: number, c: number): { x1: number; y1: number; x2: number; y2: number } {
+	const mid = (arc.at + arc.len / 2) / r;
+	const turn = arc.len / r;
+	const half = turn >= Math.PI ? r : r * Math.sin(turn / 2);
+	const near = turn >= Math.PI ? 0 : r * Math.cos(turn / 2);
+	const [x, y] = [c + near * Math.cos(mid), c + near * Math.sin(mid)];
+	const [dx, dy] = [-Math.sin(mid) * half, Math.cos(mid) * half];
+	return { x1: x - dx, y1: y - dy, x2: x + dx, y2: y + dy };
+}
+
+/**
  * The arcs of the values that are not zero, in order, on a closed ring of the given length. Round ends
  * reach half the width past the stroke, so each arc is drawn shorter by that. A value too small for
  * that keeps the room of a dot, and the others share what is left in proportion.
