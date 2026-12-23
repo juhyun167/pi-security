@@ -20,15 +20,16 @@
 }
 .dist__bar {
 	display: flex;
-	gap: 2px;
+	gap: 4px;
 	height: 10px;
 }
 .dist__seg {
 	flex: var(--n) 1 0;
-	min-width: 6px;
+	/* Round ends, as on the findings ring; the smallest is a dot. */
+	min-width: 10px;
 	padding: 0;
 	border: 0;
-	border-radius: 2px;
+	border-radius: 5px;
 	cursor: pointer;
 	transition: opacity var(--fast) var(--ease), filter var(--fast) var(--ease), flex-grow 0.4s var(--ease);
 }
@@ -36,7 +37,7 @@
 	filter: brightness(1.15);
 }
 .dist__seg.dist__seg--zero {
-	flex: 0 0 6px;
+	flex: 0 0 10px;
 	background: var(--line);
 	cursor: default;
 }
@@ -258,7 +259,8 @@
 	padding: var(--space-3) var(--space-3) var(--space-3) var(--space-5);
 	background: var(--bg-surface);
 	border-bottom: 1px solid var(--line);
-	box-shadow: inset 3px 0 0 var(--bar, var(--line));
+	/* Only a pane that names a color has a rule at its left (a refused request); a finding has its badge. */
+	box-shadow: inset 3px 0 0 var(--bar, transparent);
 	color: var(--muted);
 	font-size: var(--fs-small);
 }

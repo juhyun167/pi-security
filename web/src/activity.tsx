@@ -681,8 +681,9 @@ export const ActivityPane = memo(function ActivityPane(props: { runId: number; l
 	}, [channel, runId]);
 
 	const onScroll = () => {
-		const el = scroller.current!;
-		if (!el.clientHeight) return;
+		// A scroll event may still arrive when the page has just changed and the pane is gone.
+		const el = scroller.current;
+		if (!el?.clientHeight) return;
 		atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
 		if (atBottom.current) setUnseen(0);
 	};

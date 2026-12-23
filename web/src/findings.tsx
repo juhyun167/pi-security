@@ -140,9 +140,8 @@ function Section({ title, children }: { title: string; children: preact.Componen
 function Detail({ id, resource, inList, onClose, titleRef }: { id: number; resource: Resource<FindingDetail>; inList: boolean; onClose: () => void; titleRef: { current: HTMLHeadingElement | null } }) {
 	const { data: f, error, loading } = resource;
 	const skeleton = useDelayed(loading && !f);
-	const bar = f ? SEVERITY_BAR[f.severity] : undefined;
 	return (
-		<aside class="pane" aria-label={`Finding #${id}`} style={bar ? { "--bar": bar } : undefined}>
+		<aside class="pane" aria-label={`Finding #${id}`}>
 			<div class="pane__bar">
 				<button type="button" class="btn btn--tertiary btn--small pane__back" onClick={onClose}>
 					<Icon name="back" />
