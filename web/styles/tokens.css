@@ -15,27 +15,27 @@
 	/* "In progress". A light neutral, not a hue: color stays for severity and outcome, and the shape
 	   (a dot in a ring) tells progress apart from the gray of what is done. */
 	--accent: #f2f3f4;
-	--blue: #52aad6;
-	--green: #44cb88;
-	--red: #ee6f74;
+	--blue: #69add0;
+	--green: #68b78d;
+	--red: #ea7f81;
 	--yellow: #cd9a22;
 	--teal: #5db3ba;
 	--orange: #de8d5a;
 
 	--tint-accent: #34373c;
-	--tint-blue: #11466b;
-	--tint-green: #125232;
+	--tint-blue: #213b49;
+	--tint-green: #254131;
 	--tint-teal: #203d43;
-	--tint-red: #781f27;
+	--tint-red: #5b282a;
 	--tint-amber: #4e2f1b;
 
 	--line: #2e3134;
 	--line-strong: #414347;
 	--line-control: #768186;
 	--focus: #5fa8cc;
-	/* Both red: critical deep and strong, high lighter and softer, so that they are told apart in a chart too. */
-	--sev-critical: #d9363f;
-	--sev-high: #f4746a;
+	/* Both red: critical deep, high lighter and softer, both as calm as the other hues, so that they are told apart in a chart too. */
+	--sev-critical: #be4a4c;
+	--sev-high: #e28b84;
 	/* The two lowest severities, equally bright: a quiet blue, then gray (DESIGN.md §2.3). */
 	--sev-low: #5c96b5;
 	--sev-info: var(--muted);

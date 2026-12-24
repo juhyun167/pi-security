@@ -80,7 +80,7 @@ progress apart from the gray of what is done.
 
 | Meaning | Form |
 |---|---|
-| Critical | deep red (`--sev-critical`): dark fill, bold; the color itself in charts |
+| Critical | deep, calm red (`--sev-critical`): dark fill of it, bold; the color itself in charts |
 | High | light red (`--sev-high`), softer than Critical: outline and text |
 | Medium; likely; needs attention | yellow |
 | Low | quiet blue (`--sev-low`) outline and text |
@@ -92,6 +92,9 @@ progress apart from the gray of what is done.
 | In progress | `--accent` with the braille spinner |
 | Paused | two bars in the text color; no hue |
 | Stopped, abandoned, dismissed | muted; abandoned goals are hatched, not colored |
+
+A severity has one color everywhere, from its token: a chart and a badge never show it differently. The
+reds are no more saturated than the other hues need; Critical and High differ by brightness.
 
 Everything not in this table is neutral. Examples of neutral status words: the goal completion badges
 (a word outlined in its own color, in the shape of the target use badge: "Exhaustive" in `--muted`,
