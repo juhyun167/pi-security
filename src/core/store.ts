@@ -16,7 +16,7 @@ import { getStoredLabels } from "./labels.ts";
 import { languageName } from "./language.ts";
 import { decideHttp, decideNet, type Policy, storedPolicy } from "../policy/policy.ts";
 import { checkCwe } from "../report/cwe.ts";
-import { labelOf, labelsOf, type NodeKind, nodeLabel, ReviewError } from "./refs.ts";
+import { labelOf, labelsOf, type LeadRef, type NodeKind, nodeLabel, ReviewError } from "./refs.ts";
 import { exactFamily, exactType, FINDING_TYPE_HELP, normalizeCwe, typeFromCwe, typesOfFamily } from "../report/types.ts";
 
 // ── types ───────────────────────────────────────────────────────
@@ -957,13 +957,51 @@ export function countOpenGoals(db: Db, runId: number): number {
 	return (db.prepare("SELECT COUNT(*) c FROM nodes WHERE run_id = ? AND kind = 'goal' AND state = 'open'").get(runId) as { c: number }).c;
 }
 
-/** Leads of a finished intent that no intent followed up and no round dismissed, as their numbers (L1 is 1). */
+/** A direction a worker returned beyond its intent; shown by its number there, from L1. */
+export interface Lead {
+	title: string;
+	evidence: string;
+	rationale: string;
+	component_ids: number[];
+	/** Set by dismiss_lead. */
+	disposition?: { state: "dismissed"; reason: string; at: string };
+}
+
+/** The leads of an intent: those of its outcome or, while a resumed worker has not reported again, those it had returned before. */
+export function leadsOf(intent: NodeRow): Lead[] {
+	return (intent.body.outcome?.leads ?? intent.body.kept_leads ?? []) as Lead[];
+}
+
+/** Store the leads of an intent where leadsOf reads them. */
+export function setLeads(db: Db, intent: NodeRow, leads: Lead[]): void {
+	updateNode(db, intent.id, { body: intent.body.outcome?.leads ? { outcome: { ...intent.body.outcome, leads } } : { kept_leads: leads } });
+}
+
+/**
+ * The leads of an intent that other intents follow up. An intent answers for the leads it names
+ * (follows), and only while its work stands: cancelled or failed, it leaves them open again. An intent
+ * recorded before leads were named answers for every lead of its parents, as it did then.
+ */
+function followedLeads(db: Db, intentId: number): Set<number> | "all" {
+	const rows = db
+		.prepare("SELECT n.state, json_extract(n.body, '$.follows') follows FROM edges e JOIN nodes n ON n.id = e.src WHERE e.dst = ? AND e.rel = 'derived_from' AND n.kind = 'intent'")
+		.all(intentId) as Row[];
+	const out = new Set<number>();
+	for (const r of rows) {
+		if (r.follows === null) return "all";
+		if (r.state === "cancelled" || r.state === "failed") continue;
+		for (const f of parseJson<LeadRef[]>(r.follows, [])) if (f.intent === intentId) out.add(f.lead);
+	}
+	return out;
+}
+
+/** Leads of an intent that no intent follows up and no round dismissed, as their numbers (L1 is 1). */
 export function openLeadsOf(db: Db, intent: NodeRow): number[] {
-	const leads = (intent.body.outcome?.leads ?? []) as Row[];
+	const leads = leadsOf(intent);
 	if (!leads.length) return [];
-	const followed = (db.prepare("SELECT COUNT(*) c FROM edges e JOIN nodes n ON n.id = e.src WHERE e.dst = ? AND e.rel = 'derived_from' AND n.kind = 'intent'").get(intent.id) as { c: number }).c;
-	if (followed) return [];
-	return leads.flatMap((l, i) => (l.disposition ? [] : [i + 1]));
+	const followed = followedLeads(db, intent.id);
+	if (followed === "all") return [];
+	return leads.flatMap((l, i) => (l.disposition || followed.has(i + 1) ? [] : [i + 1]));
 }
 
 /** Intents that work toward the goal. An intent linked to no goal counts for every goal of its run. */
@@ -1028,7 +1066,7 @@ function checkGoalProvable(db: Db, runId: number, goal: NodeRow, evidence: NodeR
 		);
 	if (p.leads.length)
 		fail(
-			`${label} cannot be proved yet: leads of its intents are neither followed up nor dismissed (${p.leads.map((l) => `${nodeLabel(l.intent)} L${l.index}`).join(", ")}). Turn each into an intent with the source intent in parent_ids, or close it with dismiss_lead and the reason it does not bear on the goal.`,
+			`${label} cannot be proved yet: leads of its intents are neither followed up nor dismissed (${p.leads.map((l) => `${nodeLabel(l.intent)} L${l.index}`).join(", ")}). Follow each up with an intent that names it in leads, or close it with dismiss_lead and the reason it does not bear on the goal.`,
 		);
 	if (p.completion !== "exhaustive" || !p.findings.length) return;
 	const sweeps = new Set(p.sweeps.map((i) => i.id));
@@ -1134,6 +1172,8 @@ export interface IntentInput {
 	goal_ids?: number[];
 	component_ids?: number[];
 	parent_ids?: number[];
+	/** The leads this intent follows up. The intents that returned them become parents too. */
+	follows?: LeadRef[];
 	priority?: number;
 }
 
@@ -1157,6 +1197,25 @@ export function similarity(a: Set<string>, b: Set<string>): number {
 	return inter / (a.size + b.size - inter);
 }
 
+/** The leads an intent says it follows up, each once. A lead must exist and belong to this run, whose record alone can close it. */
+function checkFollows(db: Db, runId: number, follows: LeadRef[] | undefined, where: string): LeadRef[] {
+	const out: LeadRef[] = [];
+	for (const f of follows ?? []) {
+		const source = requireNode(
+			db,
+			runId,
+			f.intent,
+			["intent"],
+			where,
+			(n) => `${where}: ${nodeLabel(n, runId)} belongs to run #${n.run_id}, and leads of another run are not followed up from here. Put the intent in parent_ids and say in the objective what the lead is.`,
+		);
+		const count = leadsOf(source).length;
+		if (!Number.isInteger(f.lead) || f.lead < 1 || f.lead > count) fail(`${where}: ${nodeLabel(source)} has no lead L${f.lead} (it has ${count})`);
+		if (!out.some((o) => o.intent === f.intent && o.lead === f.lead)) out.push({ intent: f.intent, lead: f.lead });
+	}
+	return out;
+}
+
 /** Intents that ended, as a new intent is compared with them: an intent like one that ended repeats it unless it says what differs. */
 const ENDED_STATES = "('done','blocked','exhausted','failed','cancelled')";
 
@@ -1164,7 +1223,7 @@ export function addIntents(
 	db: Db,
 	runId: number,
 	intents: IntentInput[],
-): { ids: number[]; possible_duplicates: Record<string, number[]>; similar_ended: Record<string, number[]> } {
+): { ids: number[]; possible_duplicates: Record<string, number[]>; similar_ended: Record<string, number[]>; open_leads: LeadRef[] } {
 	return transaction(db, () => {
 		const run = getRun(db, runId);
 		if (!run || (run.status !== "active" && run.status !== "needs_attention"))
@@ -1180,6 +1239,7 @@ export function addIntents(
 		const ids: number[] = [];
 		const dups: Record<string, number[]> = {};
 		const repeats: Record<string, number[]> = {};
+		const sources = new Set<number>();
 		intents.forEach((it, index) => {
 			const title = nonEmpty(it.title, "intents[].title");
 			const objective = nonEmpty(it.objective, "intents[].objective");
@@ -1189,18 +1249,22 @@ export function addIntents(
 				fail(`intents[${index}].target_use must be one of ${TARGET_USES.join(", ")}`);
 			const priority = Math.max(0, Math.min(10, Math.round(Number(it.priority ?? 5))));
 			for (const g of unique(it.goal_ids ?? [])) requireNode(db, runId, g, ["goal"], "goal");
+			const follows = checkFollows(db, runId, it.follows, `intents[${index}].leads`);
+			const parents = unique([...(it.parent_ids ?? []), ...follows.map((f) => f.intent)]);
 			// Parents may come from prior runs: they are leads for the worker, who checks them again (§20).
-			for (const p of unique(it.parent_ids ?? [])) {
+			for (const p of parents) {
 				const node = getNodeRow(db, p);
 				if (!node || (node.run_id !== runId && !getRun(db, node.run_id))) fail("parent: the record does not exist");
 				if (!["fact", "finding", "intent"].includes(node!.kind)) fail(`parent ${nodeLabel(node!, runId)} is a ${node!.kind}, expected fact or finding or intent`);
+				if (node!.kind === "intent" && node!.run_id === runId) sources.add(p);
 			}
 			checkIntentTargets(db, runId, it.component_ids, `intents[${index}]`);
 			const toks = tokens(`${title} ${objective}`);
 			const similar = live.filter((l) => similarity(toks, l.toks) >= 0.6).map((l) => l.id);
-			const id = insertNode(db, runId, "intent", "open", title, { objective, done_when: doneWhen, rationale: it.rationale ?? "", method: it.method, priority, ...(it.target_use ? { target_use: it.target_use } : {}) }, "planner");
+			// follows is kept also when it is empty: a record without it was made before leads were named (followedLeads).
+			const id = insertNode(db, runId, "intent", "open", title, { objective, done_when: doneWhen, rationale: it.rationale ?? "", method: it.method, priority, ...(it.target_use ? { target_use: it.target_use } : {}), follows }, "planner");
 			for (const g of unique(it.goal_ids ?? [])) addEdge(db, runId, id, "serves", g);
-			for (const p of unique(it.parent_ids ?? [])) addEdge(db, runId, id, "derived_from", p);
+			for (const p of parents) addEdge(db, runId, id, "derived_from", p);
 			linkComponents(db, runId, id, it.component_ids, "target");
 			addEvent(db, runId, "intent_added", "planner", `${labelOf(db, id)} added: ${title}`, id);
 			if (similar.length) dups[String(index)] = similar;
@@ -1209,7 +1273,9 @@ export function addIntents(
 			live.push({ id, toks });
 			ids.push(id);
 		});
-		return { ids, possible_duplicates: dups, similar_ended: repeats };
+		// What the new intents' parents still leave open, so that a lead nobody named is noticed at once.
+		const open_leads = [...sources].sort((a, b) => a - b).flatMap((id) => openLeadsOf(db, getNodeRow(db, id)!).map((lead) => ({ intent: id, lead })));
+		return { ids, possible_duplicates: dups, similar_ended: repeats, open_leads };
 	});
 }
 
@@ -1352,7 +1418,8 @@ export function requestCancel(db: Db, runId: number, intentId: number, reason: s
 	});
 }
 
-export const RESUMABLE_STATES: readonly IntentState[] = ["failed", "exhausted"];
+/** Ended without settling the intent: its worker can go on where it stopped. A blocked one waits for the answer to its question. */
+export const RESUMABLE_STATES: readonly IntentState[] = ["blocked", "exhausted", "failed"];
 
 /** Check that an intent can be resumed in its retained worker session; returns the previous worker run id. */
 export function requireResumable(db: Db, runId: number, intentId: number): { node: NodeRow; subagentRunId: string } {
@@ -1360,7 +1427,7 @@ export function requireResumable(db: Db, runId: number, intentId: number): { nod
 	if (!isLive(run)) fail("there is no live security review run in this session");
 	const node = requireNode(db, runId, intentId, ["intent"], "intent");
 	if (!RESUMABLE_STATES.includes(node.state as IntentState))
-		fail(`${nodeLabel(node)} is ${node.state}; only ${RESUMABLE_STATES.join(" or ")} intents can be resumed. Create a new intent with parent_ids ["${nodeLabel(node)}"] to continue finished work.`);
+		fail(`${nodeLabel(node)} is ${node.state}; only blocked, exhausted, or failed intents can be resumed. Create a new intent with parent_ids ["${nodeLabel(node)}"] to continue finished work.`);
 	const rid = node.body.subagent?.runId;
 	if (typeof rid !== "string") fail(`${nodeLabel(node)} has no retained worker session to resume`);
 	return { node, subagentRunId: rid };
@@ -1379,7 +1446,9 @@ export function markIntentResumed(db: Db, intentId: number, subagent: { runId: s
 			previous_outcome: node.body.outcome ?? null,
 			previous_completion: node.body.completion ?? null,
 		});
-		updateNode(db, intentId, { state: "running", body: { subagent, resumes: history, outcome: null, completion: null, attention: null, ended_at: null } });
+		// Its leads stay, under their numbers: the worker reports again and may not repeat them.
+		const leads = leadsOf(node);
+		updateNode(db, intentId, { state: "running", body: { subagent, resumes: history, outcome: null, completion: null, attention: null, ended_at: null, ...(leads.length ? { kept_leads: leads } : {}) } });
 		addEvent(db, node.run_id, "intent_state", "planner", `${nodeLabel(node)} resumed: ${message}`, intentId);
 	});
 }
@@ -1441,6 +1510,8 @@ export interface FactInput {
 	confidence: "observed" | "inferred";
 	component_ids?: number[];
 	artifact_paths?: string[];
+	/** Which of artifact_paths name a saved file (src/core/artifacts.ts); set by the worker tool. */
+	saved_artifacts?: string[];
 	/** Facts or findings this fact shows to be false. */
 	contradicts?: number[];
 	/** Findings this fact shows to hold. */
@@ -1719,6 +1790,25 @@ function builtOn(db: Db, nodeId: number): { intents: Row[]; records: Row[] } {
 
 const METHOD_OF_INTENT: Record<string, string> = { source_review: "source_review", behavioral_test: "behavioral_observation", configuration_review: "configuration_review" };
 
+/**
+ * Whether the run's target can be tested. A finding is then confirmed only by a proof of concept that ran
+ * against it (report_finding says what counts). Code cannot judge the proof, only that one was saved:
+ * without it a finding stays likely, whoever wants to confirm it.
+ */
+export function needsProof(db: Db, runId: number): boolean {
+	return !!getScope(db, runId)?.modes.includes("behavioral_test");
+}
+
+/** A record with a saved proof of concept. One from before files were checked counts by the paths it lists. */
+function hasProof(node: NodeRow | undefined): boolean {
+	if (!node || node.state === "dismissed") return false;
+	return ((node.body.saved_artifacts ?? node.body.artifact_paths ?? []) as string[]).length > 0;
+}
+
+/** How a worker confirms a finding of a run whose target can be tested. */
+const howToConfirm = (seq: number) =>
+	`To confirm it, save the proof of concept as a file in your artifact directory, run it, and record an observed fact with confirms [${seq}] and the file in artifact_paths.`;
+
 function amend(db: Db, finding: NodeRow, change: { severity?: Severity; verification?: "confirmed" | "likely"; method?: string }, meta: { reason: string; evidence_ids: number[]; by: string }): Amendment[] {
 	const attrs = db.prepare("SELECT severity, verification_status, verification_method FROM finding_attrs WHERE node_id = ?").get(finding.id) as Row;
 	const at = nowIso();
@@ -1800,8 +1890,11 @@ function linkFact(db: Db, intent: NodeRow, factId: number, f: FactInput): string
 		const status = (db.prepare("SELECT verification_status s FROM finding_attrs WHERE node_id = ?").get(id) as Row).s;
 		if (status === "confirmed") notes.push(`${nodeLabel(node)} was already confirmed; your fact is linked as further evidence.`);
 		else if (f.confidence !== "observed") notes.push(`${nodeLabel(node)} stays likely: only an observed fact confirms a finding.`);
+		else if (needsProof(db, intent.run_id) && !f.saved_artifacts?.length)
+			notes.push(`${nodeLabel(node)} stays likely: this run's target can be tested, and artifact_paths of your fact names no saved proof of concept. ${howToConfirm(node.seq)}`);
 		else {
-			amend(db, node, { verification: "confirmed", method: METHOD_OF_INTENT[intent.body.method] }, { reason: f.title, evidence_ids: [factId], by: author });
+			const method = needsProof(db, intent.run_id) ? "behavioral_observation" : METHOD_OF_INTENT[intent.body.method];
+			amend(db, node, { verification: "confirmed", method }, { reason: f.title, evidence_ids: [factId], by: author });
 			notes.push(`${nodeLabel(node)} is now confirmed.`);
 		}
 	}
@@ -1914,6 +2007,13 @@ export function judgeRecord(db: Db, runId: number, nodeId: number, input: JudgeI
 				fail(
 					`accept names ${labelOf(db, id, runId)}, which proposes no open change of ${nodeLabel(node)}${revisions.length ? `; open proposals: ${labelsOf(db, revisions.map((r) => r.fact_id), runId).join(", ")}` : ""}`,
 				);
+		if (input.verification_status === "confirmed" && needsProof(db, runId)) {
+			const confirming = (db.prepare("SELECT src FROM edges WHERE dst = ? AND rel = 'confirms'").all(nodeId) as Row[]).map((r) => r.src as number);
+			if (![nodeId, ...(input.evidence_ids ?? []), ...accept, ...confirming].some((id) => hasProof(getNodeRow(db, id))))
+				fail(
+					`${nodeLabel(node)} cannot be amended to confirmed: this run's target can be tested, so that takes a proof of concept that ran, and neither the finding nor the evidence given has one saved in artifact_paths. Dispatch an intent that runs one (method behavioral_test, "${nodeLabel(node)}" in parent_ids), or keep the finding likely.`,
+				);
+		}
 		const wanted: FindingChanges = {
 			...Object.assign({}, ...revisions.filter((r) => accept.includes(r.fact_id)).map((r) => r.changes)),
 			...(input.changes ?? {}),
@@ -1958,6 +2058,7 @@ export function recordFacts(db: Db, intentId: number, facts: FactInput[]): { ids
 					evidence: nonEmpty(f.evidence, "facts[].evidence"),
 					confidence: f.confidence,
 					artifact_paths: f.artifact_paths ?? [],
+					...(f.saved_artifacts ? { saved_artifacts: f.saved_artifacts } : {}),
 					...(f.language_issues?.length ? { language_issues: f.language_issues } : {}),
 				},
 				`worker:${intentId}`,
@@ -1985,6 +2086,8 @@ export interface FindingInput {
 	remediation: string;
 	references?: string[];
 	artifact_paths?: string[];
+	/** Which of artifact_paths name a saved file (src/core/artifacts.ts); set by the worker tool. */
+	saved_artifacts?: string[];
 	/** Set by the worker tool when the text was recorded despite language problems (src/mcp/tools.ts). */
 	language_issues?: string[];
 }
@@ -2033,6 +2136,15 @@ export function reportFinding(db: Db, intentId: number, f: FindingInput): { id: 
 		if (v.status !== "confirmed" && v.status !== "likely") fail("verification.status must be confirmed or likely");
 		if (!["source_review", "behavioral_observation", "configuration_review"].includes(v.method))
 			fail("verification.method must be source_review, behavioral_observation, or configuration_review");
+		// A finding is never refused for lack of proof, since it could then be lost: it is recorded as likely.
+		const lacks =
+			v.status === "confirmed" && needsProof(db, intent.run_id)
+				? [
+						...(v.method === "behavioral_observation" ? [] : [`verification.method is ${v.method}, not behavioral_observation`]),
+						...(f.saved_artifacts?.length ? [] : ["artifact_paths names no file saved in your artifact directory"]),
+					]
+				: [];
+		const status = lacks.length ? "likely" : v.status;
 		const id = insertNode(
 			db,
 			intent.run_id,
@@ -2043,10 +2155,11 @@ export function reportFinding(db: Db, intentId: number, f: FindingInput): { id: 
 				description: nonEmpty(f.description, "description"),
 				impact: nonEmpty(f.impact, "impact"),
 				evidence: nonEmpty(f.evidence, "evidence"),
-				verification: { status: v.status, method: v.method, summary: nonEmpty(v.summary, "verification.summary") },
+				verification: { status, method: v.method, summary: nonEmpty(v.summary, "verification.summary") },
 				remediation: nonEmpty(f.remediation, "remediation"),
 				references: f.references ?? [],
 				artifact_paths: f.artifact_paths ?? [],
+				...(f.saved_artifacts ? { saved_artifacts: f.saved_artifacts } : {}),
 				...(f.language_issues?.length ? { language_issues: f.language_issues } : {}),
 			},
 			`worker:${intentId}`,
@@ -2056,9 +2169,11 @@ export function reportFinding(db: Db, intentId: number, f: FindingInput): { id: 
 			f.severity,
 			category,
 			cwe,
-			v.status,
+			status,
 			v.method,
 		);
+		if (lacks.length)
+			warnings.push(`Recorded as likely, not confirmed: this run's target can be tested, so confirmed takes a proof of concept that ran, and ${lacks.join(" and ")}. ${howToConfirm(getNodeRow(db, id)!.seq)}`);
 		addEdge(db, intent.run_id, intentId, "yields", id);
 		linkComponents(db, intent.run_id, id, f.affected_component_ids, "affected");
 		addEvent(db, intent.run_id, "finding_reported", `worker:${intentId}`, `${labelOf(db, id)} [${f.severity}] ${f.title}`, id);
@@ -2149,7 +2264,7 @@ export function completeIntent(
 		const intent = requireWorkerIntent(db, intentId);
 		if (!["done", "blocked", "exhausted"].includes(input.outcome)) fail("outcome must be done, blocked, or exhausted");
 		if (intent.body.outcome) fail("complete_intent was already called for this intent; stop now");
-		const leads = (input.leads ?? []).map((l, i) => {
+		const returned = (input.leads ?? []).map((l, i): Lead => {
 			for (const c of unique(l.component_ids ?? []))
 				if (!db.prepare("SELECT 1 FROM components WHERE id = ?").get(c)) fail(`leads[${i}].component_ids: component #${c} does not exist`);
 			return {
@@ -2159,14 +2274,19 @@ export function completeIntent(
 				component_ids: unique(l.component_ids ?? []),
 			};
 		});
+		// A resumed worker reports again: the leads it had returned keep their numbers, new ones follow them.
+		const kept = leadsOf(intent);
+		const titleOf = (l: Lead) => l.title.toLowerCase().replace(/\s+/g, " ");
+		const known = new Set(kept.map(titleOf));
 		updateNode(db, intentId, {
 			body: {
 				outcome: {
 					outcome: input.outcome,
 					summary: nonEmpty(input.summary, "summary"),
-					leads,
+					leads: [...kept, ...returned.filter((l) => !known.has(titleOf(l)))],
 					at: nowIso(),
 				},
+				...(kept.length ? { kept_leads: null } : {}),
 			},
 		});
 		addEvent(db, intent.run_id, "intent_outcome", `worker:${intentId}`, `${nodeLabel(intent)} reported ${input.outcome}`, intentId);
@@ -2606,6 +2726,7 @@ export function workerReport(db: Db, runId: number, intentId: number): Row {
 		done_when: intent.body.done_when ?? null,
 		outcome: intent.body.outcome ?? null,
 		followed_up_by_intents: derivedIntents(db, intentId),
+		open_leads: openLeadsOf(db, intent).map((n) => `L${n}`),
 		completion: intent.body.completion ?? null,
 		cancel: intent.body.cancel ?? null,
 		recorded: yieldedBy(db, intentId),

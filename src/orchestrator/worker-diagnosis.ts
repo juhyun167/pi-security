@@ -1,10 +1,11 @@
 // Classify why a worker run failed, from its retained session file (docs/DESIGN.md §13.6).
 // The planner needs to tell an infrastructure failure (model API stalled or failed, a tool call that
 // never returned) from a worker that simply ran out of time while working, because the right reaction
-// differs: resume or re-dispatch unchanged versus narrowing the intent.
+// differs: resume or re-dispatch unchanged versus narrowing the intent. A request the model declined is
+// neither: the API works, and the same request would be declined again.
 import { existsSync, readFileSync } from "node:fs";
 
-export type FailureCause = "provider_stall" | "provider_error" | "model_error" | "tool_hang" | "timeout_working" | "crash" | "unknown";
+export type FailureCause = "provider_stall" | "provider_error" | "model_error" | "model_refusal" | "tool_hang" | "timeout_working" | "ended_early" | "crash" | "unknown";
 
 export interface WorkerDiagnosis {
 	cause: FailureCause;
@@ -25,12 +26,25 @@ const RECORD_TOOLS = new Set(["record_facts", "report_finding", "upsert_componen
 const PROVIDER_ERROR =
 	/timed? ?out|timeout|ECONNRESET|ETIMEDOUT|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|socket hang up|fetch failed|network|overloaded|rate.?limit|\b429\b|\b5\d\d\b|terminated|stream (?:ended|closed)|service unavailable/i;
 
+/**
+ * The provider's own stop reasons for a request that the model, or a filter in front of it, declined. pi
+ * reports each as an error and keeps the reason (rawStopReason): "refusal", "incomplete.content_filter".
+ */
+const REFUSAL_STOP = /(?:^|\.)(?:refusal|content_filter(?:ed)?|sensitive|safety|prohibited_content|blocklist|spii|guardrail_intervened)$/i;
+/** The same where only pi's message says it. */
+const REFUSAL_MESSAGE = /\bmodel refused to\b|\bcontent_filter\b|\bprompt blocked\b/i;
+
 interface Entry {
 	at: number;
 	role?: string;
 	stopReason?: string;
+	rawStopReason?: string;
 	errorMessage?: string;
 	toolCalls: string[];
+}
+
+function declined(e: Entry): boolean {
+	return e.role === "assistant" && e.stopReason === "error" && (REFUSAL_STOP.test(e.rawStopReason ?? "") || REFUSAL_MESSAGE.test(e.errorMessage ?? ""));
 }
 
 function parse(sessionFile: string): Entry[] {
@@ -51,6 +65,7 @@ function parse(sessionFile: string): Entry[] {
 			at,
 			role: r.type === "message" ? m.role : r.type,
 			stopReason: m.stopReason,
+			rawStopReason: m.rawStopReason,
 			errorMessage: m.errorMessage,
 			toolCalls: content.filter((c: any) => c?.type === "toolCall").map((c: any) => String(c.name ?? "")),
 		});
@@ -60,6 +75,22 @@ function parse(sessionFile: string): Entry[] {
 
 const fmt = (ms: number) => new Date(ms).toISOString();
 
+function callsOf(entries: Entry[]): { tool_calls: number; record_calls: number } {
+	const names = entries.flatMap((e) => e.toolCalls);
+	return { tool_calls: names.length, record_calls: names.filter((n) => RECORD_TOOLS.has(n)).length };
+}
+
+const workOf = (c: { tool_calls: number; record_calls: number }) => `${c.tool_calls} tool call(s), ${c.record_calls} record call(s)`;
+
+/**
+ * A worker whose run ended by itself without complete_intent. What it was asked is not settled, whatever
+ * its last words are: some models decline a request in plain words and stop.
+ */
+export function diagnoseEarlyEnd(sessionFile: string | undefined): WorkerDiagnosis {
+	const calls = callsOf(sessionFile && existsSync(sessionFile) ? parse(sessionFile) : []);
+	return { cause: "ended_early", detail: `The worker ended without complete_intent. Work before that: ${workOf(calls)}.`, ...calls };
+}
+
 export function diagnoseWorker(sessionFile: string | undefined, input: { summary?: string; error?: string; endedAt?: number }): WorkerDiagnosis {
 	const text = `${input.error ?? ""} ${input.summary ?? ""}`;
 	const timedOut = /timed out|timeout/i.test(text);
@@ -67,8 +98,6 @@ export function diagnoseWorker(sessionFile: string | undefined, input: { summary
 		return { cause: "unknown", detail: "The worker session file is not available, so the cause could not be determined.", tool_calls: 0, record_calls: 0 };
 	}
 	const entries = parse(sessionFile);
-	const toolCalls = entries.flatMap((e) => e.toolCalls);
-	const recordCalls = toolCalls.filter((n) => RECORD_TOOLS.has(n)).length;
 	// The runner writes an "aborted" assistant entry when it kills a run; it is not worker activity.
 	let end = input.endedAt ?? Date.now();
 	let i = entries.length - 1;
@@ -78,12 +107,20 @@ export function diagnoseWorker(sessionFile: string | undefined, input: { summary
 	}
 	if (input.endedAt === undefined && i < entries.length - 1) end = entries[entries.length - 1]!.at;
 	const last = i >= 0 ? entries[i] : undefined;
-	const base = { tool_calls: toolCalls.length, record_calls: recordCalls };
+	const base = callsOf(entries);
 	if (!last) return { cause: timedOut ? "provider_stall" : "crash", detail: "The worker produced no activity before it ended.", ...base };
 	const silent = Math.max(0, Math.round((end - last.at) / 1000));
 	const common = { ...base, last_activity_at: fmt(last.at), silent_seconds: silent };
-	const work = `${toolCalls.length} tool call(s), ${recordCalls} record call(s)`;
+	const work = workOf(base);
 
+	if (declined(last)) {
+		return {
+			cause: "model_refusal",
+			detail: `The model declined a request of this worker ("${(last.errorMessage ?? last.rawStopReason ?? "").slice(0, 160)}"). Work before that: ${work}.`,
+			last_error: last.errorMessage ?? last.rawStopReason,
+			...common,
+		};
+	}
 	if (last.role === "assistant" && last.stopReason === "error" && PROVIDER_ERROR.test(last.errorMessage ?? "")) {
 		return {
 			cause: "provider_error",
@@ -127,7 +164,8 @@ export function isInfrastructureFailure(cause: FailureCause | undefined): boolea
 
 /**
  * Causes that lie with the model API, not with this worker or its tools: every other worker and the
- * planner would meet the same, so the run pauses instead of going on (docs/DESIGN.md §35).
+ * planner would meet the same, so the run pauses instead of going on (docs/DESIGN.md §35). A refusal is
+ * not one of them: it is about one request, and the others go on.
  */
 export function isModelApiFailure(cause: FailureCause | undefined): boolean {
 	return cause === "provider_stall" || cause === "provider_error" || cause === "model_error";

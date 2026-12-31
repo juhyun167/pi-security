@@ -131,3 +131,40 @@ export function resolveRef(db: Db, value: unknown, opts: RefOptions): number {
 export function resolveRefs(db: Db, values: readonly unknown[] | undefined, opts: RefOptions): number[] | undefined {
 	return values?.map((v, i) => resolveRef(db, v, { ...opts, field: `${opts.field}[${i}]` }));
 }
+
+/** A lead: the intent that returned it (internal id) and the lead's number there, shown as "intent #2 L1". */
+export interface LeadRef {
+	intent: number;
+	lead: number;
+}
+
+export function leadLabel(db: Db, l: LeadRef, viewRunId?: number): string {
+	return `${labelOf(db, l.intent, viewRunId)} L${l.lead}`;
+}
+
+/** "intent #2 L1", "#2 L1", "intent 2 lead 1", "L1 of intent #2", "intent #2 L1 (run #1)": the part that names the intent, and the lead's number. */
+export function parseLeadRef(value: unknown): { intent: string; lead: number } | undefined {
+	if (typeof value !== "string") return undefined;
+	let s = value.trim();
+	let run = "";
+	const tail = /^(.*\bl(?:ead)?\s*#?\s*\d+)\s*(\(\s*run\s*#?\d+\s*\))$/i.exec(s);
+	if (tail) {
+		s = tail[1]!;
+		run = ` ${tail[2]!}`;
+	}
+	const after = /^(.*[\d)])\s*[,:·-]?\s*(?:lead|l)\s*#?\s*(\d+)$/i.exec(s);
+	const before = after ? undefined : /^(?:lead|l)\s*#?\s*(\d+)\s+(?:of|from|in)\s+(.+)$/i.exec(s);
+	const intent = `${after?.[1] ?? before?.[2] ?? ""}${run}`.trim();
+	const lead = Number(after?.[2] ?? before?.[1] ?? 0);
+	return lead >= 1 && parseRef(intent) ? { intent, lead } : undefined;
+}
+
+/** The leads named in a tool input. Whether the intent has a lead of that number is for the caller to check. */
+export function resolveLeadRefs(db: Db, values: readonly unknown[] | undefined, opts: { runId: number; field: string }): LeadRef[] | undefined {
+	return values?.map((v, i) => {
+		const field = `${opts.field}[${i}]`;
+		const p = parseLeadRef(v);
+		if (!p) throw new ReviewError(`${field}: ${JSON.stringify(v)} is not a lead; write "intent #N L1", as the round message names it`);
+		return { intent: resolveRef(db, p.intent, { runId: opts.runId, kinds: ["intent"], field }), lead: p.lead };
+	});
+}

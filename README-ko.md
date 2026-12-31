@@ -112,6 +112,8 @@ npm run setup-browser -- --login         # Linux에서 시스템 라이브러리
 | `./security-review.md` | `/security-review report`가 작성하는 통합 보고서입니다. 완료한 run만 포함하고, 중복된 finding은 하나로 합칩니다. |
 | `.pi-security/security.db` | 모든 run의 기록입니다. 이후의 run이 이전 run에서 확인한 사실과 finding을 다시 활용합니다. |
 
+범위에서 대상을 직접 테스트하도록 허용한 run에서는 PoC가 `.pi-security/runs/<run 번호>/intents/`에 저장된 finding만 `confirmed`로 기록합니다. PoC가 없으면 `likely`로 기록합니다.
+
 `.pi-security/` 디렉토리에는 커밋을 방지하는 `.gitignore`가 자동으로 생성됩니다. 점검 기록과 보고서에는 토큰이나 계정 같은 값이 그대로 포함될 수 있으므로, 외부에 공유할 때 주의해 주십시오.
 
 ## 7. 설정
@@ -128,7 +130,8 @@ npm run setup-browser -- --login         # Linux에서 시스템 라이브러리
 | `workerThinking` | pi-subagents 기본값 | worker의 thinking 수준입니다(예: `"low"`). |
 | `reportModel` | 지금 세션의 모델 | 통합 보고서를 작성할 모델이며, `"공급자/모델"` 형식으로 지정합니다. |
 | `maxWorkers` | `32` | 동시에 실행할 worker의 수(1~32)입니다. |
-| `workerWrapUpMinutes` | `3` | worker의 제한 시간(`workerTimeoutMinutes`, 기본 30분)이 끝나기 몇 분 전에 기록과 마무리를 지시할지 정합니다(0~30분, 제한 시간의 절반 이하). 이 시점부터 오래 걸리는 도구는 거부됩니다. `0`이면 끕니다. |
+| `workerTimeoutMinutes` | `120` | worker 하나의 제한 시간(5~240분)입니다. 맡은 intent를 먼저 끝낸 worker는 그때 종료됩니다. 대상을 단독으로 사용하는 intent는 이 시간까지 대상을 점유할 수 있습니다. |
+| `workerWrapUpMinutes` | `3` | worker의 제한 시간(`workerTimeoutMinutes`)이 끝나기 몇 분 전에 기록과 마무리를 지시할지 정합니다(0~30분, 제한 시간의 절반 이하). 이 시점부터 오래 걸리는 도구는 거부됩니다. `0`이면 끕니다. |
 | `outputLanguage` | `"auto"` | 기록과 보고서를 작성할 언어입니다. `"auto"`는 요청에 사용한 언어를 따릅니다. |
 | `autoMode` | `false` | `true`이면 새 run을 auto mode로 시작합니다(4절 참고). run마다 `/security-review auto on\|off`로 바꿀 수 있습니다. |
 | `autoModeWaitSeconds` | `30` | auto mode에서 질문이 사용자의 답을 기다리는 시간(5~3600초)입니다. |
@@ -139,4 +142,5 @@ npm run setup-browser -- --login         # Linux에서 시스템 라이브러리
 
 - **"Sandbox unavailable" 경고가 나타납니다.** run을 시작할 때 샌드박스 테스트에 실패한 경우입니다. Linux라면 2절의 도구 설치와 Ubuntu 설정을 확인하십시오. 샌드박스 없이 진행하면 점검 규칙이 강제되지 않습니다.
 - **"run #N is still active"라는 안내와 함께 새 run이 시작되지 않습니다.** 이전 run이 끝나지 않은 경우입니다. `/security-review resume`으로 이어서 진행하거나 `/security-review stop`으로 중지하십시오.
+- **모델이 요청을 거부했다는 알림이 표시됩니다.** 모델이나 공급자의 안전 필터가 worker 하나의 요청을 거부한 경우입니다. 해당 intent만 실패로 처리되고 나머지 worker는 계속 진행하며, 다른 방법으로 확인할 수 있는지는 planner가 판단합니다. 이런 일이 자주 발생하면 보안 작업에 사용할 수 있는 모델을 `workerModel`에 지정한 뒤, run을 일시 정지했다가 재개하십시오.
 - **worker의 접근이 계속 차단됩니다.** 제어판의 Constraints 탭에서 어떤 규칙이 차단했는지 확인하고, 필요한 접근이라면 사용자의 세션에 알려 주십시오. 세션이 새 규칙을 제안하고 사용자의 승인을 받습니다.

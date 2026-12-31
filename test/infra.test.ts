@@ -9,7 +9,7 @@ import { capBashTimeout, readBinding } from "../src/child/worker-ext.ts";
 import { loadConfig } from "../src/config.ts";
 import { controlEventOf, isWorkerNotice } from "../src/orchestrator/context-guard.ts";
 import { matchesWorkerRun, plannerToolsReady, selectTools, subagentControlTarget } from "../src/orchestrator/policy.ts";
-import { diagnoseWorker, failureWords, isInfrastructureFailure, isModelApiFailure } from "../src/orchestrator/worker-diagnosis.ts";
+import { diagnoseEarlyEnd, diagnoseWorker, failureWords, isInfrastructureFailure, isModelApiFailure } from "../src/orchestrator/worker-diagnosis.ts";
 
 const at = (min: number, sec = 0) => new Date(Date.UTC(2026, 0, 1, 0, min, sec)).toISOString();
 const call = (min: number, name = "bash") => ({ type: "message", timestamp: at(min), message: { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", name }] } });
@@ -67,12 +67,67 @@ test("diagnoseWorker separates infrastructure failures from workers that ran out
 	assert.ok(isInfrastructureFailure("provider_stall") && isInfrastructureFailure("tool_hang") && !isInfrastructureFailure("timeout_working"));
 	// What pauses the run (docs/DESIGN.md §35): failures of the model API, not of a tool or of the worker.
 	assert.deepEqual(
-		(["provider_error", "provider_stall", "model_error", "tool_hang", "timeout_working", "crash", "unknown"] as const).filter(isModelApiFailure),
+		(["provider_error", "provider_stall", "model_error", "model_refusal", "tool_hang", "timeout_working", "ended_early", "crash", "unknown"] as const).filter(isModelApiFailure),
 		["provider_error", "provider_stall", "model_error"],
 	);
 	assert.equal(failureWords({ cause: "provider_error", last_error: "429  rate limit\nexceeded" }), "429 rate limit exceeded");
 	assert.equal(failureWords({ cause: "provider_error", last_error: "x".repeat(300) }).length, 140);
 	assert.equal(failureWords({ cause: "provider_stall", silent_seconds: 1858 }), "no response for 1858s");
+});
+
+test("a request the model declined is told from a failure of the model API, by the provider's stop reason", () => {
+	const ending = (message: Record<string, unknown>) => {
+		const s = session([call(0), result(0, 5), { type: "message", timestamp: at(1), message: { role: "assistant", stopReason: "error", content: [], ...message } }]);
+		try {
+			return diagnoseWorker(s.file, { summary: "failed" });
+		} finally {
+			s.done();
+		}
+	};
+	// As pi records them: Anthropic, OpenAI (chat and responses), Google, Bedrock.
+	for (const rawStopReason of ["refusal", "content_filter", "incomplete.content_filter", "SAFETY", "PROHIBITED_CONTENT", "guardrail_intervened", "content_filtered"])
+		assert.equal(ending({ rawStopReason, errorMessage: "any words, a network of 500 of them" }).cause, "model_refusal", rawStopReason);
+	// Without the reason, by pi's own message.
+	for (const errorMessage of ["The model refused to complete the request", "Provider finish_reason: content_filter", "Google prompt blocked: OTHER"])
+		assert.equal(ending({ errorMessage }).cause, "model_refusal", errorMessage);
+	// A refused key or connection is the API's failure, not a declined request.
+	assert.equal(ending({ errorMessage: "401 authentication_error: invalid x-api-key" }).cause, "model_error");
+	assert.equal(ending({ errorMessage: "connect ECONNREFUSED 10.0.0.1:443" }).cause, "provider_error");
+	assert.equal(ending({ rawStopReason: "network_error", errorMessage: "Provider finish_reason: network_error" }).cause, "provider_error");
+
+	const d = ending({ rawStopReason: "refusal", errorMessage: "flagged" });
+	assert.match(d.detail, /^The model declined a request of this worker \("flagged"\)\. Work before that: 1 tool call\(s\), 0 record call\(s\)\.$/);
+	assert.equal(failureWords(d), "flagged");
+	assert.ok(!isInfrastructureFailure("model_refusal"), "the same request would be declined again");
+});
+
+test("a worker that ends without complete_intent is diagnosed as ended early, with or without its session file", () => {
+	const s = session([call(0), result(0, 5), call(1, "record_facts"), result(1, 2)]);
+	try {
+		const d = diagnoseEarlyEnd(s.file);
+		assert.deepEqual([d.cause, d.tool_calls, d.record_calls], ["ended_early", 2, 1]);
+		assert.match(d.detail, /^The worker ended without complete_intent\. Work before that: 2 tool call\(s\), 1 record call\(s\)\./);
+	} finally {
+		s.done();
+	}
+	assert.equal(diagnoseEarlyEnd(undefined).cause, "ended_early");
+});
+
+test("a worker has two hours by default, and workerTimeoutMinutes sets 5 to 240 minutes", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pisec-cfg-"));
+	try {
+		assert.equal(loadConfig(dir, undefined).config.workerTimeoutMinutes, 120);
+		for (const n of [5, 30, 240]) {
+			writeFileSync(join(dir, "pi-security.json"), JSON.stringify({ workerTimeoutMinutes: n }));
+			assert.equal(loadConfig(dir, undefined).config.workerTimeoutMinutes, n);
+		}
+		writeFileSync(join(dir, "pi-security.json"), JSON.stringify({ workerTimeoutMinutes: 241 }));
+		const bad = loadConfig(dir, undefined);
+		assert.equal(bad.config.workerTimeoutMinutes, 120);
+		assert.match(bad.warnings.join("\n"), /workerTimeoutMinutes must be an integer between 5 and 240; using 120/);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
 });
 
 test("32 workers by default and at most; maxWorkers sets fewer", () => {

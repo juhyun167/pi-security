@@ -3,7 +3,7 @@
 // (finding_id: 3), a reference that may name several kinds by its label ("fact #7"), and a record of
 // another run with "(run #N)".
 import type { Db } from "./db.ts";
-import { authorLabel, labelOf, labelsOf, nodeKey, nodeLabel, seqOf, seqsOf } from "./refs.ts";
+import { authorLabel, labelOf, labelsOf, leadLabel, type LeadRef, nodeKey, nodeLabel, seqOf, seqsOf } from "./refs.ts";
 import { getComponentDetail, getNodeRow, listPlan, type NodeRow, type PlanStep, searchHistory, workerReport, yieldedBy, derivedIntents } from "./store.ts";
 
 type Row = Record<string, any>;
@@ -32,6 +32,7 @@ export function presentBody(db: Db, node: NodeRow): Row {
 			...(Array.isArray(b.triage.refuted_by) ? { refuted_by: labels(b.triage.refuted_by) } : {}),
 		};
 	if (Array.isArray(b.amendments)) b.amendments = (b.amendments as Row[]).map((a) => ({ ...a, evidence_ids: labels(a.evidence_ids), by: authorLabel(db, String(a.by)) }));
+	if (Array.isArray(b.follows)) b.follows = b.follows.length ? (b.follows as LeadRef[]).map((l) => leadLabel(db, l, view)) : undefined;
 	return b;
 }
 

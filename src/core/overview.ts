@@ -9,7 +9,7 @@ import { parseJson } from "./db.ts";
 import { digestLines, settledLines } from "./digest.ts";
 import { getEnforcement, getPolicy, listBlocks, type PolicyBlock } from "./policy-store.ts";
 import { planOf, presentBody, presentFact, yieldedLabels } from "./present.ts";
-import { intentDirName, labelOf, labelsOf, nodeLabel, seqOf, seqsOf } from "./refs.ts";
+import { intentDirName, labelOf, labelsOf, leadLabel, type LeadRef, nodeLabel, seqOf, seqsOf } from "./refs.ts";
 import {
 	componentCounts,
 	componentCoverage,
@@ -20,6 +20,7 @@ import {
 	goalProgress,
 	goalsProvedBy,
 	intentCounts,
+	leadsOf,
 	listOpenDisputes,
 	listOpenRevisions,
 	type FindingChanges,
@@ -29,6 +30,7 @@ import {
 	listRuns,
 	maxEventId,
 	type NodeRow,
+	openLeadsOf,
 	type RunRow,
 	upstreamIntents,
 	severityCounts,
@@ -248,6 +250,8 @@ function linkLines(db: Db, intentId: number): string[] {
 			if (target.state === "dismissed") lines.push(`  ${by} confirms ${name}, which is dismissed: read both with get_node; if the fact holds, restore the finding (judge_record upheld, or set_finding_state reported).`);
 			else if (promoted) lines.push(`  ${by} confirmed ${name}: it is now confirmed (judge_record amended reverts it if the evidence is thin).`);
 			else if (fact.body.confidence !== "observed") lines.push(`  ${by} supports ${name} but is inferred, so the finding stays likely.`);
+			else if ((db.prepare("SELECT verification_status s FROM finding_attrs WHERE node_id = ?").get(target.id) as Row | undefined)?.s === "likely")
+				lines.push(`  ${by} supports ${name} but lists no saved proof of concept, so the finding stays likely.`);
 		} else if (target.state === "dismissed" && target.body.triage?.cause === "retracted" && (target.body.triage.refuted_by ?? []).includes(r.src))
 			lines.push(`  The worker withdrew its own ${name} (${by}).`);
 	}
@@ -639,6 +643,59 @@ function standing(db: Db, id: number, state: string, body: Row, viewRunId: numbe
 	return {};
 }
 
+/** Characters of upstream records an assignment carries in full; beyond that the long ones are cut. */
+export const UPSTREAM_CHARS = 12_000;
+/** What each record is worth at least when there are many, and the most they take together: a tool result is cut at its end whatever stands there. */
+const UPSTREAM_CHARS_EACH = 1_900;
+const UPSTREAM_CHARS_MAX = 24_000;
+
+/** What a record says, for the worker that builds on it: its text, and the evidence it rests on. */
+function recordText(kind: string, body: Row): { detail: string; evidence: string } {
+	const text = (v: unknown) => (typeof v === "string" ? v : "");
+	if (kind === "intent") return { detail: text(body.outcome?.summary ?? body.completion?.summary), evidence: "" };
+	if (kind !== "finding") return { detail: text(body.detail), evidence: text(body.evidence) };
+	const v = body.verification as Row | undefined;
+	return {
+		detail: [text(body.description), body.impact ? `Impact: ${body.impact}` : "", v?.summary ? `Verification (${v.status}, ${String(v.method).replace(/_/g, " ")}): ${v.summary}` : ""].filter(Boolean).join("\n\n"),
+		evidence: text(body.evidence),
+	};
+}
+
+/**
+ * The texts of upstream records as an assignment shows them. All are whole while they fit in the budget;
+ * else the short ones stay whole, and the long ones are cut to what is left and say so.
+ */
+function shareUpstream(records: Array<{ label: string; detail: string; evidence: string }>): Array<{ detail: string; evidence: string; cut?: string }> {
+	const sizes = records.map((r) => r.detail.length + r.evidence.length);
+	let left = Math.min(UPSTREAM_CHARS_MAX, Math.max(UPSTREAM_CHARS, records.length * UPSTREAM_CHARS_EACH));
+	const room = sizes.map(() => 0);
+	const shortestFirst = sizes.map((_, i) => i).sort((a, b) => sizes[a]! - sizes[b]!);
+	shortestFirst.forEach((i, done) => {
+		room[i] = Math.min(sizes[i]!, Math.floor(left / (records.length - done)));
+		left -= room[i]!;
+	});
+	return records.map((r, i) => {
+		if (room[i] === sizes[i]) return { detail: r.detail, evidence: r.evidence };
+		const evidence = truncate(r.evidence, Math.max(room[i]! - r.detail.length, Math.floor(room[i]! * 0.3)));
+		const detail = truncate(r.detail, room[i]! - evidence.length);
+		const parts = [
+			...(detail.length < r.detail.length ? [`${detail.length} of ${r.detail.length} characters of detail`] : []),
+			...(evidence.length < r.evidence.length ? [`${evidence.length} of ${r.evidence.length} characters of evidence`] : []),
+		];
+		return { detail, evidence, cut: `Cut: ${parts.join(" and ")} are shown. get_node("${r.label}") reads the whole record.` };
+	});
+}
+
+/** The leads an intent follows up, as the workers that returned them wrote them. */
+function followedLeadTexts(db: Db, intent: NodeRow): Row[] {
+	return ((intent.body.follows ?? []) as LeadRef[]).flatMap((f) => {
+		const source = getNodeRow(db, f.intent);
+		const l = source ? leadsOf(source)[f.lead - 1] : undefined;
+		if (!l) return [];
+		return [{ lead: leadLabel(db, f, intent.run_id), title: l.title, evidence: l.evidence, ...(l.rationale ? { rationale: l.rationale } : {}), ...(l.component_ids?.length ? { component_ids: l.component_ids } : {}) }];
+	});
+}
+
 export function getAssignment(db: Db, intentId: number, artifactDir: string): Row {
 	const intent = getNodeRow(db, intentId);
 	if (!intent) throw new Error(`intent #${intentId} not found`);
@@ -646,20 +703,18 @@ export function getAssignment(db: Db, intentId: number, artifactDir: string): Ro
 	const goals = (db
 		.prepare("SELECT n.seq id, n.title, json_extract(n.body, '$.success_criteria') success_criteria FROM edges e JOIN nodes n ON n.id = e.dst WHERE e.src = ? AND e.rel = 'serves'")
 		.all(intentId) as Row[]);
-	const parents = (db
+	const parentRows = (db
 		.prepare("SELECT n.id, n.seq, n.run_id, n.kind, n.state, n.title, n.body, n.created_at FROM edges e JOIN nodes n ON n.id = e.dst WHERE e.src = ? AND e.rel = 'derived_from'")
-		.all(intentId) as Row[]).map((p) => {
-		const body = parseJson<Row>(p.body, {});
-		const prior = p.run_id !== intent.run_id;
-		return {
-			record: nodeLabel({ kind: p.kind, seq: p.seq, run_id: p.run_id }, intent.run_id),
-			title: p.title,
-			...standing(db, p.id, p.state, body, intent.run_id),
-			detail: truncate(body.detail ?? body.description ?? "", 1500),
-			evidence: truncate(body.evidence ?? "", 400),
-			...(prior ? { from_run: p.run_id, recorded_at: p.created_at, note: PRIOR_PARENT_NOTE } : {}),
-		};
-	});
+		.all(intentId) as Row[]).map((p) => ({ ...p, body: parseJson<Row>(p.body, {}), label: nodeLabel({ kind: p.kind, seq: p.seq, run_id: p.run_id }, intent.run_id) }) as Row);
+	const texts = shareUpstream(parentRows.map((p) => ({ label: p.label, ...recordText(p.kind, p.body) })));
+	const parents = parentRows.map((p, i) => ({
+		record: p.label,
+		title: p.title,
+		...standing(db, p.id, p.state, p.body, intent.run_id),
+		...texts[i]!,
+		...(p.run_id !== intent.run_id ? { from_run: p.run_id, recorded_at: p.created_at, note: PRIOR_PARENT_NOTE } : {}),
+	}));
+	const followUpOn = followedLeadTexts(db, intent);
 	const components = db
 		.prepare("SELECT c.id, c.kind, c.name, c.natural_key FROM node_components nc JOIN components c ON c.id = nc.component_id WHERE nc.node_id = ? AND nc.role = 'target'")
 		.all(intentId) as Row[];
@@ -692,6 +747,7 @@ export function getAssignment(db: Db, intentId: number, artifactDir: string): Ro
 		scope: scope ? { targets: scope.targets, modes: scope.modes, in_scope: scope.in_scope, out_of_scope: scope.out_of_scope, assumptions: scope.assumptions } : null,
 		rules_of_engagement: rulesOfEngagement(db, intent.run_id, { intentId }),
 		goals,
+		...(followUpOn.length ? { follow_up_on: followUpOn } : {}),
 		upstream: parents,
 		target_components: components,
 		artifact_dir: artifactDir,
@@ -704,6 +760,17 @@ export function getAssignment(db: Db, intentId: number, artifactDir: string): Ro
 
 export interface WakeChange {
 	intentId: number;
+}
+
+/** What the planner does about a worker that failed, by the cause (src/orchestrator/worker-diagnosis.ts). */
+function afterFailure(cause: string, name: string): string {
+	if (["provider_stall", "provider_error", "model_error", "tool_hang"].includes(cause))
+		return `This is an infrastructure failure, not a property of the intent: resume_intent ${name} to continue the same worker session; if resuming fails, dispatch the same direction again unchanged. Do not narrow or split the intent because of it.`;
+	if (cause === "model_refusal")
+		return "This says nothing about the target: the intent's question is still open, and what the worker recorded stands. Do not send the same request again, reworded or not. Build on the records in a new intent where another method can settle the question (for example reading the code instead of writing an exploit), leave a finding likely, or tell the user with request_user_decision.";
+	if (cause === "ended_early")
+		return `The intent is not settled. resume_intent ${name} so that the same worker goes on and ends with complete_intent. If its last words decline the work, do not ask for the same again: settle the question with another method in a new intent, or tell the user.`;
+	return `Read get_worker_report for ${name} and decide: continue from where the worker stopped, change the approach, or drop the direction.`;
 }
 
 export function renderWakeChanges(db: Db, intentIds: number[], autoStarted: number[]): string {
@@ -725,18 +792,11 @@ export function renderWakeChanges(db: Db, intentIds: number[], autoStarted: numb
 		const summary = i.body.outcome?.summary ?? i.body.completion?.summary ?? i.body.cancel?.reason ?? "(no summary)";
 		lines.push(`- ${name} "${i.title}" -> ${i.state}. Worker summary: ${truncate(String(summary).replace(/\s+/g, " "), 500)}`);
 		const diagnosis = i.body.completion?.diagnosis;
-		if (["blocked", "exhausted", "failed"].includes(i.state) && !diagnosis)
+		if (i.state === "blocked" && !diagnosis)
+			lines.push(`  The worker stopped because it needs an answer or access; its summary says which. Answer it with resume_intent ${name}, after request_user_decision when only the user can decide, or change the approach.`);
+		else if (["exhausted", "failed"].includes(i.state) && !diagnosis)
 			lines.push(`  Read get_worker_report for ${name} and decide: continue from where the worker stopped (resume_intent), change the approach, or drop the direction.`);
-		if (diagnosis) {
-			const infra = ["provider_stall", "provider_error", "model_error", "tool_hang"].includes(diagnosis.cause);
-			lines.push(
-				`  Failure cause: ${diagnosis.cause}. ${diagnosis.detail}${
-					infra
-						? ` This is an infrastructure failure, not a property of the intent: resume_intent ${name} to continue the same worker session; if resuming fails, dispatch the same direction again unchanged. Do not narrow or split the intent because of it.`
-						: ` Read get_worker_report for ${name} and decide: continue from where the worker stopped, change the approach, or drop the direction.`
-				}`,
-			);
-		}
+		if (diagnosis) lines.push(`  Failure cause: ${diagnosis.cause}. ${diagnosis.detail} ${afterFailure(diagnosis.cause, name)}`);
 		lines.push(`  Recorded: ${yielded || "nothing"}`);
 		lines.push(...linkLines(db, id));
 		const refused = listBlocks(db, i.run_id, { intentId: id });
@@ -748,14 +808,16 @@ export function renderWakeChanges(db: Db, intentIds: number[], autoStarted: numb
 			const similar = similarFindings(db, y.id);
 			if (similar.length) lines.push(`  ${labelOf(db, y.id)} may duplicate ${labelsOf(db, similar).join(", ")}: compare with get_node; if they share a root cause, keep the better-evidenced finding and mark the other with set_finding_state (state duplicate, duplicate_of) before prove_goal`);
 		}
-		const leads = (i.body.outcome?.leads ?? []) as Row[];
-		if (leads.length) {
-			lines.push(`  Leads from ${name} (turn the ones worth pursuing into intents with parent_ids ["${name}"]):`);
-			leads.forEach((l, n) =>
+		const leads = leadsOf(i);
+		const open = openLeadsOf(db, i);
+		if (open.length) {
+			lines.push(`  Leads from ${name} (follow up the ones worth pursuing with intents that name them in leads, as "${name} L${open[0]}", and close the others with dismiss_lead):`);
+			for (const n of open) {
+				const l = leads[n - 1]!;
 				lines.push(
-					`    L${n + 1}. ${truncate(String(l.title), 160)} · evidence: ${truncate(String(l.evidence).replace(/\s+/g, " "), 200)}${l.component_ids?.length ? ` · components ${l.component_ids.map((c: number) => `#${c}`).join(", ")}` : ""}`,
-				),
-			);
+					`    L${n}. ${truncate(String(l.title), 160)} · evidence: ${truncate(String(l.evidence).replace(/\s+/g, " "), 200)}${l.component_ids?.length ? ` · components ${l.component_ids.map((c: number) => `#${c}`).join(", ")}` : ""}`,
+				);
+			}
 		}
 	}
 	if (autoStarted.length) lines.push(`- Started from queue: ${labelsOf(db, autoStarted).join(", ")}`);

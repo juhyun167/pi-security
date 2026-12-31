@@ -4,12 +4,13 @@ import { join } from "node:path";
 import { z } from "zod";
 import { COMPONENT_KINDS, COMPONENT_RELATIONS } from "../core/components.ts";
 import { excerpt, searchWorkerActivity, workerActivityIndex, workerSteps, type WorkerStep } from "../core/activity.ts";
+import { savedArtifacts } from "../core/artifacts.ts";
 import type { Db } from "../core/db.ts";
 import { expandDigest, parseDigestRef } from "../core/digest.ts";
 import { languageIssues, languageName } from "../core/language.ts";
 import { getAssignment, REQUEST_LIST_MAX, requestView, runOverview } from "../core/overview.ts";
 import { nodeDetail, planOf, presentFact, presentFinding, presentComponent, presentWorkerReport, searchResults } from "../core/present.ts";
-import { labelOf, NODE_KINDS, type NodeKind, resolveRef, resolveRefs, seqOf, seqsOf } from "../core/refs.ts";
+import { labelOf, leadLabel, NODE_KINDS, type NodeKind, resolveLeadRefs, resolveRef, resolveRefs, seqOf, seqsOf } from "../core/refs.ts";
 import {
 	abandonGoal,
 	GOAL_COMPLETIONS,
@@ -455,7 +456,7 @@ export const PLANNER_TOOLS: ToolDef[] = [
 	{
 		name: "add_intents",
 		description:
-			"Create review intents in one batch. Each intent is one focused unit of work for one worker: one question or one hypothesis, not a whole chain of dependent steps. done_when is the stop condition: what must be recorded for the intent to be finished, and what the worker must leave to later intents. parent_ids name the facts, findings, or intents it builds on, from this run or a prior run ('fact #7', 'intent #2 (run #1)'); the worker can read the artifact directories of those intents. priority is 0-10. Returns ids in input order and possible_duplicates for intents that resemble open, queued, or running ones. Intents targeting a web component that the approved policy denies are rejected. Creating an intent does not start it: once this returns, call dispatch_intents with the returned ids.",
+			"Create review intents in one batch. Each intent is one focused unit of work for one worker: one question or one hypothesis, not a whole chain of dependent steps. done_when is the stop condition: what must be recorded for the intent to be finished, and what the worker must leave to later intents. parent_ids name the facts, findings, or intents it builds on, from this run or a prior run ('fact #7', 'intent #2 (run #1)'); the worker can read the artifact directories of those intents. leads name the leads it follows up: the worker is given their text, and the intents that returned them count as parents. priority is 0-10. Returns ids in input order and possible_duplicates for intents that resemble open, queued, or running ones. Intents targeting a web component that the approved policy denies are rejected. Creating an intent does not start it: once this returns, call dispatch_intents with the returned ids.",
 		input: {
 			intents: z
 				.array(
@@ -469,6 +470,7 @@ export const PLANNER_TOOLS: ToolDef[] = [
 						goal_ids: z.array(num()).optional().describe("Goals this intent serves"),
 						component_ids: ids("Components this intent targets"),
 						parent_ids: z.array(ref()).optional().describe("Facts, findings, or intents this intent builds on"),
+						leads: z.array(ref()).optional().describe("Leads this intent follows up, such as 'intent #2 L1'. A lead no intent names stays open"),
 						priority: z.number().int().min(0).max(10).optional(),
 					}),
 				)
@@ -484,10 +486,11 @@ export const PLANNER_TOOLS: ToolDef[] = [
 				]) as Array<[string, string | undefined]>,
 			);
 			const runId = liveRunId(ctx);
-			const intents = (a.intents as Array<Record<string, any>>).map((x, i) => ({
+			const intents = (a.intents as Array<Record<string, any>>).map(({ leads, ...x }, i) => ({
 				...x,
 				goal_ids: many(ctx, x.goal_ids, ["goal"], `intents[${i}].goal_ids`, runId),
 				parent_ids: many(ctx, x.parent_ids, ["fact", "finding", "intent"], `intents[${i}].parent_ids`, runId),
+				follows: resolveLeadRefs(ctx.db, leads, { runId, field: `intents[${i}].leads` }),
 			}));
 			const r = addIntents(ctx.db, runId, intents as never);
 			const ended = Object.entries(r.similar_ended);
@@ -498,6 +501,12 @@ export const PLANNER_TOOLS: ToolDef[] = [
 					? {
 							similar_ended: Object.fromEntries(ended.map(([k, v]) => [k, v.map((id) => `${labelOf(ctx.db, id)} (${getNodeRow(ctx.db, id)?.state})`)])),
 							note: "similar_ended: these new intents resemble intents that already ended. Read the ended one with get_node; dispatch the new one only when its objective names a materially different mechanism, otherwise cancel it with stop_intent.",
+						}
+					: {}),
+				...(r.open_leads.length
+					? {
+							leads_still_open: r.open_leads.map((l) => leadLabel(ctx.db, l)),
+							leads_note: "leads_still_open: leads of the parents of these intents that no intent names in leads. They stay open, and hold back the goals they bear on, until an intent names them or dismiss_lead closes them.",
 						}
 					: {}),
 			};
@@ -658,7 +667,7 @@ export const WORKER_TOOLS: ToolDef[] = [
 		name: "get_assignment",
 		readOnly: true,
 		description:
-			"Your intent and everything needed to do it: objective, done_when (your stop condition), method, the confirmed scope, the enforced rules of engagement (policy rules, advisories, accesses already refused for you), the goal it serves, upstream facts, upstream_artifacts (read-only directories produced by the intents yours builds on, such as decompiled sources), target components, your artifact directory, and what prior runs recorded about the same components. Call this first.",
+			"Your intent and everything needed to do it: objective, done_when (your stop condition), method, the confirmed scope, the enforced rules of engagement (policy rules, advisories, accesses already refused for you), the goal it serves, follow_up_on (the leads your intent follows up), upstream records (one that is too long is marked as cut: get_node reads it in full), upstream_artifacts (read-only directories produced by the intents yours builds on, such as decompiled sources), target components, your artifact directory, and what prior runs recorded about the same components. Call this first.",
 		input: {},
 		handler: (ctx) => getAssignment(ctx.db, workerIntent(ctx), ctx.artifactDir ?? ""),
 	},
@@ -697,12 +706,13 @@ Implied parents (origin, endpoint, repository, file, app, binary) are created au
 	listComponentsTool,
 	getComponentTool,
 	{ ...listFindingsTool, description: "Findings already reported in this run. Check before report_finding to avoid duplicates." },
+	{ ...getNodeTool, description: "One record in full: a goal, intent, fact, or finding, with all its text and evidence and what it is linked to. Use it for an upstream record that get_assignment shows cut, and for a record a warning names." },
 	searchWorkerActivityTool,
 	getWorkerActivityTool,
 	{
 		name: "record_facts",
 		description:
-			"Record conclusions of your work for your intent, including negative results. A security weakness also needs report_finding; a fact does not report it. Merge related observations into one fact with a one-line title and a detail section. evidence is one line: the command or file:line plus the decisive output or code. confidence is observed (seen directly) or inferred (deduced). Link component_ids and optional artifact_paths inside your artifact directory. contradicts: earlier facts or findings your evidence shows to be false, such as 'fact #3' or 'finding #1 (run #2)' (the planner decides; your own record is withdrawn at once). confirms: numbers of existing findings you observed to hold, instead of reporting them again (an observed fact makes a likely finding confirmed). revises: when a finding's weakness stands but the finding says something wrong or incomplete, the fields to correct (only those, in full); the planner decides, your own finding changes at once. When the scope's modes include behavioral_test, name a finding in confirms only after you ran a proof of concept for it as report_finding describes, and list the proof of concept in artifact_paths; record support that comes from reading code as a fact without confirms. Record only new conclusions, and write as you go.",
+			"Record conclusions of your work for your intent, including negative results. A security weakness also needs report_finding; a fact does not report it. Merge related observations into one fact with a one-line title and a detail section. evidence is one line: the command or file:line plus the decisive output or code. confidence is observed (seen directly) or inferred (deduced). Link component_ids and optional artifact_paths inside your artifact directory. contradicts: earlier facts or findings your evidence shows to be false, such as 'fact #3' or 'finding #1 (run #2)' (the planner decides; your own record is withdrawn at once). confirms: numbers of existing findings you observed to hold, instead of reporting them again (an observed fact makes a likely finding confirmed). revises: when a finding's weakness stands but the finding says something wrong or incomplete, the fields to correct (only those, in full); the planner decides, your own finding changes at once. When the scope's modes include behavioral_test, name a finding in confirms only after you ran a proof of concept for it as report_finding describes, and list the proof of concept in artifact_paths (without a saved file the finding stays likely); record support that comes from reading code as a fact without confirms. Record only new conclusions, and write as you go.",
 		input: {
 			facts: z
 				.array(
@@ -738,6 +748,7 @@ Implied parents (origin, endpoint, repository, file, app, binary) are created au
 					...changes,
 					finding: many(ctx, [finding_id], ["finding"], `facts[${i}].revises[${j}].finding_id`)![0]!,
 				})),
+				saved_artifacts: savedArtifacts(f.artifact_paths, ctx),
 				...(issues.length ? { language_issues: issues } : {}),
 			}));
 			const recorded = recordFacts(ctx.db, workerIntent(ctx), facts as never);
@@ -748,7 +759,7 @@ Implied parents (origin, endpoint, repository, file, app, binary) are created au
 	{
 		name: "report_finding",
 		description:
-			"Report a security weakness supported by evidence. In verification, when the scope's modes include behavioral_test the target can be exercised, so confirmed requires a proof of concept you ran against the unmodified target: a script or the exact commands, saved in your artifact directory and listed in artifact_paths, whose output shows the effect of the weakness itself (the other user's record returned, the injected code executed), not only a precondition (a missing check, a reflected parameter). Run it a second time to see that it reproduces, quote the decisive output in evidence, and use method behavioral_observation. A code trace alone is likely in such a run, however complete: readers act on confirmed findings without checking them again, and a traced path can stop at a guard that shows only at run time. When the modes do not include behavioral_test, confirmed means you traced the vulnerable code path end to end. In both cases, otherwise use likely and say in the summary what is missing. Always include affected_component_ids, impact, and concrete remediation. In every text field except title, put paths, endpoints, parameters, identifiers, and code in backticks; use double backticks around code that contains a backtick. Call list_findings first to avoid duplicates. The reply may carry warnings about the category or CWE; read them before your next finding.",
+			"Report a security weakness supported by evidence. In verification, when the scope's modes include behavioral_test the target can be exercised, so confirmed requires a proof of concept you ran against the unmodified target: a script or the exact commands, saved as a file in your artifact directory and listed in artifact_paths (without the file the finding is recorded as likely), whose output shows the effect of the weakness itself (the other user's record returned, the injected code executed), not only a precondition (a missing check, a reflected parameter). Run it a second time to see that it reproduces, quote the decisive output in evidence, and use method behavioral_observation. A code trace alone is likely in such a run, however complete: readers act on confirmed findings without checking them again, and a traced path can stop at a guard that shows only at run time. When the modes do not include behavioral_test, confirmed means you traced the vulnerable code path end to end. In both cases, otherwise use likely and say in the summary what is missing. Always include affected_component_ids, impact, and concrete remediation. In every text field except title, put paths, endpoints, parameters, identifiers, and code in backticks; use double backticks around code that contains a backtick. Call list_findings first to avoid duplicates. The reply may carry warnings about the category or CWE; read them before your next finding.",
 		input: {
 			title: z.string(),
 			severity: z.enum(SEVERITIES as [string, ...string[]]),
@@ -778,7 +789,7 @@ Implied parents (origin, endpoint, repository, file, app, binary) are created au
 				["verification.summary", a.verification?.summary],
 				["remediation", a.remediation],
 			]);
-			const reported = reportFinding(ctx.db, workerIntent(ctx), issues.length ? { ...a, language_issues: issues } : a);
+			const reported = reportFinding(ctx.db, workerIntent(ctx), { ...a, saved_artifacts: savedArtifacts(a.artifact_paths, ctx), ...(issues.length ? { language_issues: issues } : {}) });
 			const result = { ...reported, id: seqOf(ctx.db, reported.id)! };
 			return issues.length ? { ...result, warnings: [...(result.warnings ?? []), `Recorded with language problems after ${MAX_LANGUAGE_REFUSALS} refusals; they are marked on the record.`] } : result;
 		},

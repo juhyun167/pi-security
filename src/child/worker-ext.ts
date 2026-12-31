@@ -11,6 +11,7 @@
 //    fetches of review targets, hosts the rules name, and private addresses.
 // 7. When the policy allows IDA (docs/DESIGN.md §34), registers the ida_* tools: the user's ida-mcp
 //    server, outside the sandbox, on copies of the binaries in .pi-security/ida.
+// 8. After the worker's conversation was compacted, reminds it to read its assignment again.
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -28,7 +29,7 @@ import { labelOf } from "../core/refs.ts";
 import { addEvent, getNodeRow, getScope } from "../core/store.ts";
 import { START_MARGIN_SECONDS, WrapUp } from "../core/wrap-up.ts";
 import { nodeBinary, serverLaunch } from "../mcp/launch.ts";
-import { workerWrapUpMessage } from "../prompts.ts";
+import { WORKER_COMPACTED, workerWrapUpMessage } from "../prompts.ts";
 import { registerMcpProxyTools } from "../mcp/proxy.ts";
 import { PolicyEnforcer, toolWritePath } from "../policy/enforcer.ts";
 import { webToolRefusal } from "../policy/web-guard.ts";
@@ -169,6 +170,22 @@ export function armWrapUp(pi: Pick<ExtensionAPI, "sendUserMessage">, wrapUp: Wra
 	}, wrapUp.msUntilStart());
 	timer.unref?.();
 	return () => clearTimeout(timer);
+}
+
+/**
+ * Remind the worker of its assignment each time its conversation was compacted. A worker that runs for
+ * hours fills its context, and the assignment it read at the start is what the summary keeps least
+ * exactly. pi compacts within a run, so the message is queued into it (steer). finished: the worker
+ * already completed its intent, and must not be set to work again.
+ */
+export function remindAfterCompaction(pi: Pick<ExtensionAPI, "on" | "sendUserMessage">, finished: () => boolean): void {
+	pi.on("session_compact", () => {
+		try {
+			if (!finished()) pi.sendUserMessage(WORKER_COMPACTED, { deliverAs: "steer" });
+		} catch {
+			// the worker goes on as it would without the reminder
+		}
+	});
 }
 
 export default async function workerExtension(pi: ExtensionAPI) {
@@ -350,8 +367,10 @@ export default async function workerExtension(pi: ExtensionAPI) {
 	// The worker's last minutes: it is told once to record and finish, and what takes long is no longer started.
 	// pi-subagents stops the worker by its own clock, which started before this process did.
 	const wrapUp = new WrapUp({ timeoutSeconds: binding.timeoutSeconds, wrapUpSeconds: binding.wrapUpSeconds, marginSeconds: START_MARGIN_SECONDS });
+	const finished = () => !!(db && getNodeRow(db, binding.intentId)?.body.outcome);
+	remindAfterCompaction(pi, finished);
 	const disarmWrapUp = armWrapUp(pi, wrapUp, {
-		finished: () => !!(db && getNodeRow(db, binding.intentId)?.body.outcome),
+		finished,
 		told: (minutes) => {
 			if (db) addEvent(db, binding.runId, "worker_wrap_up", "system", `${labelOf(db, binding.intentId)}: its worker was told to record and finish, ${minutes} min before its time limit`, binding.intentId);
 		},

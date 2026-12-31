@@ -218,10 +218,12 @@ Shaping intents:
   are returned as leads, and nothing is verified yet. When the structure is
   already clear, dispatch independent intents in parallel from the start.
 - Fan out on leads: each candidate weakness worth pursuing becomes its own intent
-  with the source intent (and any relevant facts) in parent_ids, so the worker
-  reuses that intent's artifacts instead of redoing the preparation. A lead you
-  decide not to pursue is closed with dismiss_lead and a reason; otherwise every
-  later round shows it again.
+  that names the lead in leads ("intent #2 L1"), with any relevant facts in
+  parent_ids, so the worker gets the lead's text and reuses the source intent's
+  artifacts instead of redoing the preparation. Only the leads an intent names
+  are followed up. The others stay open: every later round shows them again, and
+  a goal they bear on cannot be proved. Close a lead you decide not to pursue
+  with dismiss_lead and a reason.
 - Records of prior runs are leads to check again, not evidence: pass them as
   parent_ids ("fact #7 (run #1)").
 - While a goal is open, ask in every round which deeper or stronger approach
@@ -453,7 +455,7 @@ Dispatch the ones still needed, and cancel the others with stop_intent.\n`
 		: "";
 	return `[pi-security round ${input.round}] Run #${input.runId} · ${input.time} · the round is stopped after ${input.minutes} min
 ${input.lead}
-${section("Changes since the last round:", input.changes || "- (none recorded; periodic check: look at running intents that need attention, then judge goals)")}${undispatched}${section("The user's request (verbatim, from the start of the run; what it rules out binds every round):", input.request ? `<request>\n${input.request}\n</request>` : "")}${section("Notes:", input.notes)}${section("Requests to the user:", input.requests)}${section("Leads not followed up (turn into intents with the source intent in parent_ids, or close with dismiss_lead):", input.leads)}
+${section("Changes since the last round:", input.changes || "- (none recorded; periodic check: look at running intents that need attention, then judge goals)")}${undispatched}${section("The user's request (verbatim, from the start of the run; what it rules out binds every round):", input.request ? `<request>\n${input.request}\n</request>` : "")}${section("Notes:", input.notes)}${section("Requests to the user:", input.requests)}${section("Leads not followed up (name them in leads of new intents, or close them with dismiss_lead):", input.leads)}
 Run state:
 ${input.overview}
 ${input.stall ? `\n${input.stall}\n` : ""}${input.autoWaitSeconds ? `\n${autoModeNote(input.autoWaitSeconds)}\n` : ""}
@@ -508,6 +510,12 @@ export function workerWrapUpMessage(minutes: number): string {
 - complete_intent: outcome done when done_when is met, otherwise exhausted; a summary; and every step that remains as a lead with its evidence, so that a later intent continues from here.
 Tools that take long (the browser, binary analysis, web research) are refused from now on, and a bash command ends after ${WRAP_UP_BASH_SECONDS} s. What is not recorded when the worker stops is lost.`;
 }
+
+/**
+ * Told to a worker whose conversation was summarized to make room (src/child/worker-ext.ts): what
+ * get_assignment returned at the start is then only in the summary, if at all.
+ */
+export const WORKER_COMPACTED = `[pi-security] Your earlier conversation was summarized to make room. Call get_assignment again before you go on: your objective, done_when, and the rules hold as it states them, already_recorded lists what you recorded, and your files are in artifact_dir. If you observed something you have not recorded yet, record it first.`;
 
 /**
  * The system prompt of a digest's body (src/core/digest.ts): older settled work, summarized for the
@@ -710,9 +718,10 @@ Each tool's description says what to fill in.
   a proof of concept you ran against the target (report_finding says what
   counts). Report the weakness as likely once the evidence supports it. If
   running a proof of concept fits your intent, write it in your artifact
-  directory, run it, and record what it showed: with confirms when the effect
-  occurred, with contradicts when the target stopped it. If it does not fit,
-  leave the finding likely and return the proof of concept as a lead.
+  directory, run it, and record what it showed, its file in artifact_paths: with
+  confirms when the effect occurred, with contradicts when the target stopped
+  it. If it does not fit, leave the finding likely and return the proof of
+  concept as a lead.
 - When your evidence disproves an earlier fact or finding, or shows that an
   existing finding holds, say so with contradicts or confirms in record_facts.
   Failing to reproduce is not a disproof: a policy refusal, a missing login, or

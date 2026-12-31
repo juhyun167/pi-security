@@ -22,7 +22,9 @@ import {
 	listGoals,
 	listIntents,
 	listPlan,
+	leadsOf,
 	maxEventId,
+	openLeadsOf,
 	type RunRow,
 	type NodeRow,
 	severityCounts,
@@ -936,7 +938,11 @@ export class SecurityPanel implements Component {
 		const followed = derivedIntents(db, i.id)
 			.map((x) => `#${seqOf(db, x)}`)
 			.join(", ");
-		const leads = (i.body.outcome?.leads ?? []) as Array<{ title: string; evidence: string }>;
+		const open = new Set(openLeadsOf(db, i));
+		const leads = leadsOf(i).map((l, n) => {
+			const state = l.disposition ? `not pursued: ${l.disposition.reason}` : open.has(n + 1) ? "not followed up yet" : "followed up";
+			return `- L${n + 1} ${l.title} (${l.evidence}) · ${state}`;
+		});
 		const history = [
 			...((i.body.steers ?? []) as Array<{ at: string; message: string }>).map((m) => `- ${localTime(m.at)} steered: ${m.message}`),
 			...((i.body.resumes ?? []) as Array<{ at: string; message: string; previous_state: string }>).map((r) => `- ${localTime(r.at)} resumed (was ${r.previous_state}): ${r.message}`),
@@ -952,7 +958,7 @@ export class SecurityPanel implements Component {
 			...section("Objective", i.body.objective),
 			...section("Done when", i.body.done_when),
 			...(i.body.outcome ? section("Outcome", i.body.outcome.summary) : section("Worker output", i.body.completion?.summary)),
-			...(leads.length ? [blank, label("Leads"), body(leads.map((l, n) => `- L${n + 1} ${l.title} (${l.evidence})`).join("\n"))] : []),
+			...(leads.length ? [blank, label("Leads"), body(leads.join("\n"))] : []),
 			...(history.length ? [blank, label("History"), body(history.join("\n"))] : []),
 			...(i.body.completion?.session_file ? [blank, meta(`Worker session  ${i.body.completion.session_file}`)] : []),
 		];

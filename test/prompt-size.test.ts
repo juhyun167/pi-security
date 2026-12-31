@@ -85,7 +85,9 @@ const ATTENDING_BROWSER_MAX = 17_000;
 // interrupt the target runs with no other test of it beside it (src/core/target-use.ts).
 // Raised from 32,400: target_use is required and asked as a judgment (what can this intent run beside,
 // judged from the record) instead of a rule about when to set it.
-const ROUND_MAX = 32_800;
+// Raised from 32,800: an intent names the leads it follows up (leads of add_intents), so that following up
+// one no longer hides the others of the same intent.
+const ROUND_MAX = 33_300;
 const AUTO_NOTE_MAX = 1_400;
 
 /** The tools of a planner round, as its agent declares them (src/orchestrator/planner-tools.ts). */
@@ -136,10 +138,12 @@ test("model-facing size per role and phase stays under its ceiling", async () =>
 	// (search_worker_activity, get_worker_activity), and list_components takes coverage.
 	// Raised from 22,900 / 24,950 / 28,700: nobody answers a worker while it runs, so a decision that is not
 	// its own ends the intent as blocked with the question.
-	assert.ok(worker <= 23_200, `worker: ${worker} characters`);
-	assert.ok(workerBrowser <= 25_250, `worker with the browser: ${workerBrowser} characters`);
+	// Raised from 23,200 / 25,250 / 29,000: get_node reads in full a record the assignment shows cut, and
+	// get_assignment, record_facts, and report_finding say what a lead and a saved proof of concept count for.
+	assert.ok(worker <= 23_900, `worker: ${worker} characters`);
+	assert.ok(workerBrowser <= 25_950, `worker with the browser: ${workerBrowser} characters`);
 	// Only workers of runs whose policy allows IDA get its section and tools (docs/DESIGN.md §34.5).
-	assert.ok(workerIda <= 29_000, `worker with the browser and IDA: ${workerIda} characters`);
+	assert.ok(workerIda <= 29_700, `worker with the browser and IDA: ${workerIda} characters`);
 	// Korean runs add the style rules (docs/DESIGN.md §25.3) to the prompts and to each worker task, nothing else.
 	const koreanExtra = plannerPrompt("Korean", 8, { available: true }, true).length - plannerPrompt("English", 8, { available: true }, true).length;
 	console.log(`Korean style rules: ${koreanExtra} characters`);
@@ -249,7 +253,8 @@ const ROUND_GUIDANCE: Array<[string, RegExp]> = [
 	["chains are split", /Never put a chain in one intent/],
 	["survey intent", /survey intent/],
 	["fan out on leads", /Fan out on leads/],
-	["leads are closed", /closed with dismiss_lead and a reason/],
+	["leads are followed up by name", /Only the leads an intent names\s+are followed up/],
+	["leads are closed", /Close a lead you decide not to pursue\s+with dismiss_lead and a reason/],
 	["prior runs are leads", /Records of prior runs are leads to check again, not evidence/],
 	["at most maxWorkers intents per round", /at most 32 new intents per round/],
 	["prove_goal evidence", /directly\s+satisfy the goal's success criteria/],
@@ -269,6 +274,7 @@ const ROUND_GUIDANCE: Array<[string, RegExp]> = [
 	["limits from the request and the directions", /Keep to limits the user's request and directions set/],
 	["the request and the directions outrank the rules", /The user's request and directions outrank every rule above/],
 	["a blocked intent's question is answered with resume_intent", /A blocked intent whose summary asks a question waits for your answer/],
+	["resume_intent takes a blocked intent", /Continue a blocked, exhausted, or failed intent/],
 	["target_use is a judgment about what an intent can run beside", /decide what it can run beside, and say so in\s+target_use/],
 	["target_use is judged from the record", /Judge from the record, not from the kind of test/],
 	["waiting for the target is not a stall", /intents may wait for the target: that is not a stall/],
@@ -308,7 +314,9 @@ test("worker guidance moved into tool descriptions is still there", async () => 
 		/not only a precondition/,
 		/When the modes do not include behavioral_test, confirmed means you traced the vulnerable code path end to end/,
 		/name a finding in confirms only after you ran a proof of concept/,
-		/leave the finding likely and return the proof of concept as a\s+lead/,
+		/leave the finding likely and return the proof of\s+concept as a lead/,
+		/without the file the finding is recorded as likely/,
+		/get_node reads it in full/,
 		/Always include affected_component_ids, impact, and concrete remediation/,
 		/Call list_findings first/,
 		/blocked \(cannot proceed/,

@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Db } from "../src/core/db.ts";
 import { renderOverviewText, runOverview } from "../src/core/overview.ts";
+import type { LeadRef } from "../src/core/refs.ts";
 import { dismissLead } from "../src/core/rounds.ts";
 import {
 	addIntents,
@@ -36,8 +37,8 @@ const finding = (title: string) => ({
 });
 
 /** A running intent. goals: the goals it serves; none links it to no goal. */
-function start(db: Db, runId: number, title: string, goals: number[] = [], parents: number[] = []): number {
-	const { ids } = addIntents(db, runId, [{ title, objective: "o", done_when: "recorded", method: "source_review", goal_ids: goals, parent_ids: parents }]);
+function start(db: Db, runId: number, title: string, goals: number[] = [], parents: number[] = [], follows: LeadRef[] = []): number {
+	const { ids } = addIntents(db, runId, [{ title, objective: "o", done_when: "recorded", method: "source_review", goal_ids: goals, parent_ids: parents, follows }]);
 	queueIntents(db, runId, ids);
 	return claimNextQueued(db, runId)!.id;
 }
@@ -91,9 +92,12 @@ test("a goal is not proved while leads of its intents are neither followed up no
 		assert.match(renderOverviewText(t.db, r.id), /goal #1 \[open\] Authorization on tenant endpoints \| success criteria: each endpoint reviewed \| intents in progress 0 · open leads 2 · findings 0/);
 		dismissLead(t.db, r.id, intentId, 1, "the export endpoint is out of scope");
 		assert.throws(() => proveGoal(t.db, r.id, goalIds[0]!, [fact], "r"), /\(intent #1 L2\)/);
-		// A follow-up intent answers the leads of its source intent; the goal then waits for that intent.
-		const follow = start(t.db, r.id, "Check the audit endpoint", [goalIds[0]!], [intentId]);
-		assert.throws(() => proveGoal(t.db, r.id, goalIds[0]!, [fact], "r"), /intent #2 \(running\) still works toward it/);
+		// An intent that builds on the source intent without naming the lead does not answer it.
+		end(t.db, start(t.db, r.id, "Review the import job", [goalIds[0]!], [intentId]));
+		assert.throws(() => proveGoal(t.db, r.id, goalIds[0]!, [fact], "r"), /\(intent #1 L2\)\. Follow each up with an intent that names it in leads/);
+		// One that names it does; the goal then waits for that intent.
+		const follow = start(t.db, r.id, "Check the audit endpoint", [goalIds[0]!], [], [{ intent: intentId, lead: 2 }]);
+		assert.throws(() => proveGoal(t.db, r.id, goalIds[0]!, [fact], "r"), /intent #3 \(running\) still works toward it/);
 		end(t.db, follow);
 		assert.equal(proveGoal(t.db, r.id, goalIds[0]!, [fact], "r").open_goals, 1);
 		assert.doesNotMatch(renderOverviewText(t.db, r.id), /goal #1 \[met\].*intents in progress/);

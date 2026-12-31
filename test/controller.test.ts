@@ -14,7 +14,7 @@ import { AUTO_SYSTEM, autoRetryable, parseVerdict } from "../src/orchestrator/au
 import { runOverview } from "../src/core/overview.ts";
 import { seqOf, seqsOf } from "../src/core/refs.ts";
 import { runUsage } from "../src/core/runs.ts";
-import { abandonGoal, addIntents, recordFacts, createRun, defineRun, listGoals, finalizeIntent, findIntentBySubagentRun, getNodeRow, getRun, getRunLanguage, isPaused, pauseReason, setRunStatus, workingMs } from "../src/core/store.ts";
+import { abandonGoal, addIntents, completeIntent, recordFacts, createRun, defineRun, listGoals, finalizeIntent, findIntentBySubagentRun, getNodeRow, getRun, getRunLanguage, isPaused, pauseReason, setRunStatus, workingMs } from "../src/core/store.ts";
 import type { DigestComplete, FoldParams } from "../src/core/digest.ts";
 import { runStatus } from "../src/web/api.ts";
 import { plannerToolDeclarations } from "../src/orchestrator/planner-tools.ts";
@@ -130,11 +130,17 @@ async function setup(opts: { seedHidden?: boolean; connectDelayMs?: number; sand
 		const rids = ids.map((id: number) => getNodeRow(db(), id)!.body.subagent.runId as string);
 		return { ids, rids };
 	};
+	/** A worker ends. One that ends well has called complete_intent before, as a real one does; endQuietly leaves that out. */
 	const complete = async (rid: string, payload: Record<string, unknown> = {}) => {
+		const node = findIntentBySubagentRun(db(), rid);
+		if (payload.success !== false && node?.state === "running" && !node.body.outcome) completeIntent(db(), node.id, { outcome: "done", summary: "finished" });
+		await endQuietly(rid, payload);
+	};
+	const endQuietly = async (rid: string, payload: Record<string, unknown> = {}) => {
 		pi.events.emit("subagent:async-complete", { id: rid, success: true, state: "complete", summary: "finished", ...payload });
 		await sleep(10);
 	};
-	return { pi, controller, ctx, notes, aborted, command, db, runId, cleanup, startTurn, activate, define, dispatch, planner, roundStarted, endRound, complete, cwd, sandbox };
+	return { pi, controller, ctx, notes, aborted, command, db, runId, cleanup, startTurn, activate, define, dispatch, planner, roundStarted, endRound, complete, endQuietly, cwd, sandbox };
 }
 
 test("after a round ends, settled work that stayed cold is folded by the planner's model, and later rounds read the digest", async () => {
@@ -835,7 +841,7 @@ test("steer_intent and resume_intent go through pi-subagents RPC and keep the re
 		// The planner's own steer carries no such mark.
 		await t.planner("steer_intent", { intent_id: seqOf(t.db(), ids[0]), message: "Record what you have." });
 		assert.match(t.pi.rpcCalls.filter((c) => c.method === "steer").at(-1)!.params.message, /^\[pi-security planner, intent #\d+\] Record what you have\./);
-		await assert.rejects(t.planner("resume_intent", { intent_id: seqOf(t.db(), ids[0]), message: "continue" }), /only failed or exhausted/);
+		await assert.rejects(t.planner("resume_intent", { intent_id: seqOf(t.db(), ids[0]), message: "continue" }), /only blocked, exhausted, or failed intents can be resumed/);
 		const resumed = await t.planner("resume_intent", { intent_id: seqOf(t.db(), ids[1]), message: "The model API stalled; continue." });
 		assert.equal(resumed.state, "running");
 		const node = getNodeRow(t.db(), ids[1]!)!;
@@ -2202,7 +2208,7 @@ test("resume_intent does not revive a worker launched with settings that changed
 });
 
 /** A worker session that ended in a model API error, as pi writes it. */
-function failedSession(cwd: string, name: string, errorMessage: string): string {
+function failedSession(cwd: string, name: string, errorMessage: string, rawStopReason?: string): string {
 	const file = join(cwd, `${name}.jsonl`);
 	const ts = (m: number) => new Date(Date.UTC(2026, 0, 1, 0, m)).toISOString();
 	writeFileSync(
@@ -2210,13 +2216,85 @@ function failedSession(cwd: string, name: string, errorMessage: string): string 
 		[
 			{ type: "message", timestamp: ts(0), message: { role: "assistant", stopReason: "toolUse", content: [{ type: "toolCall", name: "bash" }] } },
 			{ type: "message", timestamp: ts(1), message: { role: "toolResult", content: [] } },
-			{ type: "message", timestamp: ts(2), message: { role: "assistant", stopReason: "error", errorMessage, content: [] } },
+			{ type: "message", timestamp: ts(2), message: { role: "assistant", stopReason: "error", errorMessage, ...(rawStopReason ? { rawStopReason } : {}), content: [] } },
 		]
 			.map((r) => JSON.stringify(r))
 			.join("\n"),
 	);
 	return file;
 }
+
+test("a request the model declines ends its intent alone: the run goes on, the planner and the user are told", async () => {
+	const t = await setup();
+	try {
+		const { ids, rids } = await t.activate();
+		t.pi.rpcCalls.length = 0;
+		const file = failedSession(t.cwd, "declined", "This request was flagged by the provider's cyber safeguards", "refusal");
+		await t.complete(rids[0]!, { success: false, state: "failed", summary: "Assistant request failed.", results: [{ sessionFile: file, error: "Assistant request failed." }] });
+		const node = getNodeRow(t.db(), ids[0]!)!;
+		assert.deepEqual([node.state, node.body.completion.diagnosis.cause], ["failed", "model_refusal"]);
+		assert.ok(!isPaused(getRun(t.db(), t.runId())), "the run is not paused");
+		assert.equal(getNodeRow(t.db(), ids[1]!)!.state, "running", "the other worker goes on");
+		assert.deepEqual(t.pi.rpcCalls.filter((c) => c.method === "interrupt" || c.method === "stop"), []);
+		const round = await t.roundStarted();
+		assert.match(round, /Failure cause: model_refusal\. The model declined a request of this worker \("This request was flagged by the provider's cyber safeguards"\)\. Work before that: 1 tool call/);
+		assert.match(round, /This says nothing about the target: the intent's question is still open.*Do not send the same request again, reworded or not/);
+		assert.doesNotMatch(round, /infrastructure failure/);
+		assert.match(t.notes.at(-1)!, /the model declined a request of the worker of intent #1: This request was flagged.*This intent failed; the other workers go on\.$/);
+		await t.endRound();
+
+		// From the third intent on, the user is told what may help.
+		const { ids: more } = addIntents(t.db(), t.runId(), [1, 2].map((n) => ({ title: `Direction ${n}`, objective: `o${n}`, done_when: "d", method: "source_review" as const })));
+		await t.complete(rids[1]!);
+		await t.dispatch(more);
+		for (const id of more) await t.complete(getNodeRow(t.db(), id)!.body.subagent.runId, { success: false, state: "failed", summary: "failed", results: [{ sessionFile: file, error: "failed" }] });
+		assert.match(t.notes.at(-1)!, /3 intents of this run ended this way: another model may be needed for them \(set workerModel in pi-security\.json, then pause and resume the run\)/);
+		assert.ok(!isPaused(getRun(t.db(), t.runId())));
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("a worker that ends without complete_intent has not settled its intent: it failed, and can be resumed", async () => {
+	const t = await setup();
+	try {
+		const { ids, rids } = await t.activate();
+		await t.endQuietly(rids[0]!, { summary: "I can't help with that." });
+		const node = getNodeRow(t.db(), ids[0]!)!;
+		assert.deepEqual([node.state, node.body.completion.diagnosis.cause], ["failed", "ended_early"]);
+		const round = await t.roundStarted();
+		assert.match(round, /-> failed\. Worker summary: I can't help with that\./);
+		assert.match(round, /Failure cause: ended_early\. The worker ended without complete_intent\..*The intent is not settled\. resume_intent intent #1/);
+		const resumed = await t.planner("resume_intent", { intent_id: seqOf(t.db(), ids[0]), message: "Finish with complete_intent." });
+		assert.equal(resumed.state, "running");
+	} finally {
+		await t.cleanup();
+	}
+});
+
+test("resume_intent answers a blocked worker in its own session, and the leads it had returned stay", async () => {
+	const t = await setup();
+	try {
+		const { ids, rids } = await t.activate();
+		completeIntent(t.db(), ids[0]!, { outcome: "blocked", summary: "The driver hangs. May I restart the VM?", leads: [{ title: "The cleanup IOCTL frees twice", evidence: "driver.sys@0x14000" }] });
+		await t.complete(rids[0]!);
+		assert.equal(getNodeRow(t.db(), ids[0]!)!.state, "blocked");
+		assert.match(await t.roundStarted(), /-> blocked\. Worker summary: The driver hangs\. May I restart the VM\?[\s\S]*Answer it with resume_intent intent #1/);
+		t.pi.rpcCalls.length = 0;
+		const resumed = await t.planner("resume_intent", { intent_id: seqOf(t.db(), ids[0]), message: "Yes, restart it." });
+		assert.equal(resumed.state, "running");
+		const call = t.pi.rpcCalls.find((c) => c.method === "resume")!;
+		assert.equal(call.params.id, rids[0], "the same worker session");
+		assert.match(call.params.message, /Continue intent #1 in this session\. Yes, restart it\./);
+		// The worker reports again without repeating its lead: the lead is still there, under its number.
+		await t.complete(getNodeRow(t.db(), ids[0]!)!.body.subagent.runId);
+		const done = getNodeRow(t.db(), ids[0]!)!;
+		assert.equal(done.state, "done");
+		assert.deepEqual(done.body.outcome.leads.map((l: { title: string }) => l.title), ["The cleanup IOCTL frees twice"]);
+	} finally {
+		await t.cleanup();
+	}
+});
 
 test("a model API error in a worker pauses the run: its intent waits in its session, the others are interrupted, and no planner round starts", async () => {
 	const t = await setup();

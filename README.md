@@ -112,6 +112,8 @@ The rules decide which network access is allowed during a run. You state your re
 | `./security-review.md` | The consolidated report written by `/security-review report`. It covers completed runs only and merges duplicate findings. |
 | `.pi-security/security.db` | The record of every run. Later runs reuse the facts and findings of earlier ones. |
 
+When the scope allows testing the target, a finding is `confirmed` only with a proof of concept saved in `.pi-security/runs/<run number>/intents/`. Without one it is recorded as `likely`.
+
 pi-security creates a `.gitignore` in `.pi-security/` so the directory is not committed. Records and reports can contain tokens and account credentials as they were observed, so check them before sharing.
 
 ## 7. Configuration
@@ -128,7 +130,8 @@ Settings are read again when pi starts and when a run is resumed or continued, s
 | `workerThinking` | pi-subagents default | Thinking level for workers, for example `"low"`. |
 | `reportModel` | Session model | Model that writes the consolidated report, as `"provider/model"`. |
 | `maxWorkers` | `32` | Number of workers that run at the same time (1 to 32). |
-| `workerWrapUpMinutes` | `3` | Minutes before a worker's time limit (`workerTimeoutMinutes`, 30 by default) at which it is told to record what it has and to finish (0 to 30, at most half of the limit). From then on tools that take long are refused. `0` turns it off. |
+| `workerTimeoutMinutes` | `120` | Minutes after which a worker is stopped (5 to 240). A worker that settles its intent earlier ends earlier. An intent that needs the target to itself can hold it for this long. |
+| `workerWrapUpMinutes` | `3` | Minutes before a worker's time limit (`workerTimeoutMinutes`) at which it is told to record what it has and to finish (0 to 30, at most half of the limit). From then on tools that take long are refused. `0` turns it off. |
 | `outputLanguage` | `"auto"` | Language of records and reports. `"auto"` follows the language of the request. |
 | `sandbox` | `true` | `false` starts new runs without the sandbox and without asking. See below. |
 | `autoMode` | `false` | `true` starts new runs in auto mode (section 4). `/security-review auto on\|off` switches it for a run. |
@@ -148,4 +151,5 @@ With `"sandbox": false`, new runs start without the sandbox, and pi-security sho
 
 - **A "Sandbox unavailable" warning appears.** The sandbox test failed when the run started. On Linux, check the tools and the Ubuntu setup in section 2. If you continue without the sandbox, the rules are not enforced.
 - **A new run does not start and pi reports "run #N is still active".** The previous run has not ended. Continue it with `/security-review resume` or stop it with `/security-review stop`.
+- **pi reports that the model declined a request.** The model, or its provider's safety filter, refused what one worker asked. Only that intent fails: the other workers go on, and the planner decides whether another method can settle it. If this happens often, set `workerModel` to a model you may use for security work, then pause and resume the run.
 - **A worker keeps getting blocked.** Open the Constraints tab of the control panel to see which rule blocked it. If the access is needed, tell your session; it proposes new rules for you to approve.

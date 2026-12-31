@@ -36,6 +36,7 @@ import {
 	recordSteer,
 	requestCancel,
 	requireResumable,
+	RESUMABLE_STATES,
 	ReviewError,
 	type RunRow,
 	type RunStatus,
@@ -55,10 +56,12 @@ import { RESTART_NOTE, workerTask } from "../prompts.ts";
 import { labelPack } from "../report/label-pack.ts";
 import { controlEventOf, WORKER_AGENT_PREFIX } from "./context-guard.ts";
 import type { AsyncCompletePayload, SubagentsClient } from "./subagents.ts";
-import { diagnoseWorker, failureWords, isModelApiFailure } from "./worker-diagnosis.ts";
+import { diagnoseEarlyEnd, diagnoseWorker, failureWords, isModelApiFailure, type WorkerDiagnosis } from "./worker-diagnosis.ts";
 
 /** Refusals by one worker that make pi-security flag the intent for the planner. */
 export const REFUSAL_ATTENTION_THRESHOLD = 5;
+/** Intents of a run the model declined before the user is told that another model may be needed. */
+export const DECLINED_BEFORE_ADVICE = 3;
 
 export function plural(n: number, one: string, many = `${one}s`): string {
 	return `${n} ${n === 1 ? one : many}`;
@@ -292,7 +295,7 @@ export class Engine {
 		const node = getNodeRow(this.db, intentId);
 		if (!node || node.run_id !== run.id || node.kind !== "intent") throw new ReviewError(`the intent does not exist in run #${run.id}`);
 		const name = nodeLabel(node);
-		if (node.state !== "running") throw new ReviewError(`${name} is ${node.state}; only running intents can be steered${["failed", "exhausted"].includes(node.state) ? " (use resume_intent)" : ""}`);
+		if (node.state !== "running") throw new ReviewError(`${name} is ${node.state}; only running intents can be steered${RESUMABLE_STATES.includes(node.state as IntentState) ? " (use resume_intent)" : ""}`);
 		const rid = node.body.subagent?.runId as string | undefined;
 		if (!rid) throw new ReviewError(`${name} has no worker yet`);
 		const reply = await this.subagents.steer(rid, `[pi-security planner, ${name}] ${from === "user" ? "(from the user) " : ""}${message}`);
@@ -412,27 +415,44 @@ First record anything you already learned with record_facts, then continue until
 			this.pauseIfStranded();
 			return;
 		}
+		// Only complete_intent settles an intent. A worker that ends without it has failed, however its run
+		// ended, so that its question is not taken for answered and the worker can be resumed.
 		let state: IntentState;
 		if (node.body.cancel) state = "cancelled";
 		else if (node.body.outcome?.outcome) state = node.body.outcome.outcome as IntentState;
-		else state = payload.success ? "done" : "failed";
+		else state = "failed";
 		const first = payload.results?.[0];
+		const diagnosis =
+			state !== "failed" ? undefined : payload.success === true ? diagnoseEarlyEnd(first?.sessionFile) : diagnoseWorker(first?.sessionFile, { summary: String(payload.summary ?? ""), error: first?.error });
 		const completion = {
 			success: payload.success === true,
 			state: payload.state,
 			summary: truncate(String(payload.summary ?? first?.output ?? "").replace(WORKER_AGENT_PREFIX, ""), 2000),
 			...(first?.error ? { error: truncate(first.error, 500) } : {}),
 			...(first?.sessionFile ? { session_file: first.sessionFile } : {}),
-			...(!node.body.outcome && state === "done" ? { note: "worker ended without complete_intent" } : {}),
-			...(state === "failed" ? { diagnosis: diagnoseWorker(first?.sessionFile, { summary: String(payload.summary ?? ""), error: first?.error }) } : {}),
+			...(diagnosis ? { diagnosis } : {}),
 		};
 		finalizeIntent(db, intentId, state, { completion, attention: null }, "system", completion.summary.slice(0, 120));
+		if (diagnosis?.cause === "model_refusal") this.tellDeclined(node, diagnosis);
 		this.host.changed({ intentId });
 		const started = await this.pump();
 		if (started.length) this.host.changed({ started });
 		const runId = this.host.runId();
 		if (runId && intentCounts(db, runId).running === 0) this.scheduleIdaReap(15_000, "after the last worker ended");
 		this.host.refresh(true);
+	}
+
+	/** The model declined a request of a worker: its intent alone ends, and the user is told, since nothing else shows it. */
+	private tellDeclined(node: NodeRow, diagnosis: WorkerDiagnosis): void {
+		const times = (
+			this.db!.prepare("SELECT COUNT(*) c FROM nodes WHERE run_id = ? AND kind = 'intent' AND json_extract(body, '$.completion.diagnosis.cause') = 'model_refusal'").get(node.run_id) as { c: number }
+		).c;
+		this.host.notify(
+			`pi-security: the model declined a request of the worker of ${nodeLabel(node)}: ${failureWords(diagnosis)}. This intent failed; the other workers go on.${
+				times >= DECLINED_BEFORE_ADVICE ? ` ${times} intents of this run ended this way: another model may be needed for them (set workerModel in pi-security.json, then pause and resume the run).` : ""
+			}`,
+			"warning",
+		);
 	}
 
 	/** Worker tokens and cost from its session file, replaced in full each time it ends (docs/DESIGN.md §19.2). */

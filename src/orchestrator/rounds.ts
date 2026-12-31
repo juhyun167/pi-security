@@ -7,8 +7,7 @@
 import type { PiSecurityConfig } from "../config.ts";
 import type { Db } from "../core/db.ts";
 import { renderOverviewText, renderWakeChanges } from "../core/overview.ts";
-import { nodeLabel } from "../core/refs.ts";
-import { beginRound, endRound, openLeads, openRound, pendingRequests, renderNotes, setRoundSession } from "../core/rounds.ts";
+import { beginRound, endRound, openRound, pendingRequests, renderNotes, renderOpenLeads, setRoundSession } from "../core/rounds.ts";
 import { addPlannerUsage, type Usage } from "../core/runs.ts";
 import { maintainFolds } from "../core/digest.ts";
 import { countOpenGoals, getRun, intentCounts, isLive, isPaused, listContinuations, listGoals, listIntents, MODEL_API_PAUSE, PLANNER_ROUND_FAILED, type RunRow, setRunStatus, truncate } from "../core/store.ts";
@@ -302,9 +301,7 @@ export class PlannerRounds {
 				changes: [...taken.notices.map((n) => `- ${n}`), renderWakeChanges(db, taken.ids, taken.started)].filter(Boolean).join("\n"),
 				notes: renderNotes(db, run.id),
 				requests: this.requestLines(db, run.id),
-				leads: openLeads(db, run.id)
-					.map((l) => `- ${nodeLabel(l.intent)} L${l.index}: ${truncate(l.title, 160)} · evidence: ${truncate(l.evidence.replace(/\s+/g, " "), 200)}`)
-					.join("\n"),
+				leads: renderOpenLeads(db, run.id),
 				overview: renderOverviewText(db, run.id),
 				undispatched: listIntents(db, run.id, ["open"]).map((i) => i.seq),
 				...(stall ? { stall } : {}),

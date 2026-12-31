@@ -65,7 +65,7 @@ test("leads are validated, shown in the wake, and tracked until followed up", ()
 
 		const wake = renderWakeChanges(t.db, [survey], []);
 		const n = seqOf(t.db, survey);
-		assert.match(wake, new RegExp(`Leads from intent #${n} \\(.*parent_ids \\["intent #${n}"\\]\\)`));
+		assert.match(wake, new RegExp(`Leads from intent #${n} \\(follow up the ones worth pursuing with intents that name them in leads, as "intent #${n} L1"`));
 		assert.match(wake, /L1\. Currency conversion rounds in the user's favor · evidence: src\/Exchange\.kt:42 .* · components #\d+/);
 		assert.match(wake, /L2\. Transfer amount sign is not checked/);
 
@@ -73,12 +73,13 @@ test("leads are validated, shown in the wake, and tracked until followed up", ()
 		assert.match(report, /Lead from intent #\d+ not followed up: Currency conversion/);
 
 		const { ids } = addIntents(t.db, run.id, [
-			{ title: "Verify rounding in currency conversion", objective: "o", done_when: "finding or negative fact recorded", method: "mixed", parent_ids: [survey] },
+			{ title: "Verify rounding in currency conversion", objective: "o", done_when: "finding or negative fact recorded", method: "mixed", follows: [{ intent: survey, lead: 1 }] },
 		]);
 		assert.deepEqual(derivedIntents(t.db, survey), ids);
 		assert.deepEqual(workerReport(t.db, run.id, survey).followed_up_by_intents, ids);
 		report = renderReport(t.db, run.id, { runDir: t.dir, language: "en", version: "test" });
-		assert.doesNotMatch(report, /not followed up/);
+		assert.doesNotMatch(report, /not followed up: Currency conversion/);
+		assert.match(report, /Lead from intent #\d+ not followed up: Transfer amount sign is not checked/, "following up one lead leaves the other open");
 		assert.match(report, /\| Intent \| Method \| Done when \| Outcome \|/);
 		assert.match(report, /\| Intent #\d+ Verify rounding in currency conversion \| mixed \| finding or negative fact recorded \| open \|/);
 	} finally {

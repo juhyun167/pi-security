@@ -130,7 +130,7 @@ test("a request is answered once; the planner's answered requests wait until app
 	}
 });
 
-test("a lead stays open until an intent follows it up or a round dismisses it", () => {
+test("a lead stays open until an intent names it or a round dismisses it", () => {
 	const t = tempDb();
 	try {
 		const { run, intentId } = activeRun(t.db, t.dir);
@@ -150,8 +150,11 @@ test("a lead stays open until an intent follows it up or a round dismisses it", 
 		dismissLead(t.db, run.id, intentId, 2, "out of scope");
 		assert.deepEqual(openLeads(t.db, run.id).map((l) => l.index), [1]);
 		assert.throws(() => dismissLead(t.db, run.id, intentId, 3, "x"), /has no lead L3 \(it has 2\)/);
-		addIntents(t.db, run.id, [{ title: "Verify rounding", objective: "o", done_when: "recorded", method: "source_review", parent_ids: [intentId] }]);
-		assert.deepEqual(openLeads(t.db, run.id), [], "a follow-up intent covers the intent's leads");
+		const { open_leads } = addIntents(t.db, run.id, [{ title: "Read the exchange service", objective: "o", done_when: "recorded", method: "source_review", parent_ids: [intentId] }]);
+		assert.deepEqual(open_leads, [{ intent: intentId, lead: 1 }], "building on the intent is not following up its lead, and the caller is told");
+		assert.deepEqual(openLeads(t.db, run.id).map((l) => l.index), [1]);
+		addIntents(t.db, run.id, [{ title: "Verify rounding", objective: "o", done_when: "recorded", method: "source_review", follows: [{ intent: intentId, lead: 1 }] }]);
+		assert.deepEqual(openLeads(t.db, run.id), []);
 	} finally {
 		t.cleanup();
 	}

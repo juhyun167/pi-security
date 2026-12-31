@@ -12,6 +12,10 @@ export const MAX_WORKERS = 32;
 export interface PiSecurityConfig {
 	/** Concurrent workers, 1 to MAX_WORKERS. */
 	maxWorkers: number;
+	/**
+	 * A worker is stopped after this many minutes, 5 to 240. Long enough by default for work that needs hours
+	 * of one line of thought (a driver, a protocol); a worker that is done earlier ends earlier.
+	 */
 	workerTimeoutMinutes: number;
 	/**
 	 * Minutes before its time limit at which a worker is told to record what it has and to finish, with
@@ -116,7 +120,7 @@ export const PLANNER_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high
 
 export const DEFAULT_CONFIG: PiSecurityConfig = {
 	maxWorkers: MAX_WORKERS,
-	workerTimeoutMinutes: 30,
+	workerTimeoutMinutes: 120,
 	workerWrapUpMinutes: 3,
 	plannerTimeoutMinutes: 10,
 	plannerHeartbeatMinutes: 10,

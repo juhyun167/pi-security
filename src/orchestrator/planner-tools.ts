@@ -72,7 +72,7 @@ const ROUND_TOOLS: PlannerTool[] = [
 	},
 	{
 		name: "dismiss_lead",
-		description: "Close a lead of a finished intent that will not be pursued (out of scope, already covered, not worth it), with a reason. Leads that are neither followed up by an intent nor dismissed are shown again in every round.",
+		description: "Close a lead of a finished intent that will not be pursued (out of scope, already covered, not worth it), with a reason. A lead that no intent names in leads and no round dismissed is shown again in every round.",
 		input: { intent_id: z.number().int().positive(), lead: z.number().int().positive().describe("The lead's number: 2 for L2"), reason: z.string().min(3) },
 		handler: (ctx, a) => {
 			const run = requireLiveRun(ctx.db);
@@ -183,7 +183,7 @@ const ROUND_TOOLS: PlannerTool[] = [
 	{
 		name: "resume_intent",
 		description:
-			"Continue a failed or exhausted intent of the live security review run in its retained worker session, with an instruction for the worker. The worker keeps its earlier context, so nothing it learned is lost. Use it after an infrastructure failure (model API stall or error, a tool call that never returned) or when an exhausted worker was close to done, instead of re-creating the intent from scratch. It needs a free worker slot, and is refused while target_use keeps the intent from running.",
+			"Continue a blocked, exhausted, or failed intent of the live security review run in its retained worker session, with an instruction for the worker. The worker keeps its earlier context, so nothing it learned is lost. Use it to answer a blocked worker's question, after an infrastructure failure (model API stall or error, a tool call that never returned), or when an exhausted worker was close to done, instead of re-creating the intent from scratch. It needs a free worker slot, and is refused while target_use keeps the intent from running.",
 		input: { intent_id: z.number().int().positive(), message: z.string().min(3) },
 		handler: async (ctx, a) => shown(ctx.db, await ctx.engine.resumeIntent(intentRef(ctx, a.intent_id), String(a.message))),
 	},

@@ -7,7 +7,7 @@
 import { createHash } from "node:crypto";
 import { type Db, nowIso, parseJson, transaction } from "./db.ts";
 import { nodeLabel } from "./refs.ts";
-import { addEvent, getNodeRow, type NodeRow, openLeadsOf, ReviewError, truncate } from "./store.ts";
+import { addEvent, getNodeRow, leadsOf, type NodeRow, openLeadsOf, ReviewError, setLeads, truncate } from "./store.ts";
 
 type Row = Record<string, any>;
 
@@ -153,25 +153,46 @@ export function dismissLead(db: Db, runId: number, intentId: number, lead: numbe
 	transaction(db, () => {
 		const node = getNodeRow(db, intentId);
 		if (!node || node.run_id !== runId || node.kind !== "intent") throw new ReviewError("the intent does not exist in this run");
-		const leads = (node.body.outcome?.leads ?? []) as Row[];
+		const leads = leadsOf(node);
 		const l = leads[lead - 1];
 		if (!l) throw new ReviewError(`${nodeLabel(node)} has no lead L${lead} (it has ${leads.length})`);
 		l.disposition = { state: "dismissed", reason: truncate(String(reason ?? "").trim(), 500), at: nowIso() };
-		db.prepare("UPDATE nodes SET body = ?, updated_at = ? WHERE id = ?").run(JSON.stringify({ ...node.body, outcome: { ...node.body.outcome, leads } }), nowIso(), intentId);
+		setLeads(db, node, leads);
 		addEvent(db, runId, "lead_dismissed", "planner", `${nodeLabel(node)} lead L${lead} dismissed: ${reason}`, intentId);
 	});
 }
 
-/** Leads of finished intents that no intent followed up and no round dismissed. */
+/** Leads of the run that no intent follows up and no round dismissed, oldest first. */
 export function openLeads(db: Db, runId: number): Array<{ intent: NodeRow; index: number; title: string; evidence: string }> {
 	const out: Array<{ intent: NodeRow; index: number; title: string; evidence: string }> = [];
-	const rows = db.prepare("SELECT id FROM nodes WHERE run_id = ? AND kind = 'intent' AND json_extract(body, '$.outcome.leads') IS NOT NULL ORDER BY id").all(runId) as Array<{ id: number }>;
+	const rows = db
+		.prepare("SELECT id FROM nodes WHERE run_id = ? AND kind = 'intent' AND COALESCE(json_extract(body, '$.outcome.leads'), json_extract(body, '$.kept_leads')) IS NOT NULL ORDER BY id")
+		.all(runId) as Array<{ id: number }>;
 	for (const r of rows) {
 		const intent = getNodeRow(db, r.id)!;
-		const leads = (intent.body.outcome?.leads ?? []) as Row[];
+		const leads = leadsOf(intent);
 		for (const index of openLeadsOf(db, intent)) out.push({ intent, index, title: String(leads[index - 1]!.title), evidence: String(leads[index - 1]!.evidence ?? "") });
 	}
 	return out;
+}
+
+/** Open leads a round message shows with their text. The others are named only, so the message stays short however many wait. */
+export const MAX_LEAD_LINES = 30;
+
+/** The open leads as a round message lists them. */
+export function renderOpenLeads(db: Db, runId: number): string {
+	const open = openLeads(db, runId);
+	const lines = open.slice(0, MAX_LEAD_LINES).map((l) => `- ${nodeLabel(l.intent)} L${l.index}: ${truncate(l.title, 160)} · evidence: ${truncate(l.evidence.replace(/\s+/g, " "), 200)}`);
+	const rest = open.slice(MAX_LEAD_LINES);
+	if (rest.length) {
+		const byIntent = new Map<string, string[]>();
+		for (const l of rest) {
+			const name = nodeLabel(l.intent);
+			byIntent.set(name, [...(byIntent.get(name) ?? []), `L${l.index}`]);
+		}
+		lines.push(`- ${rest.length} more: ${[...byIntent].map(([name, numbers]) => `${name} ${numbers.join(", ")}`).join("; ")} (get_worker_report shows the leads of an intent)`);
+	}
+	return lines.join("\n");
 }
 
 // ── user requests ───────────────────────────────────────────────

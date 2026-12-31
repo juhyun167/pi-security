@@ -18,14 +18,16 @@ import {
 	listFindings,
 	listGoals,
 	listIntents,
+	leadsOf,
 	maxEventId,
+	openLeadsOf,
 	type Amendment,
+	type Lead,
 	type NodeRow,
 	type RunRow,
 	type Severity,
 	severityCounts,
 	truncate,
-	derivedIntents,
 	yieldedBy,
 	listContinuations,
 	workingMs,
@@ -84,6 +86,7 @@ export const REPORT_LABELS = {
 		work: "Work performed",
 		reviewedClean: "Reviewed areas without findings",
 		openItems: "Open items",
+		leadsSetAside: "Leads not pursued, with the reason",
 		inventory: "Appendix A. Component inventory",
 		artifacts: "Appendix B. Artifacts",
 		none: "None.",
@@ -160,6 +163,7 @@ export const REPORT_LABELS = {
 		work: "수행한 작업",
 		reviewedClean: "점검했으나 발견 사항이 없었던 영역",
 		openItems: "미해결 항목",
+		leadsSetAside: "추적하지 않기로 한 단서와 그 이유",
 		inventory: "부록 A. 컴포넌트 목록",
 		artifacts: "부록 B. Artifact",
 		none: "없음.",
@@ -298,17 +302,22 @@ export function renderReport(db: Db, runId: number, opts: { runDir: string; lang
 	const openItems = intents.filter((i) => ["blocked", "exhausted", "failed", "cancelled"].includes(i.state));
 	const renderOpenItems = () => {
 		out.push(`### ${L.openItems}`, "");
-		// Leads count as open only while no intent was derived from their source intent.
-		const followUps = intents
-			.filter((i) => !derivedIntents(db, i.id).length)
-			.flatMap((i) => ((i.body.outcome?.leads ?? []) as Row[]).map((l) => ({ intent: i, f: `${l.title} (${l.evidence})` })));
+		// Leads nobody followed up are open; those a round decided against are listed apart, with its reason.
+		const leadText = (l: Lead) => cell(truncate(`${l.title} (${l.evidence})`, 300));
+		const followUps = intents.flatMap((i) => openLeadsOf(db, i).map((n) => ({ intent: i, f: leadText(leadsOf(i)[n - 1]!) })));
+		const setAside = intents.flatMap((i) => leadsOf(i).flatMap((l) => (l.disposition ? [{ intent: i, f: leadText(l), reason: l.disposition.reason }] : [])));
 		const openGoals = goals.filter((g) => g.state === "open");
 		if (!openItems.length && !followUps.length && !openGoals.length) out.push(L.none);
 		for (const g of openGoals) out.push(`- ${own(g)} still open: ${cell(g.title)}`);
 		for (const i of openItems)
 			out.push(`- ${own(i)} ${i.state}: ${cell(i.title)} · ${cell(truncate(i.body.outcome?.summary ?? i.body.cancel?.reason ?? i.body.completion?.summary ?? "", 300))}`);
-		for (const { intent, f } of followUps) out.push(`- Lead from ${nodeLabel(intent)} not followed up: ${cell(truncate(f, 300))}`);
+		for (const { intent, f } of followUps) out.push(`- Lead from ${nodeLabel(intent)} not followed up: ${f}`);
 		out.push("");
+		if (setAside.length) {
+			out.push(`**${L.leadsSetAside}:**`, "");
+			for (const { intent, f, reason } of setAside) out.push(`- ${own(intent)}: ${f} · ${cell(truncate(reason, 240))}`);
+			out.push("");
+		}
 	};
 
 	// 1. Executive summary
